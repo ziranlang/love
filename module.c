@@ -125,19 +125,14 @@ LOVE_NATIVE(love_get_version);
 
 /* Registration */
 
-static const LoveFunction *const all_functions[] = {love_graphics_functions,
-                                                    love_shape_functions,
-                                                    love_image_functions,
-                                                    love_font_functions,
-                                                    love_window_functions,
-                                                    love_event_functions,
-                                                    love_keyboard_functions,
-                                                    love_mouse_functions,
-                                                    love_timer_functions,
-                                                    love_filesystem_functions,
-                                                    love_math_functions,
-                                                    love_system_functions,
-                                                    NULL};
+static const LoveFunction *const all_functions[] = {
+    love_graphics_functions, love_shape_functions,
+    love_image_functions,    love_font_functions,
+    love_window_functions,   love_event_functions,
+    love_keyboard_functions, love_mouse_functions,
+    love_timer_functions,    love_filesystem_functions,
+    love_math_functions,     love_audio_functions,
+    love_system_functions,   NULL};
 
 void love_register_functions(ZxRuntime *r, const LoveFunction *functions) {
   for (const LoveFunction *f = functions; f->name; f++) {

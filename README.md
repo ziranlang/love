@@ -46,6 +46,7 @@ TypeScript programs import `love.ts`, assign callbacks on `open()` and call
 | `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
 | `filesystem` | `read`, `write`, `append`, `getInfo`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `noise`, `colorFromBytes`, `colorToBytes` |
+| `audio` | `newSource` (WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
 | `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales` |
 
 Files are read from the save directory (`~/.local/share/love/<identity>`)
@@ -60,6 +61,6 @@ and the browser are not implemented yet.
 
 ## Not implemented yet
 
-Audio (`love.audio`, `love.sound`), shaders, sprite batches, meshes, stencils,
+`love.sound`, Ogg Vorbis and MP3 sounds, pitch, shaders, sprite batches, meshes, stencils,
 `love.physics`, `love.thread`, joysticks, touch events, the clipboard and
 screenshots.

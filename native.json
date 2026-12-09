@@ -1,6 +1,10 @@
 {
   "register": "zx_love_register",
-  "lua": {"global": "love", "open": "love.open", "run": "love.run"},
+  "lua": {
+    "global": "love",
+    "open": "love.open",
+    "run": "love.run"
+  },
   "native": {
     "sources": [
       "module.c",
@@ -16,8 +20,18 @@
       "timer.c",
       "filesystem.c",
       "math.c",
-      "system.c"
+      "system.c",
+      "audio.c"
     ],
-    "packages": ["x11", "egl", "glesv2", "freetype2", "fontconfig"]
-  }
+    "packages": [
+      "x11",
+      "egl",
+      "glesv2",
+      "freetype2",
+      "fontconfig"
+    ]
+  },
+  "services": [
+    "audio"
+  ]
 }
