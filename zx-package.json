@@ -9,7 +9,7 @@
     }
   },
   "dependencies": {
-    "ziran/audio": "1f8dd2fc7397cea61580504cdbaf6b7940da77d5"
+    "ziran/audio": "dacf2767b80a13ab6ce419051965ea9944f773a5"
   },
   "hosts": {
     "native": "native.json",
