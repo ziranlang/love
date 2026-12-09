@@ -18,8 +18,10 @@
   "hosts": {
     "native": "native.json",
     "include": [
-      "love.h",
+      "clipboard_x11.h",
       "fused.h",
+      "love.h",
+      "love_ui.h",
       "vendor/stb_image.h",
       "vendor/stb_truetype.h"
     ]
