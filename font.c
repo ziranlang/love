@@ -357,7 +357,12 @@ static void add_line(Lines *lines, size_t start, size_t length, float width) {
   lines->items[lines->count++] = (Line){start, length, width};
 }
 
-/* Breaks TEXT at newlines and at spaces so each line fits LIMIT pixels. */
+static int ideographic_break(uint32_t code) {
+  return (code >= 0x3040 && code <= 0x30ff) || (code >= 0x3400 && code <= 0x9fff) ||
+         (code >= 0xf900 && code <= 0xfaff) || (code >= 0x20000 && code <= 0x323af);
+}
+
+/* Break at spaces and between ideographs or kana, even without spaces. */
 static Lines wrap(LoveFont *font, const char *text, size_t length, double limit) {
   Lines lines = {0};
   size_t paragraph = 0;
@@ -373,7 +378,14 @@ static Lines wrap(LoveFont *font, const char *text, size_t length, double limit)
       while (scan <= end) {
         size_t word_end = scan;
         while (word_end < end && text[word_end] != ' ') {
-          word_end++;
+          size_t next = word_end;
+          if (ideographic_break(next_codepoint(text, end, &next))) {
+            if (word_end == scan) {
+              word_end = next;
+            }
+            break;
+          }
+          word_end = next;
         }
         float width = line_width(font, text + line_start, word_end - line_start);
         if (width > limit && fitted) {
@@ -382,16 +394,16 @@ static Lines wrap(LoveFont *font, const char *text, size_t length, double limit)
         best = word_end;
         best_width = width;
         fitted = 1;
-        scan = word_end + 1;
-        if (width > limit) {
+        if (width > limit || word_end == end) {
           break;
         }
+        scan = word_end + (text[word_end] == ' ');
       }
       add_line(&lines, line_start, best - line_start, best_width);
-      line_start = best + 1;
       if (best >= end) {
         break;
       }
+      line_start = best + (text[best] == ' ');
     }
     paragraph = i + 1;
   }
