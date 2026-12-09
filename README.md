@@ -44,7 +44,7 @@ TypeScript programs import `love.ts`, assign callbacks on `open()` and call
 | `event` | `push`, `quit`, `poll`, `pump`, `wait`, `clear` |
 | `keyboard`, `mouse` | `isDown`, `isScancodeDown`, `getPosition`, `getX`, `getY`, `setVisible` |
 | `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
-| `filesystem` | `read`, `write`, `append`, `getInfo`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory` |
+| `filesystem` | `read`, `write`, `append`, `getInfo`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory`, `isFused` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `noise`, `colorFromBytes`, `colorToBytes` |
 | `audio` | `newSource` (WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
 | `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales` |

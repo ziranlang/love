@@ -19,6 +19,7 @@
       "mouse.c",
       "timer.c",
       "filesystem.c",
+      "fused.c",
       "math.c",
       "system.c",
       "audio.c"

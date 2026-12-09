@@ -1,5 +1,9 @@
 #include "love.h"
 
+#ifndef __ANDROID__
+#include "fused.h"
+#endif
+
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
@@ -15,6 +19,20 @@
 extern const char zx_app_root[];
 
 static char identity[256], save_directory[4096];
+
+#ifndef __ANDROID__
+static int fused_path(char path[PATH_MAX]) {
+  if (!love_fused()) {
+    return 0;
+  }
+  ssize_t length = readlink("/proc/self/exe", path, PATH_MAX - 1);
+  if (length <= 0 || length == PATH_MAX - 1) {
+    return 0;
+  }
+  path[length] = 0;
+  return 1;
+}
+#endif
 
 enum { MAX_DIRECTORY_MOUNTS = 16 };
 
@@ -103,6 +121,11 @@ static unsigned char *read_whole(const char *path, size_t *length) {
 }
 
 static int search_path(size_t index, const char *path, char out[PATH_MAX]) {
+#ifndef __ANDROID__
+  if (index == mount_count + 1 && love_fused()) {
+    return 0;
+  }
+#endif
   if (index == mount_count || index == mount_count + 1) {
     const char *base = index == mount_count ? save_root() : zx_app_root;
     full_path(out, PATH_MAX, base, path);
@@ -136,11 +159,17 @@ unsigned char *love_read_file(const char *path, size_t *length) {
   }
   for (size_t i = 0; i < mount_count * 2 + 2; i++) {
     char full[PATH_MAX];
+    unsigned char *bytes = NULL;
+#ifndef __ANDROID__
+    if (i == mount_count + 1 && love_fused()) {
+      bytes = love_fused_read(path, length);
+    }
+#endif
     if (search_path(i, path, full)) {
-      unsigned char *bytes = read_whole(full, length);
-      if (bytes) {
-        return bytes;
-      }
+      bytes = read_whole(full, length);
+    }
+    if (bytes) {
+      return bytes;
     }
   }
 #ifdef __ANDROID__
@@ -168,6 +197,12 @@ static int locate(const char *path, char *out, size_t size, struct stat *status)
   }
   for (size_t i = 0; i < mount_count * 2 + 2; i++) {
     char full[PATH_MAX];
+#ifndef __ANDROID__
+    if (i == mount_count + 1 && love_fused_stat(path, status)) {
+      snprintf(out, size, "fused:%s", path);
+      return 1;
+    }
+#endif
     if (search_path(i, path, full) && !stat(full, status)) {
       snprintf(out, size, "%s", full);
       return 1;
@@ -332,34 +367,53 @@ static int compare_names(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+typedef struct {
+  char **names;
+  size_t count;
+} DirectoryItems;
+
+static void add_item(void *opaque, const char *name, size_t length) {
+  DirectoryItems *items = opaque;
+  if (!length || name[0] == '.') {
+    return;
+  }
+  for (size_t i = 0; i < items->count; i++) {
+    if (strlen(items->names[i]) == length && !memcmp(items->names[i], name, length)) {
+      return;
+    }
+  }
+  char **grown = realloc(items->names, (items->count + 1) * sizeof *grown);
+  if (grown) {
+    items->names = grown;
+    char *copy = strndup(name, length);
+    if (copy) {
+      items->names[items->count++] = copy;
+    }
+  }
+}
+
 LOVE_NATIVE(get_directory_items) {
   (void)self;
   char *name = love_string(r, args, n, 0, NULL, "getDirectoryItems");
   ZxValue items = zx_table(r, 16, 0);
   ZxRoots roots = {r->roots, &items, 1};
   r->roots = &roots;
-  char **names = NULL;
-  size_t count = 0;
+  DirectoryItems list = {0};
   const char *path = strcmp(name, "/") ? name : "";
   for (size_t i = 0; (!*path || safe(path)) && i < mount_count * 2 + 2; i++) {
     char full[PATH_MAX];
+#ifndef __ANDROID__
+    if (i == mount_count + 1) {
+      love_fused_items(path, add_item, &list);
+    }
+#endif
     DIR *dir = search_path(i, path, full) ? opendir(full) : NULL;
     if (!dir) {
       continue;
     }
     struct dirent *entry;
     while ((entry = readdir(dir))) {
-      if (entry->d_name[0] == '.') {
-        continue;
-      }
-      int duplicate = 0;
-      for (size_t k = 0; k < count && !duplicate; k++) {
-        duplicate = !strcmp(names[k], entry->d_name);
-      }
-      if (!duplicate) {
-        names = realloc(names, (count + 1) * sizeof *names);
-        names[count++] = strdup(entry->d_name);
-      }
+      add_item(&list, entry->d_name, strlen(entry->d_name));
     }
     closedir(dir);
   }
@@ -367,29 +421,17 @@ LOVE_NATIVE(get_directory_items) {
   size_t asset_count = 0;
   char **asset_names = love_android_asset_items(path, &asset_count);
   for (size_t k = 0; k < asset_count; k++) {
-    int duplicate = 0;
-    for (size_t j = 0; j < count && !duplicate; j++) {
-      duplicate = !strcmp(names[j], asset_names[k]);
-    }
-    if (!duplicate) {
-      char **grown = realloc(names, (count + 1) * sizeof *names);
-      if (!grown) {
-        break;
-      }
-      names = grown;
-      names[count++] = asset_names[k];
-      continue;
-    }
+    add_item(&list, asset_names[k], strlen(asset_names[k]));
     free(asset_names[k]);
   }
   free(asset_names);
 #endif
-  qsort(names, count, sizeof *names, compare_names);
-  for (size_t k = 0; k < count; k++) {
-    zx_table_set(r, items, zx_number((double)k + 1), love_text(r, names[k]));
-    free(names[k]);
+  qsort(list.names, list.count, sizeof *list.names, compare_names);
+  for (size_t k = 0; k < list.count; k++) {
+    zx_table_set(r, items, zx_number((double)k + 1), love_text(r, list.names[k]));
+    free(list.names[k]);
   }
-  free(names);
+  free(list.names);
   free(name);
   r->roots = roots.parent;
   return items;
@@ -461,6 +503,29 @@ LOVE_NATIVE(get_source) {
   (void)self;
   (void)args;
   (void)n;
+#ifndef __ANDROID__
+  char path[PATH_MAX];
+  if (fused_path(path)) {
+    return love_text(r, path);
+  }
+#endif
+  return love_text(r, zx_app_root);
+}
+
+LOVE_NATIVE(get_source_base_directory) {
+  (void)self;
+  (void)args;
+  (void)n;
+#ifndef __ANDROID__
+  char path[PATH_MAX];
+  if (fused_path(path)) {
+    char *slash = strrchr(path, '/');
+    if (slash) {
+      slash[slash == path ? 1 : 0] = 0;
+      return love_text(r, path);
+    }
+  }
+#endif
   return love_text(r, zx_app_root);
 }
 
@@ -545,7 +610,11 @@ LOVE_NATIVE(is_fused) {
   (void)self;
   (void)args;
   (void)n;
+#ifdef __ANDROID__
   return zx_boolean(0);
+#else
+  return zx_boolean(love_fused());
+#endif
 }
 
 const LoveFunction love_filesystem_functions[] = {
@@ -562,7 +631,7 @@ const LoveFunction love_filesystem_functions[] = {
     {"filesystem", "getIdentity", get_identity},
     {"filesystem", "getSaveDirectory", get_save_directory},
     {"filesystem", "getSource", get_source},
-    {"filesystem", "getSourceBaseDirectory", get_source},
+    {"filesystem", "getSourceBaseDirectory", get_source_base_directory},
     {"filesystem", "getUserDirectory", get_user_directory},
     {"filesystem", "getAppdataDirectory", get_appdata_directory},
     {"filesystem", "mountFullPath", mount_full_path},

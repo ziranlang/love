@@ -15,6 +15,7 @@
     "native": "native.json",
     "include": [
       "love.h",
+      "fused.h",
       "vendor/stb_image.h",
       "vendor/stb_truetype.h"
     ]
