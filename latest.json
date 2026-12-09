@@ -1,0 +1,102 @@
+{
+  "bundle": {
+    "file": "bundle.tar",
+    "sha256": "8b251958ee903623f47133cd2c08be0746abad8ad2d5c6a9a008b4443f6cdac1"
+  },
+  "commit": "1796f3f198bc32e9ee3d3fd2e6827fe0bb09cb43",
+  "dependencies": {
+    "ziran/audio": {
+      "commit": "1f8dd2fc7397cea61580504cdbaf6b7940da77d5",
+      "source": "sibling:audio"
+    }
+  },
+  "dirty": false,
+  "entries": {
+    "love": {
+      "api": {
+        "entry": -1,
+        "functions": 1,
+        "modules": [
+          {
+            "exports": [
+              {
+                "name": "window",
+                "type": "{ \"setMode\": (arg0: number, arg1: number) => boolean; \"setTitle\": (arg0: string) => void; }"
+              },
+              {
+                "name": "event",
+                "type": "{ \"quit\": () => void; }"
+              },
+              {
+                "name": "mouse",
+                "type": "{ \"isDown\": (arg0: number) => boolean; \"getY\": () => number; \"getX\": () => number; }"
+              },
+              {
+                "name": "keyboard",
+                "type": "{ \"isDown\": (arg0: string) => boolean; }"
+              },
+              {
+                "name": "timer",
+                "type": "{ \"getFPS\": () => number; \"getTime\": () => number; }"
+              },
+              {
+                "name": "graphics",
+                "type": "{ \"getHeight\": () => number; \"getWidth\": () => number; \"rotate\": (arg0: number) => void; \"scale\": (arg0: number, arg1?: number | void) => void; \"translate\": (arg0: number, arg1: number) => void; \"pop\": () => void; \"push\": () => void; \"draw\": (arg0: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }, arg1: number, arg2: number, arg3?: number | void, arg4?: number | void, arg5?: number | void) => void; \"setFont\": (arg0: { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }) => void; \"newFont\": (arg0: number) => { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }; \"newQuad\": (arg0: number, arg1: number, arg2: number, arg3: number, arg4: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }) => { \"setViewport\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; }; \"newImage\": (arg0: string) => { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }; \"printf\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4?: string | void) => void; \"print\": (arg0: string, arg1: number, arg2: number) => void; \"line\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; \"circle\": (arg0: string, arg1: number, arg2: number, arg3: number) => void; \"rectangle\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4: number, arg5?: number | void, arg6?: number | void) => void; \"clear\": () => void; \"setBackgroundColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | void) => void; \"setColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | void) => void; }"
+              },
+              {
+                "name": "run",
+                "type": "() => void"
+              },
+              {
+                "name": "open",
+                "type": "() => { \"quit\"?: () => boolean; \"resize\"?: (arg0: number, arg1: number) => void; \"wheelmoved\"?: (arg0: number, arg1: number) => void; \"mousemoved\"?: (arg0: number, arg1: number, arg2: number, arg3: number) => void; \"mousereleased\"?: (arg0: number, arg1: number, arg2: number) => void; \"mousepressed\"?: (arg0: number, arg1: number, arg2: number) => void; \"textinput\"?: (arg0: string) => void; \"keyreleased\"?: (arg0: string, arg1: string) => void; \"keypressed\"?: (arg0: string, arg1: string, arg2: boolean) => void; \"draw\"?: () => void; \"update\"?: (arg0: number) => void; \"load\"?: () => void; }"
+              }
+            ],
+            "id": "love.ts"
+          }
+        ],
+        "services": [],
+        "view": -1
+      },
+      "file": "love.zx",
+      "interface": "love.zx.d.ts",
+      "interface_sha256": "b6a8028dee2c047af045dc3b5aa6d934c2110438fbd427ff024d94994c08545c",
+      "kind": "library",
+      "sha256": "ab37486512e447ba850a45869e4c87bd08a505ecb5c87d82406e1833f21371ad",
+      "source": "love.ts"
+    }
+  },
+  "format": 1,
+  "hosts": {
+    "files": {
+      "audio.c": "2779b71079c1bfd1f7c1a8ee19319bd7c2f942aea853928fa9a8cb7f681a7b4b",
+      "event.c": "6404fed2be9f69ffc956093076b1a320f0b82f7753d9bc3fd3bc06998b60bdc7",
+      "filesystem.c": "ecca38504fa9cb6d6b38d429d7a64d3028916c30d6d37647264a8e3a683848d4",
+      "font.c": "fb0832011fc2b391e86fea2439340cf64bf6b3831ce5b5ced451cff6bef6952e",
+      "graphics.c": "2853cdb126262b6e98dfb7778f4ab142c65eddee0f8da72159c04c9106538713",
+      "image.c": "1f769e3376bfecde5cf6d2e95b687626794ea0c13793420f4f7b750bfc23e174",
+      "keyboard.c": "8e1221b19f256df4b1e1a7e510a8d5c8a8e32bc59294795401be8feba2f92f0e",
+      "love.h": "dcf8c785349cf9841db74a2eeff04b708a49ed062766292a7e666c4a4e1095ad",
+      "math.c": "c73d5b3c31e24b838e9fcef3a08cd820990036b183cbdd186f2054e0c45d283e",
+      "module.c": "1278e7eba5f3719c436b77c09738e2b8445a9c77cebab3437ee643b4a08ba394",
+      "mouse.c": "9082ce3a04b130c9926b8a75d52e51c2af4c1fb27b4a0043fe0dabde3cd96682",
+      "native.json": "79e3ff496d7e68230b01845983ab291156d2803b0be93cf1a03d59fcd17954c8",
+      "run.c": "fee07f44122ec25e6ad831cbd5a029103bafd05eafaed34c3955fa30d87cafa3",
+      "shapes.c": "3d93f94ef61817bd2af70f689b158ff32ee973aae15b8eabf1a8c32cceb2b3b6",
+      "system.c": "e0dc8cf9a046308f6cf6b888b118be249fb48a3358ac2aebd125b382c1a169dd",
+      "timer.c": "0c7d2f08eeeda728b465a5bf875453fdb080193476892357333bf226308ec7b3",
+      "vendor/stb_image.h": "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020",
+      "vendor/stb_truetype.h": "428cfe93520f2aed5e413a220b0db5bba5b17e2ebe5a64e4a8efa9eeeb67ec5f",
+      "window_x11.c": "b7c3704327c01a63d6404b9cc436a7d63466cf82326864e1a42106a635c12cbd"
+    },
+    "native": "native.json",
+    "service": null
+  },
+  "name": "ziran/love",
+  "toolchain": {
+    "commit": "228c0359e4b04470554fd22543ed10c06c416f51",
+    "compiler_sha256": "92c603e3f1365203606878d9afd2947346f487a46ee66cd834b4427530241799",
+    "repository": "ziran/tao",
+    "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
+  }
+}
