@@ -1,5 +1,6 @@
 {
   "register": "zx_love_register",
+  "dependencies": ["math"],
   "lua": {
     "global": "love",
     "open": "love.open",
