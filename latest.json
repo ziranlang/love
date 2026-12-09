@@ -1,12 +1,12 @@
 {
   "bundle": {
     "file": "bundle.tar",
-    "sha256": "8b251958ee903623f47133cd2c08be0746abad8ad2d5c6a9a008b4443f6cdac1"
+    "sha256": "142a6a424ae53d83ae3d2b458ba1ae4c58cc5a71d2647a6bce229026098fad5b"
   },
-  "commit": "1796f3f198bc32e9ee3d3fd2e6827fe0bb09cb43",
+  "commit": "4252dff4b963528df80f2a87c0f11a5fd8ec9d0a",
   "dependencies": {
     "ziran/audio": {
-      "commit": "1f8dd2fc7397cea61580504cdbaf6b7940da77d5",
+      "commit": "dacf2767b80a13ab6ce419051965ea9944f773a5",
       "source": "sibling:audio"
     }
   },
@@ -29,7 +29,7 @@
               },
               {
                 "name": "mouse",
-                "type": "{ \"isDown\": (arg0: number) => boolean; \"getY\": () => number; \"getX\": () => number; }"
+                "type": "{ \"getCursor\": () => { \"getType\": () => \"system\"; } | void; \"setCursor\": (arg0?: { \"getType\": () => \"system\"; } | void) => void; \"getSystemCursor\": (arg0: string) => { \"getType\": () => \"system\"; }; \"isCursorSupported\": () => boolean; \"isDown\": (arg0: number) => boolean; \"getY\": () => number; \"getX\": () => number; }"
               },
               {
                 "name": "keyboard",
@@ -41,7 +41,7 @@
               },
               {
                 "name": "graphics",
-                "type": "{ \"getHeight\": () => number; \"getWidth\": () => number; \"rotate\": (arg0: number) => void; \"scale\": (arg0: number, arg1?: number | void) => void; \"translate\": (arg0: number, arg1: number) => void; \"pop\": () => void; \"push\": () => void; \"draw\": (arg0: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }, arg1: number, arg2: number, arg3?: number | void, arg4?: number | void, arg5?: number | void) => void; \"setFont\": (arg0: { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }) => void; \"newFont\": (arg0: number) => { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }; \"newQuad\": (arg0: number, arg1: number, arg2: number, arg3: number, arg4: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }) => { \"setViewport\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; }; \"newImage\": (arg0: string) => { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }; \"printf\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4?: string | void) => void; \"print\": (arg0: string, arg1: number, arg2: number) => void; \"line\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; \"circle\": (arg0: string, arg1: number, arg2: number, arg3: number) => void; \"rectangle\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4: number, arg5?: number | void, arg6?: number | void) => void; \"clear\": () => void; \"setBackgroundColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | void) => void; \"setColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | void) => void; }"
+                "type": "{ \"getHeight\": () => number; \"getWidth\": () => number; \"rotate\": (arg0: number) => void; \"scale\": (arg0: number, arg1?: number | void) => void; \"translate\": (arg0: number, arg1: number) => void; \"pop\": () => void; \"push\": () => void; \"draw\": (arg0: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }, arg1: number, arg2: number, arg3?: number | void, arg4?: number | void, arg5?: number | void) => void; \"setFont\": (arg0: { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }) => void; \"newFont\": (arg0: number) => { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }; \"newQuad\": (arg0: number, arg1: number, arg2: number, arg3: number, arg4: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }) => { \"setViewport\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; }; \"newImage\": (arg0: string | { \"mime\": string; \"__ziranResource\": number; }) => { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }; \"printf\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4?: string | void) => void; \"print\": (arg0: string, arg1: number, arg2: number) => void; \"line\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; \"circle\": (arg0: string, arg1: number, arg2: number, arg3: number) => void; \"rectangle\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4: number, arg5?: number | void, arg6?: number | void) => void; \"clear\": () => void; \"setBackgroundColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | void) => void; \"setColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | void) => void; }"
               },
               {
                 "name": "run",
@@ -49,7 +49,7 @@
               },
               {
                 "name": "open",
-                "type": "() => { \"quit\"?: () => boolean; \"resize\"?: (arg0: number, arg1: number) => void; \"wheelmoved\"?: (arg0: number, arg1: number) => void; \"mousemoved\"?: (arg0: number, arg1: number, arg2: number, arg3: number) => void; \"mousereleased\"?: (arg0: number, arg1: number, arg2: number) => void; \"mousepressed\"?: (arg0: number, arg1: number, arg2: number) => void; \"textinput\"?: (arg0: string) => void; \"keyreleased\"?: (arg0: string, arg1: string) => void; \"keypressed\"?: (arg0: string, arg1: string, arg2: boolean) => void; \"draw\"?: () => void; \"update\"?: (arg0: number) => void; \"load\"?: () => void; }"
+                "type": "() => { \"quit\"?: () => boolean; \"mousefocus\"?: (arg0: boolean) => void; \"focus\"?: (arg0: boolean) => void; \"resize\"?: (arg0: number, arg1: number) => void; \"wheelmoved\"?: (arg0: number, arg1: number) => void; \"mousemoved\"?: (arg0: number, arg1: number, arg2: number, arg3: number) => void; \"mousereleased\"?: (arg0: number, arg1: number, arg2: number) => void; \"mousepressed\"?: (arg0: number, arg1: number, arg2: number) => void; \"textinput\"?: (arg0: string) => void; \"keyreleased\"?: (arg0: string, arg1: string) => void; \"keypressed\"?: (arg0: string, arg1: string, arg2: boolean) => void; \"draw\"?: () => void; \"update\"?: (arg0: number) => void; \"load\"?: () => void; }"
               }
             ],
             "id": "love.ts"
@@ -60,42 +60,116 @@
       },
       "file": "love.zx",
       "interface": "love.zx.d.ts",
-      "interface_sha256": "b6a8028dee2c047af045dc3b5aa6d934c2110438fbd427ff024d94994c08545c",
+      "interface_sha256": "c214a98a5dee558d523c363a60e80c1d6d77722b74b0accb56c55bec53915f05",
       "kind": "library",
-      "sha256": "ab37486512e447ba850a45869e4c87bd08a505ecb5c87d82406e1833f21371ad",
+      "sha256": "a7fb678b9f72ce7b84713de4cc32ba0511b59b19b614dabee83fd0d1b746e0d7",
       "source": "love.ts"
+    },
+    "ui": {
+      "api": {
+        "entry": -1,
+        "functions": 1,
+        "modules": [
+          {
+            "exports": [
+              {
+                "name": "back",
+                "type": "() => boolean"
+              },
+              {
+                "name": "textinput",
+                "type": "(arg0: string) => boolean"
+              },
+              {
+                "name": "keypressed",
+                "type": "(arg0: string) => boolean"
+              },
+              {
+                "name": "wheelmoved",
+                "type": "(arg0: number, arg1: number) => boolean"
+              },
+              {
+                "name": "mousereleased",
+                "type": "(arg0: number, arg1: number, arg2: number, arg3?: boolean | void) => boolean"
+              },
+              {
+                "name": "mousemoved",
+                "type": "(arg0: number, arg1: number, arg2: number, arg3: number, arg4?: boolean | void) => boolean"
+              },
+              {
+                "name": "mousepressed",
+                "type": "(arg0: number, arg1: number, arg2: number, arg3?: boolean | void) => boolean"
+              },
+              {
+                "name": "draw",
+                "type": "(arg0: number, arg1: number, arg2: number, arg3: number) => void"
+              },
+              {
+                "name": "isOpen",
+                "type": "() => boolean"
+              },
+              {
+                "name": "close",
+                "type": "() => void"
+              },
+              {
+                "name": "open",
+                "type": "(arg0: unknown) => void"
+              }
+            ],
+            "id": "ui.ts"
+          }
+        ],
+        "services": [],
+        "view": -1
+      },
+      "file": "ui.zx",
+      "interface": "ui.zx.d.ts",
+      "interface_sha256": "9b7f4947b16ae9947c67ec55bde16da0400284eb6cd7e156b1e299dadb183e30",
+      "kind": "library",
+      "sha256": "9ad267dbbfd39a68efb7d0e76c726dbb28116e06324ce40643806a97830c6bc1",
+      "source": "ui.ts"
     }
   },
   "format": 1,
   "hosts": {
     "files": {
       "audio.c": "2779b71079c1bfd1f7c1a8ee19319bd7c2f942aea853928fa9a8cb7f681a7b4b",
+      "clipboard_x11.c": "13d97820143c67e10efd35b59631f57a565c1c44cb9f7570d505e79df33b908c",
+      "clipboard_x11.h": "e17264dc7089bf76ff0296f3a368401aac6cef653d50b4aa78cdd2bba88f2f37",
       "event.c": "6404fed2be9f69ffc956093076b1a320f0b82f7753d9bc3fd3bc06998b60bdc7",
-      "filesystem.c": "ecca38504fa9cb6d6b38d429d7a64d3028916c30d6d37647264a8e3a683848d4",
-      "font.c": "fb0832011fc2b391e86fea2439340cf64bf6b3831ce5b5ced451cff6bef6952e",
-      "graphics.c": "2853cdb126262b6e98dfb7778f4ab142c65eddee0f8da72159c04c9106538713",
-      "image.c": "1f769e3376bfecde5cf6d2e95b687626794ea0c13793420f4f7b750bfc23e174",
-      "keyboard.c": "8e1221b19f256df4b1e1a7e510a8d5c8a8e32bc59294795401be8feba2f92f0e",
-      "love.h": "dcf8c785349cf9841db74a2eeff04b708a49ed062766292a7e666c4a4e1095ad",
+      "filesystem.c": "faf7fba2abb75cdf2c9441f3ea79d4bcdad25b82465d38702d1d4bd56b9a27db",
+      "font.c": "6ed6cc78d97f0a7cacbd7e28a4284ab969878ebf55c85bc97285c1043ac6f206",
+      "fused.c": "de15d365767928e1e5b94dc94734cecf5ee6e362c4b4dc1ba49c1afc96ebb888",
+      "fused.h": "34b824f2d58b747473824c6c2cd5a2a5c7b02e6142762e7de87206176fe2cbcf",
+      "graphics.c": "80113eb2d88bde0a0a71823f40573f928f14270edc383a5b580716d12f67527e",
+      "image.c": "b1a307d17670086f63352082e998720a9d51990eca57369ebfdbf3e6ec25d9f3",
+      "keyboard.c": "7cf49a935296969805e3fd7106c9fdb1be24244e3b1f045e308a716d911249d4",
+      "love.h": "757607a41373f03d3c31d362e9d2fc66a2eb2c9511ac6561ff6f1dc8eae94841",
+      "love_ui.h": "7a2db1eaa5315e8ece3e372477ded8d6eb2e2e64a84d8a6d749d4b4102f7fc2a",
       "math.c": "c73d5b3c31e24b838e9fcef3a08cd820990036b183cbdd186f2054e0c45d283e",
-      "module.c": "1278e7eba5f3719c436b77c09738e2b8445a9c77cebab3437ee643b4a08ba394",
-      "mouse.c": "9082ce3a04b130c9926b8a75d52e51c2af4c1fb27b4a0043fe0dabde3cd96682",
-      "native.json": "79e3ff496d7e68230b01845983ab291156d2803b0be93cf1a03d59fcd17954c8",
+      "module.c": "de1f9fe51402fd5fdd726ca243625ee5e33d551f6e87c3ef44a400ac4a36a769",
+      "mouse.c": "0b49c4ec47e6dc0bb2f0178a08e7f097ed364b2e5406f2c84d873b1626d55d4e",
+      "native.json": "b8b642d5a501743047acef5407e27093a01cb9beaba18b60ed9691a29ff7c546",
       "run.c": "fee07f44122ec25e6ad831cbd5a029103bafd05eafaed34c3955fa30d87cafa3",
       "shapes.c": "3d93f94ef61817bd2af70f689b158ff32ee973aae15b8eabf1a8c32cceb2b3b6",
-      "system.c": "e0dc8cf9a046308f6cf6b888b118be249fb48a3358ac2aebd125b382c1a169dd",
+      "system.c": "4c8016bcdae35a1f6fc8c3271497fbde7b660f63cea1b09eda1816628a929fbc",
       "timer.c": "0c7d2f08eeeda728b465a5bf875453fdb080193476892357333bf226308ec7b3",
+      "ui.c": "700510f893a8c25affb4facec69ea14881ae0585c4886a7903331b2df2476d96",
+      "ui_paint.c": "9e458ae6121aa194a11d817b727b70e325c3991746a7e30d975613cf49049883",
+      "ui_platform.c": "b9b67f22245999a60f09c04a026b8c59e7bcbf725f101d40643fe605fd60727f",
       "vendor/stb_image.h": "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020",
       "vendor/stb_truetype.h": "428cfe93520f2aed5e413a220b0db5bba5b17e2ebe5a64e4a8efa9eeeb67ec5f",
-      "window_x11.c": "b7c3704327c01a63d6404b9cc436a7d63466cf82326864e1a42106a635c12cbd"
+      "window_android.c": "d0771267e197a85aec1d96874b9bce3a80c71b473589e49788c5835b0e36fd3e",
+      "window_x11.c": "a03132c25b4da4ae2cf9a8972b1547cfe8c4b8c711dd32c83e71fc5be09b3989"
     },
     "native": "native.json",
     "service": null
   },
   "name": "ziran/love",
   "toolchain": {
-    "commit": "228c0359e4b04470554fd22543ed10c06c416f51",
-    "compiler_sha256": "92c603e3f1365203606878d9afd2947346f487a46ee66cd834b4427530241799",
+    "commit": "1a059284ec251edfa8d3bcfc162030fd0c67c3d0",
+    "compiler_sha256": "4f0f125970f2e1a364e2ab611c3a9ca18dc7bed4359a3b8c8d39aa0eb25c7edb",
     "repository": "ziran/tao",
     "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
   }
