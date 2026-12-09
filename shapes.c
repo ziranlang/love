@@ -1,0 +1,313 @@
+#include "love.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+  float *data;
+  size_t count, capacity;
+} Points;
+
+static void add(Points *p, float x, float y) {
+  if (p->count + 2 > p->capacity) {
+    p->capacity = p->capacity ? p->capacity * 2 : 64;
+    p->data = realloc(p->data, p->capacity * sizeof *p->data);
+    if (!p->data) {
+      zx_error("out of memory");
+    }
+  }
+  p->data[p->count++] = x;
+  p->data[p->count++] = y;
+}
+
+static int fill_mode(ZxRuntime *r, const ZxValue *args, size_t n,
+                     const char *function) {
+  char *mode = love_string(r, args, n, 0, NULL, function);
+  int fill = !strcmp(mode, "fill");
+  if (!fill && strcmp(mode, "line")) {
+    zx_error("Invalid draw mode '%s'", mode);
+  }
+  free(mode);
+  return fill;
+}
+
+/* Fan triangulation of a convex outline. */
+static void fill_polygon(const float *xy, size_t points) {
+  if (points < 3) {
+    return;
+  }
+  float *triangles = malloc((points - 2) * 6 * sizeof *triangles);
+  if (!triangles) {
+    zx_error("out of memory");
+  }
+  for (size_t i = 1; i + 1 < points; i++) {
+    float *t = triangles + (i - 1) * 6;
+    t[0] = xy[0];
+    t[1] = xy[1];
+    t[2] = xy[i * 2];
+    t[3] = xy[i * 2 + 1];
+    t[4] = xy[(i + 1) * 2];
+    t[5] = xy[(i + 1) * 2 + 1];
+  }
+  love_graphics_triangles(NULL, triangles, (points - 2) * 3, love_graphics_color());
+  free(triangles);
+}
+
+/* A polyline of the current line width with mitered joins. */
+static void stroke(const float *xy, size_t points, int closed) {
+  if (points < 2) {
+    return;
+  }
+  float half = love_line_width() / 2;
+  size_t segments = closed ? points : points - 1;
+  Points outline = {0};
+  for (size_t i = 0; i < points; i++) {
+    size_t previous = i == 0 ? (closed ? points - 1 : 0) : i - 1;
+    size_t next = i + 1 == points ? (closed ? 0 : i) : i + 1;
+    float x = xy[i * 2], y = xy[i * 2 + 1];
+    float ax = x - xy[previous * 2], ay = y - xy[previous * 2 + 1];
+    float bx = xy[next * 2] - x, by = xy[next * 2 + 1] - y;
+    float la = sqrtf(ax * ax + ay * ay), lb = sqrtf(bx * bx + by * by);
+    if (la > 0) {
+      ax /= la;
+      ay /= la;
+    }
+    if (lb > 0) {
+      bx /= lb;
+      by /= lb;
+    }
+    if (la == 0) {
+      ax = bx;
+      ay = by;
+    }
+    if (lb == 0) {
+      bx = ax;
+      by = ay;
+    }
+    float nx = -(ay + by), ny = ax + bx;
+    float length = sqrtf(nx * nx + ny * ny);
+    if (length < 1e-6f) {
+      nx = -ay;
+      ny = ax;
+      length = 1;
+    }
+    nx /= length;
+    ny /= length;
+    float dot = nx * -ay + ny * ax;
+    float miter = dot > 0.2f ? half / dot : half / 0.2f;
+    add(&outline, x + nx * miter, y + ny * miter);
+    add(&outline, x - nx * miter, y - ny * miter);
+  }
+  float *triangles = malloc(segments * 12 * sizeof *triangles);
+  if (!triangles) {
+    zx_error("out of memory");
+  }
+  for (size_t s = 0; s < segments; s++) {
+    size_t a = s, b = (s + 1) % points;
+    float *o = outline.data, *t = triangles + s * 12;
+    float corners[] = {o[a * 4],     o[a * 4 + 1], o[b * 4],     o[b * 4 + 1],
+                       o[b * 4 + 2], o[b * 4 + 3], o[a * 4 + 2], o[a * 4 + 3]};
+    static const int order[] = {0, 1, 2, 0, 2, 3};
+    for (int k = 0; k < 6; k++) {
+      t[k * 2] = corners[order[k] * 2];
+      t[k * 2 + 1] = corners[order[k] * 2 + 1];
+    }
+  }
+  love_graphics_triangles(NULL, triangles, segments * 6, love_graphics_color());
+  free(triangles);
+  free(outline.data);
+}
+
+static void shape(int fill, Points *p, int closed) {
+  if (fill) {
+    fill_polygon(p->data, p->count / 2);
+  } else {
+    stroke(p->data, p->count / 2, closed);
+  }
+  free(p->data);
+}
+
+static int segments_for(double radius, double angle, ZxValue requested) {
+  if (requested.type == ZX_NUMBER && requested.number >= 3) {
+    return (int)requested.number;
+  }
+  const LoveMatrix *m = love_graphics_transform();
+  double scale = sqrt(fabs(m->a * m->d - m->b * m->c));
+  int count = (int)ceil(sqrt(radius * scale) * 4 * angle / (2 * M_PI));
+  return count < 3 ? 3 : count > 512 ? 512 : count;
+}
+
+static void arc_points(Points *p, double x, double y, double rx, double ry, double from,
+                       double to, int count) {
+  for (int i = 0; i <= count; i++) {
+    double angle = from + (to - from) * i / count;
+    add(p, (float)(x + cos(angle) * rx), (float)(y + sin(angle) * ry));
+  }
+}
+
+LOVE_NATIVE(rectangle) {
+  (void)self;
+  love_boot(r);
+  int fill = fill_mode(r, args, n, "rectangle");
+  double x = love_number(args, n, 1, "rectangle");
+  double y = love_number(args, n, 2, "rectangle");
+  double w = love_number(args, n, 3, "rectangle");
+  double h = love_number(args, n, 4, "rectangle");
+  double rx = love_optional(args, n, 5, 0, "rectangle");
+  double ry = love_optional(args, n, 6, rx, "rectangle");
+  Points p = {0};
+  if (rx <= 0 && ry <= 0) {
+    add(&p, (float)x, (float)y);
+    add(&p, (float)(x + w), (float)y);
+    add(&p, (float)(x + w), (float)(y + h));
+    add(&p, (float)x, (float)(y + h));
+  } else {
+    rx = fmin(rx, fabs(w) / 2);
+    ry = fmin(ry, fabs(h) / 2);
+    int count = segments_for(fmax(rx, ry), M_PI / 2, love_argument(args, n, 7));
+    arc_points(&p, x + w - rx, y + ry, rx, ry, -M_PI / 2, 0, count);
+    arc_points(&p, x + w - rx, y + h - ry, rx, ry, 0, M_PI / 2, count);
+    arc_points(&p, x + rx, y + h - ry, rx, ry, M_PI / 2, M_PI, count);
+    arc_points(&p, x + rx, y + ry, rx, ry, M_PI, M_PI * 1.5, count);
+  }
+  shape(fill, &p, 1);
+  return love_nothing(r);
+}
+
+static void ellipse_shape(ZxRuntime *r, const ZxValue *args, size_t n, int fill,
+                          double x, double y, double rx, double ry, ZxValue requested) {
+  (void)r;
+  (void)args;
+  (void)n;
+  int count = segments_for(fmax(rx, ry), 2 * M_PI, requested);
+  Points p = {0};
+  for (int i = 0; i < count; i++) {
+    double angle = 2 * M_PI * i / count;
+    add(&p, (float)(x + cos(angle) * rx), (float)(y + sin(angle) * ry));
+  }
+  shape(fill, &p, 1);
+}
+
+LOVE_NATIVE(circle) {
+  (void)self;
+  love_boot(r);
+  int fill = fill_mode(r, args, n, "circle");
+  double radius = love_number(args, n, 3, "circle");
+  ellipse_shape(r, args, n, fill, love_number(args, n, 1, "circle"),
+                love_number(args, n, 2, "circle"), radius, radius,
+                love_argument(args, n, 4));
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(ellipse) {
+  (void)self;
+  love_boot(r);
+  int fill = fill_mode(r, args, n, "ellipse");
+  ellipse_shape(r, args, n, fill, love_number(args, n, 1, "ellipse"),
+                love_number(args, n, 2, "ellipse"), love_number(args, n, 3, "ellipse"),
+                love_number(args, n, 4, "ellipse"), love_argument(args, n, 5));
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(arc) {
+  (void)self;
+  love_boot(r);
+  int fill = fill_mode(r, args, n, "arc");
+  size_t at = 1;
+  int pie = 1, open = 0;
+  if (love_argument(args, n, 1).type == ZX_STRING) {
+    char *type = love_string(r, args, n, 1, NULL, "arc");
+    pie = !strcmp(type, "pie");
+    open = !strcmp(type, "open");
+    free(type);
+    at = 2;
+  }
+  double x = love_number(args, n, at, "arc"), y = love_number(args, n, at + 1, "arc");
+  double radius = love_number(args, n, at + 2, "arc");
+  double from = love_number(args, n, at + 3, "arc"),
+         to = love_number(args, n, at + 4, "arc");
+  int count = segments_for(radius, fabs(to - from), love_argument(args, n, at + 5));
+  Points p = {0};
+  if (pie) {
+    add(&p, (float)x, (float)y);
+  }
+  arc_points(&p, x, y, radius, radius, from, to, count);
+  shape(fill, &p, !open || fill);
+  return love_nothing(r);
+}
+
+static void collect(ZxRuntime *r, const ZxValue *args, size_t n, size_t from, Points *p,
+                    const char *function) {
+  ZxValue first = love_argument(args, n, from);
+  if (first.type == ZX_TABLE) {
+    size_t length = zx_table_length(first);
+    for (size_t i = 1; i + 1 <= length; i += 2) {
+      double x, y;
+      if (!zx_lua_tonumber(zx_table_get(first, zx_number((double)i)), &x) ||
+          !zx_lua_tonumber(zx_table_get(first, zx_number((double)i + 1)), &y)) {
+        zx_error("bad coordinates given to '%s'", function);
+      }
+      add(p, (float)x, (float)y);
+    }
+    return;
+  }
+  (void)r;
+  for (size_t i = from; i + 1 < n; i += 2) {
+    add(p, (float)love_number(args, n, i, function),
+        (float)love_number(args, n, i + 1, function));
+  }
+}
+
+LOVE_NATIVE(line) {
+  (void)self;
+  love_boot(r);
+  Points p = {0};
+  collect(r, args, n, 0, &p, "line");
+  if (p.count < 4) {
+    free(p.data);
+    zx_error("Need at least two vertices to draw a line");
+  }
+  stroke(p.data, p.count / 2, 0);
+  free(p.data);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(polygon) {
+  (void)self;
+  love_boot(r);
+  int fill = fill_mode(r, args, n, "polygon");
+  Points p = {0};
+  collect(r, args, n, 1, &p, "polygon");
+  if (p.count < 6) {
+    free(p.data);
+    zx_error("Need at least three vertices to draw a polygon");
+  }
+  shape(fill, &p, 1);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(points) {
+  (void)self;
+  love_boot(r);
+  Points p = {0};
+  collect(r, args, n, 0, &p, "points");
+  float size = 1;
+  ZxValue get = zx_void();
+  (void)get;
+  float half = size / 2;
+  for (size_t i = 0; i + 1 < p.count; i += 2) {
+    float x = p.data[i], y = p.data[i + 1];
+    float quad[] = {x - half, y - half, x + half, y - half, x + half, y + half,
+                    x - half, y - half, x + half, y + half, x - half, y + half};
+    love_graphics_triangles(NULL, quad, 6, love_graphics_color());
+  }
+  free(p.data);
+  return love_nothing(r);
+}
+
+const LoveFunction love_shape_functions[] = {
+    {"graphics", "rectangle", rectangle}, {"graphics", "circle", circle},
+    {"graphics", "ellipse", ellipse},     {"graphics", "arc", arc},
+    {"graphics", "line", line},           {"graphics", "polygon", polygon},
+    {"graphics", "points", points},       {NULL, NULL, NULL}};

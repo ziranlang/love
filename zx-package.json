@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "name": "ziran/love",
+  "description": "The LÖVE 11 game API in C for Lua and TypeScript ZX programs.",
+  "entries": {"love": {"source": "love.ts", "kind": "library"}},
+  "dependencies": {},
+  "hosts": {
+    "native": "native.json",
+    "include": [
+      "love.h",
+      "module.c",
+      "run.c",
+      "event.c",
+      "window_x11.c",
+      "graphics.c",
+      "shapes.c",
+      "image.c",
+      "font.c",
+      "keyboard.c",
+      "mouse.c",
+      "timer.c",
+      "filesystem.c",
+      "math.c",
+      "system.c",
+      "vendor/stb_image.h"
+    ]
+  }
+}

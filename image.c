@@ -1,0 +1,334 @@
+#include "love.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#define STBI_ONLY_TGA
+#define STBI_ONLY_GIF
+#include "vendor/stb_image.h"
+
+typedef struct {
+  LoveTexture texture;
+} LoveImage;
+
+typedef struct {
+  int width, height;
+  unsigned char *pixels;
+} LoveImageData;
+
+static void image_finalize(void *data) {
+  LoveImage *image = data;
+  love_texture_destroy(&image->texture);
+  free(image);
+}
+
+static void image_data_finalize(void *data) {
+  LoveImageData *image = data;
+  free(image->pixels);
+  free(image);
+}
+
+static void quad_finalize(void *data) {
+  free(data);
+}
+
+const ZxClass love_image_class = {"Image", image_finalize};
+const ZxClass love_image_data_class = {"ImageData", image_data_finalize};
+const ZxClass love_quad_class = {"Quad", quad_finalize};
+
+const LoveTexture *love_drawable_texture(ZxValue value) {
+  LoveImage *image = zx_userdata_data(value, &love_image_class);
+  if (image) {
+    return &image->texture;
+  }
+  return love_canvas_texture(value);
+}
+
+static unsigned char *decode(const char *path, int *width, int *height) {
+  size_t length;
+  unsigned char *bytes = love_read_file(path, &length);
+  if (!bytes) {
+    zx_error("Could not open file %s. Does not exist.", path);
+  }
+  int channels;
+  unsigned char *pixels =
+      stbi_load_from_memory(bytes, (int)length, width, height, &channels, 4);
+  free(bytes);
+  if (!pixels) {
+    zx_error("Could not decode file '%s' to ImageData: %s", path,
+             stbi_failure_reason());
+  }
+  return pixels;
+}
+
+/* Image */
+
+LOVE_NATIVE(image_get_width) {
+  (void)r;
+  (void)self;
+  LoveImage *image = love_check(args, n, 0, &love_image_class, "getWidth");
+  return zx_number(image->texture.width);
+}
+
+LOVE_NATIVE(image_get_height) {
+  (void)r;
+  (void)self;
+  LoveImage *image = love_check(args, n, 0, &love_image_class, "getHeight");
+  return zx_number(image->texture.height);
+}
+
+LOVE_NATIVE(image_get_dimensions) {
+  (void)self;
+  LoveImage *image = love_check(args, n, 0, &love_image_class, "getDimensions");
+  ZxValue values[] = {zx_number(image->texture.width),
+                      zx_number(image->texture.height)};
+  return zx_lua_pack(r, values, 2);
+}
+
+LOVE_NATIVE(image_set_filter) {
+  (void)self;
+  LoveImage *image = love_check(args, n, 0, &love_image_class, "setFilter");
+  char *filter = love_string(r, args, n, 1, NULL, "setFilter");
+  love_texture_filter(&image->texture, !strcmp(filter, "nearest"));
+  free(filter);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(image_get_filter) {
+  (void)self;
+  LoveImage *image = love_check(args, n, 0, &love_image_class, "getFilter");
+  ZxValue name = love_text(r, image->texture.nearest ? "nearest" : "linear");
+  ZxValue values[] = {name, name};
+  return zx_lua_pack(r, values, 2);
+}
+
+LOVE_NATIVE(image_set_wrap) {
+  (void)self;
+  love_check(args, n, 0, &love_image_class, "setWrap");
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(object_type) {
+  (void)self;
+  ZxValue value = love_argument(args, n, 0);
+  return love_text(r, value.type == ZX_USERDATA ? zx_type_name(value) : "Object");
+}
+
+LOVE_NATIVE(object_type_of) {
+  (void)self;
+  ZxValue value = love_argument(args, n, 0);
+  size_t length;
+  char *name = love_string(r, args, n, 1, &length, "typeOf");
+  const char *own = value.type == ZX_USERDATA ? zx_type_name(value) : "";
+  int match =
+      !strcmp(name, own) || !strcmp(name, "Object") ||
+      (!strcmp(name, "Drawable") &&
+       (!strcmp(own, "Image") || !strcmp(own, "Canvas"))) ||
+      (!strcmp(name, "Texture") && (!strcmp(own, "Image") || !strcmp(own, "Canvas")));
+  free(name);
+  return zx_boolean(match);
+}
+
+LOVE_NATIVE(object_release) {
+  (void)self;
+  (void)args;
+  (void)n;
+  return zx_boolean(1);
+}
+
+static const LoveFunction image_methods[] = {
+    {"Image", "getWidth", image_get_width},
+    {"Image", "getHeight", image_get_height},
+    {"Image", "getDimensions", image_get_dimensions},
+    {"Image", "setFilter", image_set_filter},
+    {"Image", "getFilter", image_get_filter},
+    {"Image", "setWrap", image_set_wrap},
+    {"Image", "type", object_type},
+    {"Image", "typeOf", object_type_of},
+    {"Image", "release", object_release},
+    {NULL, NULL, NULL}};
+
+LOVE_NATIVE(new_image) {
+  (void)self;
+  love_boot(r);
+  ZxValue source = love_argument(args, n, 0);
+  LoveImageData *data = zx_userdata_data(source, &love_image_data_class);
+  LoveImage *image = calloc(1, sizeof *image);
+  if (!image) {
+    zx_error("out of memory");
+  }
+  if (data) {
+    image->texture = love_texture_create(data->width, data->height, data->pixels,
+                                         love_default_nearest());
+  } else {
+    char *path = love_string(r, args, n, 0, NULL, "newImage");
+    int width, height;
+    unsigned char *pixels = decode(path, &width, &height);
+    free(path);
+    image->texture = love_texture_create(width, height, pixels, love_default_nearest());
+    stbi_image_free(pixels);
+  }
+  return love_object(r, &love_image_class, image, "Image", image_methods);
+}
+
+/* Quad */
+
+LOVE_NATIVE(quad_get_viewport) {
+  (void)self;
+  LoveQuad *q = love_check(args, n, 0, &love_quad_class, "getViewport");
+  ZxValue values[] = {zx_number(q->x), zx_number(q->y), zx_number(q->width),
+                      zx_number(q->height)};
+  return zx_lua_pack(r, values, 4);
+}
+
+LOVE_NATIVE(quad_set_viewport) {
+  (void)self;
+  LoveQuad *q = love_check(args, n, 0, &love_quad_class, "setViewport");
+  q->x = love_number(args, n, 1, "setViewport");
+  q->y = love_number(args, n, 2, "setViewport");
+  q->width = love_number(args, n, 3, "setViewport");
+  q->height = love_number(args, n, 4, "setViewport");
+  q->source_width = love_optional(args, n, 5, q->source_width, "setViewport");
+  q->source_height = love_optional(args, n, 6, q->source_height, "setViewport");
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(quad_get_texture_dimensions) {
+  (void)self;
+  LoveQuad *q = love_check(args, n, 0, &love_quad_class, "getTextureDimensions");
+  ZxValue values[] = {zx_number(q->source_width), zx_number(q->source_height)};
+  return zx_lua_pack(r, values, 2);
+}
+
+static const LoveFunction quad_methods[] = {
+    {"Quad", "getViewport", quad_get_viewport},
+    {"Quad", "setViewport", quad_set_viewport},
+    {"Quad", "getTextureDimensions", quad_get_texture_dimensions},
+    {"Quad", "type", object_type},
+    {"Quad", "typeOf", object_type_of},
+    {"Quad", "release", object_release},
+    {NULL, NULL, NULL}};
+
+LOVE_NATIVE(new_quad) {
+  (void)self;
+  LoveQuad *q = calloc(1, sizeof *q);
+  if (!q) {
+    zx_error("out of memory");
+  }
+  q->x = love_number(args, n, 0, "newQuad");
+  q->y = love_number(args, n, 1, "newQuad");
+  q->width = love_number(args, n, 2, "newQuad");
+  q->height = love_number(args, n, 3, "newQuad");
+  const LoveTexture *texture = love_drawable_texture(love_argument(args, n, 4));
+  if (texture) {
+    q->source_width = texture->width;
+    q->source_height = texture->height;
+  } else {
+    q->source_width = love_number(args, n, 4, "newQuad");
+    q->source_height = love_number(args, n, 5, "newQuad");
+  }
+  return love_object(r, &love_quad_class, q, "Quad", quad_methods);
+}
+
+/* ImageData */
+
+static unsigned char *pixel(LoveImageData *data, const ZxValue *args, size_t n,
+                            const char *function) {
+  int x = (int)love_number(args, n, 1, function),
+      y = (int)love_number(args, n, 2, function);
+  if (x < 0 || y < 0 || x >= data->width || y >= data->height) {
+    zx_error("Attempt to access out-of-range pixel!");
+  }
+  return data->pixels + ((size_t)y * (size_t)data->width + (size_t)x) * 4;
+}
+
+LOVE_NATIVE(image_data_get_pixel) {
+  (void)self;
+  LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getPixel");
+  unsigned char *p = pixel(data, args, n, "getPixel");
+  ZxValue values[] = {zx_number(p[0] / 255.0), zx_number(p[1] / 255.0),
+                      zx_number(p[2] / 255.0), zx_number(p[3] / 255.0)};
+  return zx_lua_pack(r, values, 4);
+}
+
+static unsigned char byte_of(double value) {
+  return value <= 0 ? 0 : value >= 1 ? 255 : (unsigned char)(value * 255 + 0.5);
+}
+
+LOVE_NATIVE(image_data_set_pixel) {
+  (void)self;
+  LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "setPixel");
+  unsigned char *p = pixel(data, args, n, "setPixel");
+  p[0] = byte_of(love_number(args, n, 3, "setPixel"));
+  p[1] = byte_of(love_number(args, n, 4, "setPixel"));
+  p[2] = byte_of(love_number(args, n, 5, "setPixel"));
+  p[3] = byte_of(love_optional(args, n, 6, 1, "setPixel"));
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(image_data_get_width) {
+  (void)r;
+  (void)self;
+  LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getWidth");
+  return zx_number(data->width);
+}
+
+LOVE_NATIVE(image_data_get_height) {
+  (void)r;
+  (void)self;
+  LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getHeight");
+  return zx_number(data->height);
+}
+
+LOVE_NATIVE(image_data_get_dimensions) {
+  (void)self;
+  LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getDimensions");
+  ZxValue values[] = {zx_number(data->width), zx_number(data->height)};
+  return zx_lua_pack(r, values, 2);
+}
+
+static const LoveFunction image_data_methods[] = {
+    {"ImageData", "getPixel", image_data_get_pixel},
+    {"ImageData", "setPixel", image_data_set_pixel},
+    {"ImageData", "getWidth", image_data_get_width},
+    {"ImageData", "getHeight", image_data_get_height},
+    {"ImageData", "getDimensions", image_data_get_dimensions},
+    {"ImageData", "type", object_type},
+    {"ImageData", "typeOf", object_type_of},
+    {"ImageData", "release", object_release},
+    {NULL, NULL, NULL}};
+
+LOVE_NATIVE(new_image_data) {
+  (void)self;
+  LoveImageData *data = calloc(1, sizeof *data);
+  if (!data) {
+    zx_error("out of memory");
+  }
+  if (love_argument(args, n, 0).type == ZX_NUMBER) {
+    data->width = (int)love_number(args, n, 0, "newImageData");
+    data->height = (int)love_number(args, n, 1, "newImageData");
+    data->pixels = calloc((size_t)data->width * (size_t)data->height, 4);
+  } else {
+    char *path = love_string(r, args, n, 0, NULL, "newImageData");
+    unsigned char *pixels = decode(path, &data->width, &data->height);
+    free(path);
+    data->pixels = malloc((size_t)data->width * (size_t)data->height * 4);
+    if (data->pixels) {
+      memcpy(data->pixels, pixels, (size_t)data->width * (size_t)data->height * 4);
+    }
+    stbi_image_free(pixels);
+  }
+  if (!data->pixels) {
+    zx_error("out of memory");
+  }
+  return love_object(r, &love_image_data_class, data, "ImageData", image_data_methods);
+}
+
+const LoveFunction love_image_functions[] = {{"graphics", "newImage", new_image},
+                                             {"graphics", "newQuad", new_quad},
+                                             {"image", "newImageData", new_image_data},
+                                             {NULL, NULL, NULL}};

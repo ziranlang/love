@@ -1,0 +1,166 @@
+#ifndef TAO_LOVE_H
+#define TAO_LOVE_H
+
+/*
+ * Tao's love module: the LÖVE 11 API in C. Every function is a ZX native
+ * named love.<module>.<function>, so Lua and TypeScript programs call the same
+ * code. Lua programs that use the global `love` get it automatically.
+ */
+
+#include "zx/runtime.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Natives */
+
+typedef struct {
+  const char *module, *name;
+  ZxNative function;
+} LoveFunction;
+
+#define LOVE_UNUSED __attribute__((unused))
+#define LOVE_NATIVE(name)                                                              \
+  static ZxValue name(ZxRuntime *r LOVE_UNUSED, ZxValue self LOVE_UNUSED,              \
+                      const ZxValue *args LOVE_UNUSED, size_t n LOVE_UNUSED)
+
+void love_register_functions(ZxRuntime *, const LoveFunction *functions);
+extern const LoveFunction love_graphics_functions[], love_shape_functions[],
+    love_image_functions[], love_font_functions[], love_window_functions[],
+    love_event_functions[], love_keyboard_functions[], love_mouse_functions[],
+    love_timer_functions[], love_filesystem_functions[], love_math_functions[],
+    love_system_functions[];
+
+/* Values */
+
+ZxValue love_text(ZxRuntime *, const char *text);
+ZxValue love_values(ZxRuntime *, const ZxValue *values, size_t count);
+ZxValue love_nothing(ZxRuntime *);
+ZxValue love_argument(const ZxValue *args, size_t n, size_t index);
+int love_is_nil(ZxValue);
+double love_number(const ZxValue *args, size_t n, size_t index, const char *function);
+double love_optional(const ZxValue *args, size_t n, size_t index, double fallback,
+                     const char *function);
+int love_boolean(const ZxValue *args, size_t n, size_t index, int fallback);
+char *love_string(ZxRuntime *, const ZxValue *args, size_t n, size_t index,
+                  size_t *length, const char *function);
+ZxValue love_field(ZxRuntime *, ZxValue table, const char *key);
+ZxValue love_registry(ZxRuntime *, const char *key);
+void love_set_registry(ZxRuntime *, const char *key, ZxValue value);
+ZxValue love_object(ZxRuntime *, const ZxClass *, void *data, const char *methods_key,
+                    const LoveFunction *methods);
+void *love_check(const ZxValue *args, size_t n, size_t index, const ZxClass *,
+                 const char *function);
+ZxValue love_table(ZxRuntime *);
+ZxValue love_call(ZxRuntime *, const char *callback, const ZxValue *args, size_t count,
+                  int *called);
+
+/* Lifecycle */
+
+typedef struct {
+  char title[256], identity[256];
+  int width, height, min_width, min_height;
+  int resizable, fullscreen, vsync, msaa, borderless, centered;
+} LoveSettings;
+
+void love_boot(ZxRuntime *);
+void love_settings_from_conf(ZxRuntime *, LoveSettings *);
+extern LoveSettings love_settings;
+extern int love_booted;
+
+/* Window backend */
+
+int love_window_open(const LoveSettings *);
+void love_window_close(void);
+int love_window_is_open(void);
+void love_window_present(void);
+void love_window_size(int *width, int *height);
+void love_window_set_title(const char *title);
+void love_window_pump(ZxRuntime *);
+int love_window_has_focus(void);
+void love_window_set_size(int width, int height, const LoveSettings *);
+
+/* Events */
+
+void love_event_push(ZxRuntime *, const char *name, const ZxValue *args, size_t count);
+int love_event_take(ZxRuntime *, ZxValue *pack);
+void love_event_clear(ZxRuntime *);
+
+/* Input state */
+
+void love_key_set(const char *key, const char *scancode, int down);
+void love_mouse_set_position(double x, double y);
+void love_mouse_set_button(int button, int down);
+double love_mouse_x(void), love_mouse_y(void);
+
+/* Graphics */
+
+typedef struct {
+  float a, b, c, d, e, f;
+} LoveMatrix;
+
+typedef struct {
+  float r, g, b, a;
+} LoveColor;
+
+typedef struct {
+  unsigned id;
+  int width, height, nearest, repeat;
+} LoveTexture;
+
+void love_graphics_start(int width, int height);
+void love_graphics_begin_frame(void);
+void love_graphics_present(void);
+void love_graphics_flush(void);
+void love_graphics_reset(void);
+void love_graphics_resize(int width, int height);
+LoveColor love_graphics_color(void);
+const LoveMatrix *love_graphics_transform(void);
+void love_graphics_quad(const LoveTexture *texture, const float position[8],
+                        const float uv[8], LoveColor color);
+void love_graphics_triangles(const LoveTexture *texture, const float *xy, size_t count,
+                             LoveColor color);
+void love_graphics_point(LoveMatrix m, float x, float y, float *out);
+LoveTexture love_texture_create(int width, int height, const unsigned char *rgba,
+                                int nearest);
+void love_texture_update(LoveTexture *, int x, int y, int width, int height,
+                         const unsigned char *rgba);
+void love_texture_filter(LoveTexture *, int nearest);
+void love_texture_destroy(LoveTexture *);
+int love_default_nearest(void);
+LoveMatrix love_matrix_compose(double x, double y, double angle, double sx, double sy,
+                               double ox, double oy, double kx, double ky);
+LoveMatrix love_matrix_multiply(LoveMatrix a, LoveMatrix b);
+float love_line_width(void);
+
+/* Images and quads, used by draw */
+
+typedef struct {
+  double x, y, width, height, source_width, source_height;
+} LoveQuad;
+
+extern const ZxClass love_image_class, love_quad_class, love_canvas_class,
+    love_font_class, love_image_data_class;
+const LoveTexture *love_drawable_texture(ZxValue value);
+const LoveTexture *love_canvas_texture(ZxValue value);
+
+/* Fonts */
+
+typedef struct LoveFont LoveFont;
+LoveFont *love_font_default(ZxRuntime *);
+void love_font_print(LoveFont *, const char *text, size_t length, LoveMatrix m,
+                     LoveColor color);
+void love_font_printf(LoveFont *, const char *text, size_t length, double limit,
+                      const char *align, LoveMatrix m, LoveColor color);
+LoveFont *love_font_current(ZxRuntime *);
+
+/* Filesystem */
+
+unsigned char *love_read_file(const char *path, size_t *length);
+const char *love_source_directory(void);
+
+/* Timer */
+
+double love_time(void);
+double love_timer_step(void);
+#endif

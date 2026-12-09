@@ -1,0 +1,65 @@
+# love
+
+The [LÖVE](https://love2d.org) 11 game API for Tao, written in C. Every
+function is a ZX native named `love.<module>.<function>`, so Lua and
+TypeScript programs call the same code. This is Tao's own implementation of
+the API, not LÖVE itself.
+
+A Lua program that uses the global `love` gets this module automatically, as
+in LÖVE. `conf.lua` beside the entry runs first, then `main.lua`, then the
+game loop:
+
+```lua
+function love.load()
+  ball = love.graphics.newImage("ball.png")
+end
+
+function love.update(dt)
+  x = (x or 0) + 60 * dt
+end
+
+function love.draw()
+  love.graphics.setColor(1, 1, 1)
+  love.graphics.draw(ball, x, 100)
+  love.graphics.print("Hello", 10, 10)
+end
+```
+
+```sh
+./ziran run game/main.lua
+./ziran build game/main.lua --target native -o build/game
+```
+
+TypeScript programs import `love.ts`, assign callbacks on `open()` and call
+`run()`.
+
+## Implemented
+
+| Module | Functions |
+| --- | --- |
+| `love` | `load`, `update`, `draw`, `quit`, `keypressed`, `keyreleased`, `textinput`, `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, `focus`, `mousefocus` callbacks; `love.conf`; custom `love.run`; `getVersion` |
+| `graphics` | `setColor`, `setBackgroundColor`, `clear`, `present`, `origin`, `translate`, `rotate`, `scale`, `shear`, `push`, `pop`, `transformPoint`, `inverseTransformPoint`, `setLineWidth`, `setPointSize`, `setBlendMode`, `setScissor`, `intersectScissor`, `getWidth`, `getHeight`, `getDimensions`, `setDefaultFilter`, `rectangle` (rounded), `circle`, `ellipse`, `arc`, `line`, `polygon`, `points`, `draw` with quads, `newImage`, `newQuad`, `newCanvas`, `setCanvas`, `newFont`, `setFont`, `setNewFont`, `getFont`, `print` and `printf` (coloredtext, wrapping, alignment) |
+| `image` | `newImageData` with `getPixel`, `setPixel` |
+| `window` | `setTitle`, `setMode`, `getMode`, `setFullscreen`, `getDimensions`, `getDesktopDimensions`, `hasFocus`, `close` |
+| `event` | `push`, `quit`, `poll`, `pump`, `wait`, `clear` |
+| `keyboard`, `mouse` | `isDown`, `isScancodeDown`, `getPosition`, `getX`, `getY`, `setVisible` |
+| `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
+| `filesystem` | `read`, `write`, `append`, `getInfo`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource` |
+| `math` | `random`, `randomNormal`, `setRandomSeed`, `noise`, `colorFromBytes`, `colorToBytes` |
+| `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales` |
+
+Files are read from the save directory (`~/.local/share/love/<identity>`)
+first and then from the game's folder; writes go to the save directory.
+Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF). Text uses FreeType;
+the default font is fontconfig's `sans-serif` at 12 pixels.
+
+## Platforms
+
+Linux opens an X11 window with an OpenGL ES 3.0 context through EGL. Android
+and the browser are not implemented yet.
+
+## Not implemented yet
+
+Audio (`love.audio`, `love.sound`), shaders, sprite batches, meshes, stencils,
+`love.physics`, `love.thread`, joysticks, touch events, the clipboard and
+screenshots.

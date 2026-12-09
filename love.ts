@@ -1,0 +1,134 @@
+import { native } from "ziran/host";
+
+/*
+ * Typed TypeScript access to the love module. Lua programs use the global
+ * `love` table; TypeScript programs open the same table, assign callbacks
+ * and call run(). Both call the same C natives.
+ */
+
+export interface Image {
+  getWidth: () => number;
+  getHeight: () => number;
+  setFilter: (filter: string) => void;
+}
+
+export interface Font {
+  getWidth: (text: string) => number;
+  getHeight: () => number;
+}
+
+export interface Quad {
+  setViewport: (x: number, y: number, width: number, height: number) => void;
+}
+
+export interface Love {
+  load?: () => void;
+  update?: (dt: number) => void;
+  draw?: () => void;
+  keypressed?: (key: string, scancode: string, repeat: boolean) => void;
+  keyreleased?: (key: string, scancode: string) => void;
+  textinput?: (text: string) => void;
+  mousepressed?: (x: number, y: number, button: number) => void;
+  mousereleased?: (x: number, y: number, button: number) => void;
+  mousemoved?: (x: number, y: number, dx: number, dy: number) => void;
+  wheelmoved?: (x: number, y: number) => void;
+  resize?: (width: number, height: number) => void;
+  quit?: () => boolean;
+}
+
+export const open: () => Love = native("love.open");
+export const run: () => void = native("love.run");
+
+export const graphics = {
+  setColor: native("love.graphics.setColor") as (
+    r: number,
+    g: number,
+    b: number,
+    a?: number
+  ) => void,
+  setBackgroundColor: native("love.graphics.setBackgroundColor") as (
+    r: number,
+    g: number,
+    b: number,
+    a?: number
+  ) => void,
+  clear: native("love.graphics.clear") as () => void,
+  rectangle: native("love.graphics.rectangle") as (
+    mode: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    rx?: number,
+    ry?: number
+  ) => void,
+  circle: native("love.graphics.circle") as (
+    mode: string,
+    x: number,
+    y: number,
+    radius: number
+  ) => void,
+  line: native("love.graphics.line") as (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number
+  ) => void,
+  print: native("love.graphics.print") as (text: string, x: number, y: number) => void,
+  printf: native("love.graphics.printf") as (
+    text: string,
+    x: number,
+    y: number,
+    limit: number,
+    align?: string
+  ) => void,
+  newImage: native("love.graphics.newImage") as (path: string) => Image,
+  newQuad: native("love.graphics.newQuad") as (
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    image: Image
+  ) => Quad,
+  newFont: native("love.graphics.newFont") as (size: number) => Font,
+  setFont: native("love.graphics.setFont") as (font: Font) => void,
+  draw: native("love.graphics.draw") as (
+    image: Image,
+    x: number,
+    y: number,
+    rotation?: number,
+    sx?: number,
+    sy?: number
+  ) => void,
+  push: native("love.graphics.push") as () => void,
+  pop: native("love.graphics.pop") as () => void,
+  translate: native("love.graphics.translate") as (x: number, y: number) => void,
+  scale: native("love.graphics.scale") as (sx: number, sy?: number) => void,
+  rotate: native("love.graphics.rotate") as (angle: number) => void,
+  getWidth: native("love.graphics.getWidth") as () => number,
+  getHeight: native("love.graphics.getHeight") as () => number
+};
+
+export const timer = {
+  getTime: native("love.timer.getTime") as () => number,
+  getFPS: native("love.timer.getFPS") as () => number
+};
+
+export const keyboard = {
+  isDown: native("love.keyboard.isDown") as (key: string) => boolean
+};
+
+export const mouse = {
+  getX: native("love.mouse.getX") as () => number,
+  getY: native("love.mouse.getY") as () => number,
+  isDown: native("love.mouse.isDown") as (button: number) => boolean
+};
+
+export const event = {
+  quit: native("love.event.quit") as () => void
+};
+
+export const window = {
+  setTitle: native("love.window.setTitle") as (title: string) => void,
+  setMode: native("love.window.setMode") as (width: number, height: number) => boolean
+};

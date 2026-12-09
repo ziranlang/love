@@ -1,0 +1,23 @@
+{
+  "register": "zx_love_register",
+  "lua": {"global": "love", "open": "love.open", "run": "love.run"},
+  "native": {
+    "sources": [
+      "module.c",
+      "run.c",
+      "event.c",
+      "window_x11.c",
+      "graphics.c",
+      "shapes.c",
+      "image.c",
+      "font.c",
+      "keyboard.c",
+      "mouse.c",
+      "timer.c",
+      "filesystem.c",
+      "math.c",
+      "system.c"
+    ],
+    "packages": ["x11", "egl", "glesv2", "freetype2", "fontconfig"]
+  }
+}

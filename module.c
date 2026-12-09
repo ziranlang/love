@@ -1,0 +1,218 @@
+#include "love.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+ZxValue love_text(ZxRuntime *r, const char *text) {
+  return zx_lua_string(r, text, strlen(text));
+}
+
+ZxValue love_values(ZxRuntime *r, const ZxValue *values, size_t count) {
+  return count == 1 ? values[0] : zx_lua_pack(r, values, count);
+}
+
+ZxValue love_nothing(ZxRuntime *r) {
+  return zx_lua_pack(r, NULL, 0);
+}
+
+ZxValue love_argument(const ZxValue *args, size_t n, size_t index) {
+  return index < n ? args[index] : zx_void();
+}
+
+int love_is_nil(ZxValue value) {
+  return value.type == ZX_VOID || value.type == ZX_NULL;
+}
+
+double love_number(const ZxValue *args, size_t n, size_t index, const char *function) {
+  ZxValue value = love_argument(args, n, index);
+  double number;
+  if (!zx_lua_tonumber(value, &number)) {
+    zx_error("bad argument #%zu to '%s' (number expected, got %s)", index + 1, function,
+             love_is_nil(value) ? "no value" : zx_type_name(value));
+  }
+  return number;
+}
+
+double love_optional(const ZxValue *args, size_t n, size_t index, double fallback,
+                     const char *function) {
+  if (love_is_nil(love_argument(args, n, index))) {
+    return fallback;
+  }
+  return love_number(args, n, index, function);
+}
+
+int love_boolean(const ZxValue *args, size_t n, size_t index, int fallback) {
+  ZxValue value = love_argument(args, n, index);
+  return love_is_nil(value) ? fallback : zx_lua_truth(value);
+}
+
+char *love_string(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
+                  size_t *length, const char *function) {
+  ZxValue value = love_argument(args, n, index);
+  if (value.type == ZX_NUMBER) {
+    value = zx_lua_tostring(r, value);
+  }
+  if (value.type != ZX_STRING) {
+    zx_error("bad argument #%zu to '%s' (string expected, got %s)", index + 1, function,
+             love_is_nil(value) ? "no value" : zx_type_name(value));
+  }
+  return zx_to_utf8_bytes(r, value, length);
+}
+
+ZxValue love_field(ZxRuntime *r, ZxValue table, const char *key) {
+  if (table.type == ZX_TABLE) {
+    return zx_table_get(table, love_text(r, key));
+  }
+  if (table.type == ZX_OBJECT) {
+    return zx_get(r, table, zx_utf8(r, key));
+  }
+  return zx_void();
+}
+
+ZxValue love_registry(ZxRuntime *r, const char *key) {
+  return zx_table_get(zx_lua_registry(r), love_text(r, key));
+}
+
+void love_set_registry(ZxRuntime *r, const char *key, ZxValue value) {
+  zx_table_set(r, zx_lua_registry(r), love_text(r, key), value);
+}
+
+/* Objects keep one methods table per class in the registry. Lua reads the
+   methods directly; TypeScript receives them bound to the object. */
+ZxValue love_object(ZxRuntime *r, const ZxClass *class_info, void *data,
+                    const char *methods_key, const LoveFunction *methods) {
+  ZxValue table = love_registry(r, methods_key);
+  if (table.type != ZX_OBJECT) {
+    table = zx_object(r, NULL, NULL, 0);
+    for (const LoveFunction *m = methods; m->name; m++) {
+      zx_set(r, table, zx_utf8(r, m->name), zx_native_closure(r, m->function, NULL, 0));
+    }
+    love_set_registry(r, methods_key, table);
+  }
+  return zx_userdata(r, class_info, data, table);
+}
+
+void *love_check(const ZxValue *args, size_t n, size_t index, const ZxClass *class_info,
+                 const char *function) {
+  ZxValue value = love_argument(args, n, index);
+  void *data = zx_userdata_data(value, class_info);
+  if (!data) {
+    zx_error("bad argument #%zu to '%s' (%s expected, got %s)", index + 1, function,
+             class_info->name, love_is_nil(value) ? "no value" : zx_type_name(value));
+  }
+  return data;
+}
+
+ZxValue love_table(ZxRuntime *r) {
+  return love_registry(r, "love");
+}
+
+ZxValue love_call(ZxRuntime *r, const char *callback, const ZxValue *args, size_t count,
+                  int *called) {
+  ZxValue fn = love_field(r, love_table(r), callback);
+  if (called) {
+    *called = fn.type == ZX_FUNCTION;
+  }
+  if (fn.type != ZX_FUNCTION) {
+    return zx_void();
+  }
+  return zx_lua_call(r, 0, fn, args, count);
+}
+
+LOVE_NATIVE(love_get_version);
+
+/* Registration */
+
+static const LoveFunction *const all_functions[] = {love_graphics_functions,
+                                                    love_shape_functions,
+                                                    love_image_functions,
+                                                    love_font_functions,
+                                                    love_window_functions,
+                                                    love_event_functions,
+                                                    love_keyboard_functions,
+                                                    love_mouse_functions,
+                                                    love_timer_functions,
+                                                    love_filesystem_functions,
+                                                    love_math_functions,
+                                                    love_system_functions,
+                                                    NULL};
+
+void love_register_functions(ZxRuntime *r, const LoveFunction *functions) {
+  for (const LoveFunction *f = functions; f->name; f++) {
+    char name[128];
+    snprintf(name, sizeof name, "love.%s.%s", f->module, f->name);
+    char *stored = strdup(name);
+    if (!stored) {
+      zx_error("out of memory");
+    }
+    zx_register_native(r, stored, f->function);
+  }
+}
+
+static ZxValue module_table(ZxRuntime *r, ZxValue love, const char *module) {
+  ZxValue key = love_text(r, module);
+  ZxValue table = zx_table_get(love, key);
+  if (table.type != ZX_TABLE) {
+    table = zx_table(r, 0, 32);
+    zx_table_set(r, love, key, table);
+  }
+  return table;
+}
+
+/* love.open builds the `love` table once and stores it in the globals. */
+LOVE_NATIVE(love_open) {
+  (void)self;
+  ZxValue love = love_table(r);
+  if (love.type != ZX_TABLE) {
+    love = zx_table(r, 0, 32);
+    love_set_registry(r, "love", love);
+    ZxRoots roots = {r->roots, &love, 1};
+    r->roots = &roots;
+    for (int group = 0; all_functions[group]; group++) {
+      for (const LoveFunction *f = all_functions[group]; f->name; f++) {
+        zx_table_set(r, module_table(r, love, f->module), love_text(r, f->name),
+                     zx_native_closure(r, f->function, NULL, 0));
+      }
+    }
+    ZxValue version[] = {zx_number(11), zx_number(5), zx_number(0),
+                         love_text(r, "Mysterious Mysteries")};
+    zx_table_set(r, love, love_text(r, "_version"), love_text(r, "11.5"));
+    zx_table_set(r, love, love_text(r, "_version_major"), version[0]);
+    zx_table_set(r, love, love_text(r, "_version_minor"), version[1]);
+    zx_table_set(r, love, love_text(r, "_version_revision"), version[2]);
+    zx_table_set(r, love, love_text(r, "_os"), love_text(r, "Linux"));
+    zx_table_set(r, love, love_text(r, "_tao"), zx_boolean(1));
+    zx_table_set(r, love, love_text(r, "getVersion"),
+                 zx_native_closure(r, love_get_version, NULL, 0));
+    r->roots = roots.parent;
+  }
+  ZxValue globals = love_argument(args, n, 0);
+  if (globals.type != ZX_TABLE) {
+    globals = zx_lua_globals(r);
+  }
+  zx_table_set(r, globals, love_text(r, "love"), love);
+  return love;
+}
+
+LOVE_NATIVE(love_get_version) {
+  (void)self;
+  (void)args;
+  (void)n;
+  ZxValue values[] = {zx_number(11), zx_number(5), zx_number(0),
+                      love_text(r, "Mysterious Mysteries")};
+  return zx_lua_pack(r, values, 4);
+}
+
+ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t n);
+
+void zx_love_register(ZxRuntime *r, void *platform) {
+  (void)platform;
+  zx_register_native(r, "love.open", love_open);
+  zx_register_native(r, "love.run", love_run_native);
+  zx_register_native(r, "love.getVersion", love_get_version);
+  for (int group = 0; all_functions[group]; group++) {
+    love_register_functions(r, all_functions[group]);
+  }
+}
