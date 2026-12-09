@@ -5,6 +5,7 @@
 
 #include <EGL/egl.h>
 #include <android/asset_manager.h>
+#include <android/configuration.h>
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <jni.h>
@@ -445,6 +446,8 @@ static void destroy_surface(void) {
 
 /* ---- lifecycle and input, fed by the glue's looper ---- */
 
+static void push_resize(ZxRuntime *r);
+
 static void surface_changed(void) {
   int width = window_width, height = window_height;
   destroy_surface();
@@ -457,8 +460,7 @@ static void surface_changed(void) {
   if (width != window_width || height != window_height) {
     love_graphics_resize(window_width, window_height);
     if (events) {
-      ZxValue size[] = {zx_number(window_width), zx_number(window_height)};
-      love_event_push(events, "resize", size, 2);
+      push_resize(events);
     }
   }
 }
@@ -641,6 +643,61 @@ static void touch_event(ZxRuntime *r, const char *name, int32_t id, float x, flo
   love_event_push(r, name, args, 6);
 }
 
+/* The part of the window that the on-screen keyboard and system bars leave
+   visible, and the system bars' own insets, reported by LoveActivity in
+   window pixels. The game draws between the bars. */
+static pthread_mutex_t visible_lock = PTHREAD_MUTEX_INITIALIZER;
+static int visible_area[4], visible_known, bars[2], bars_changed, inset_top;
+
+JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeInsets(JNIEnv *env,
+                                                                    jclass owner,
+                                                                    jint top,
+                                                                    jint bottom) {
+  (void)env;
+  (void)owner;
+  pthread_mutex_lock(&visible_lock);
+  if (bars[0] != top || bars[1] != bottom) {
+    bars[0] = top;
+    bars[1] = bottom;
+    bars_changed = 1;
+  }
+  pthread_mutex_unlock(&visible_lock);
+}
+
+static void push_resize(ZxRuntime *r) {
+  int width, height;
+  love_graphics_size(&width, &height);
+  ZxValue size[] = {zx_number(width), zx_number(height)};
+  love_event_push(r, "resize", size, 2);
+}
+
+static void apply_insets(ZxRuntime *r) {
+  pthread_mutex_lock(&visible_lock);
+  int changed = bars_changed, top = bars[0], bottom = bars[1];
+  bars_changed = 0;
+  pthread_mutex_unlock(&visible_lock);
+  if (changed && open) {
+    inset_top = top;
+    love_graphics_set_insets(top, bottom);
+    if (r) {
+      push_resize(r);
+    }
+  }
+}
+
+JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeVisibleArea(
+    JNIEnv *env, jclass owner, jint left, jint top, jint right, jint bottom) {
+  (void)env;
+  (void)owner;
+  pthread_mutex_lock(&visible_lock);
+  visible_area[0] = left;
+  visible_area[1] = top;
+  visible_area[2] = right;
+  visible_area[3] = bottom;
+  visible_known = 1;
+  pthread_mutex_unlock(&visible_lock);
+}
+
 /* As in LÖVE, the first finger also drives the mouse with istouch true. */
 static int32_t mouse_finger = -1;
 
@@ -659,6 +716,14 @@ static void mouse_event(ZxRuntime *r, const char *name, float x, float y, float 
   love_event_push(r, name, args, 5);
 }
 
+static float unit_x(float x) {
+  return x / love_graphics_dpi();
+}
+
+static float unit_y(float y) {
+  return (y - (float)inset_top) / love_graphics_dpi();
+}
+
 static void motion_event(ZxRuntime *r, AInputEvent *event) {
   size_t pointers = AMotionEvent_getPointerCount(event);
   int32_t action = AMotionEvent_getAction(event);
@@ -667,8 +732,8 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
                   AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
   if (base == AMOTION_EVENT_ACTION_DOWN || base == AMOTION_EVENT_ACTION_POINTER_DOWN) {
     int32_t id = AMotionEvent_getPointerId(event, (size_t)index);
-    float x = AMotionEvent_getX(event, (size_t)index);
-    float y = AMotionEvent_getY(event, (size_t)index);
+    float x = unit_x(AMotionEvent_getX(event, (size_t)index));
+    float y = unit_y(AMotionEvent_getY(event, (size_t)index));
     if (touch_begin(id, x, y)) {
       touch_event(r, "touchpressed", id, x, y, 0, 0,
                   AMotionEvent_getPressure(event, (size_t)index));
@@ -686,7 +751,8 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
       if (!slot) {
         continue;
       }
-      float x = AMotionEvent_getX(event, i), y = AMotionEvent_getY(event, i);
+      float x = unit_x(AMotionEvent_getX(event, i));
+      float y = unit_y(AMotionEvent_getY(event, i));
       touch_event(r, "touchmoved", id, x, y, x - slot->x, y - slot->y,
                   AMotionEvent_getPressure(event, i));
       if (id == mouse_finger) {
@@ -714,8 +780,8 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
   if (base == AMOTION_EVENT_ACTION_POINTER_UP || base == AMOTION_EVENT_ACTION_CANCEL) {
     int32_t id = AMotionEvent_getPointerId(event, (size_t)index);
     Touch *slot = touch_slot(id);
-    float x = AMotionEvent_getX(event, (size_t)index);
-    float y = AMotionEvent_getY(event, (size_t)index);
+    float x = unit_x(AMotionEvent_getX(event, (size_t)index));
+    float y = unit_y(AMotionEvent_getY(event, (size_t)index));
     if (slot) {
       touch_event(r, "touchreleased", id, x, y, x - slot->x, y - slot->y, 0);
     }
@@ -818,6 +884,7 @@ void love_window_pump(ZxRuntime *r) {
   while (ALooper_pollOnce(0, NULL, &count, (void **)&source) >= 0 && source) {
     source->process(host, source);
   }
+  apply_insets(r);
   deliver_typed(r);
   if (host->destroyRequested) {
     if (!quit_pushed) {
@@ -849,11 +916,21 @@ int love_window_open(const LoveSettings *settings) {
     log_fail("love: could not create the EGL window surface");
     return 0;
   }
-  /* Android games are fullscreen; the configured size gives way to the
-     surface's pixel size so window_getMode reports the real dimensions. */
-  love_settings.width = window_width;
-  love_settings.height = window_height;
+  /* Drawing units follow the display density, 160 dpi per unit as with
+     Android's density-independent pixels. */
+  int32_t density = AConfiguration_getDensity(host->config);
+  love_graphics_set_dpi(density > 0 && density < ACONFIGURATION_DENSITY_ANY
+                            ? (float)density / ACONFIGURATION_DENSITY_MEDIUM
+                            : 1);
   open = 1;
+  pthread_mutex_lock(&visible_lock);
+  bars_changed = 1;
+  pthread_mutex_unlock(&visible_lock);
+  /* Android games fill the screen between the system bars; the configured
+     size gives way to that area so window_getMode reports it. */
+  love_settings.width = (int)floorf((float)window_width / love_graphics_dpi());
+  love_settings.height =
+      (int)floorf((float)(window_height - bars[0] - bars[1]) / love_graphics_dpi());
   return 1;
 }
 
@@ -919,7 +996,9 @@ LOVE_NATIVE(window_get_dimensions) {
   (void)args;
   (void)n;
   love_boot(r);
-  ZxValue values[] = {zx_number(window_width), zx_number(window_height)};
+  int width, height;
+  love_graphics_size(&width, &height);
+  ZxValue values[] = {zx_number(width), zx_number(height)};
   return zx_lua_pack(r, values, 2);
 }
 
@@ -928,7 +1007,9 @@ LOVE_NATIVE(window_get_width) {
   (void)args;
   (void)n;
   love_boot(r);
-  return zx_number(window_width);
+  int width, height;
+  love_graphics_size(&width, &height);
+  return zx_number(width);
 }
 
 LOVE_NATIVE(window_get_height) {
@@ -936,7 +1017,9 @@ LOVE_NATIVE(window_get_height) {
   (void)args;
   (void)n;
   love_boot(r);
-  return zx_number(window_height);
+  int width, height;
+  love_graphics_size(&width, &height);
+  return zx_number(height);
 }
 
 LOVE_NATIVE(window_set_mode) {
@@ -964,7 +1047,9 @@ LOVE_NATIVE(window_get_mode) {
   zx_table_set(r, flags, love_text(r, "fullscreen"), zx_boolean(1));
   zx_table_set(r, flags, love_text(r, "vsync"), zx_number(love_settings.vsync));
   zx_table_set(r, flags, love_text(r, "msaa"), zx_number(love_settings.msaa));
-  ZxValue values[] = {zx_number(window_width), zx_number(window_height), flags};
+  int width, height;
+  love_graphics_size(&width, &height);
+  ZxValue values[] = {zx_number(width), zx_number(height), flags};
   return zx_lua_pack(r, values, 3);
 }
 
@@ -988,7 +1073,9 @@ LOVE_NATIVE(window_get_desktop_dimensions) {
   (void)args;
   (void)n;
   love_boot(r);
-  ZxValue values[] = {zx_number(window_width), zx_number(window_height)};
+  int width, height;
+  love_graphics_size(&width, &height);
+  ZxValue values[] = {zx_number(width), zx_number(height)};
   return zx_lua_pack(r, values, 2);
 }
 
@@ -1008,49 +1095,35 @@ LOVE_NATIVE(window_is_open) {
   return zx_boolean(open);
 }
 
-/* The part of the window that the on-screen keyboard and system bars leave
-   visible, reported by LoveActivity in window pixels. */
-static pthread_mutex_t visible_lock = PTHREAD_MUTEX_INITIALIZER;
-static int visible_area[4], visible_known;
-
-JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeVisibleArea(
-    JNIEnv *env, jclass owner, jint left, jint top, jint right, jint bottom) {
-  (void)env;
-  (void)owner;
-  pthread_mutex_lock(&visible_lock);
-  visible_area[0] = left;
-  visible_area[1] = top;
-  visible_area[2] = right;
-  visible_area[3] = bottom;
-  visible_known = 1;
-  pthread_mutex_unlock(&visible_lock);
-}
-
 LOVE_NATIVE(window_get_safe_area) {
   (void)self;
   (void)args;
   (void)n;
-  int left = 0, top = 0, right = window_width, bottom = window_height;
+  love_boot(r);
+  float dpi = love_graphics_dpi();
+  int width, height;
+  love_graphics_size(&width, &height);
+  double left = 0, top = 0, right = width, bottom = height;
   pthread_mutex_lock(&visible_lock);
   if (visible_known) {
-    left = visible_area[0] > 0 ? visible_area[0] : 0;
-    top = visible_area[1] > 0 ? visible_area[1] : 0;
-    right = visible_area[2] < window_width ? visible_area[2] : window_width;
-    bottom = visible_area[3] < window_height ? visible_area[3] : window_height;
+    left = fmax(left, visible_area[0] / dpi);
+    top = fmax(top, (visible_area[1] - inset_top) / dpi);
+    right = fmin(right, visible_area[2] / dpi);
+    bottom = fmin(bottom, (visible_area[3] - inset_top) / dpi);
   }
   pthread_mutex_unlock(&visible_lock);
-  ZxValue values[] = {zx_number(left), zx_number(top),
-                      zx_number(right > left ? right - left : 0),
-                      zx_number(bottom > top ? bottom - top : 0)};
+  ZxValue values[] = {zx_number(floor(left)), zx_number(floor(top)),
+                      zx_number(right > left ? floor(right - left) : 0),
+                      zx_number(bottom > top ? floor(bottom - top) : 0)};
   return zx_lua_pack(r, values, 4);
 }
 
 LOVE_NATIVE(window_get_dpi_scale) {
-  (void)r;
   (void)self;
   (void)args;
   (void)n;
-  return zx_number(1);
+  love_boot(r);
+  return zx_number(love_graphics_dpi());
 }
 
 LOVE_NATIVE(window_close) {

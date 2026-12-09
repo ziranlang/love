@@ -123,6 +123,13 @@ void love_graphics_present(void);
 void love_graphics_flush(void);
 void love_graphics_reset(void);
 void love_graphics_resize(int width, int height);
+/* Pixels per drawing unit: the display density on phones, 1 on desktops. */
+void love_graphics_set_dpi(float scale);
+float love_graphics_dpi(void);
+/* Window pixels behind the system bars, which the game does not draw on. */
+void love_graphics_set_insets(int top, int bottom);
+/* The game's drawing area in units. */
+void love_graphics_size(int *width, int *height);
 LoveColor love_graphics_color(void);
 const LoveMatrix *love_graphics_transform(void);
 void love_graphics_quad(const LoveTexture *texture, const float position[8],

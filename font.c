@@ -42,6 +42,10 @@ struct LoveFont {
   /* System fonts share mapped files, draw missing glyphs from other system
      fonts and synthesize bold and italic styles the family lacks. */
   int shared_file, system, embolden, oblique;
+  /* Glyphs are rasterized at the display density; UNIT converts their
+     pixels back to drawing units. */
+  int pixels;
+  float unit;
   LoveFont **fallbacks;
   int fallback_count;
 };
@@ -119,7 +123,8 @@ static unsigned char *read_system_file(const char *path, size_t *length) {
   return bytes;
 }
 
-/* Sizes are em sizes in pixels, as with FreeType's FT_Set_Pixel_Sizes. */
+/* Sizes are em sizes in drawing units, as with FreeType's FT_Set_Pixel_Sizes
+   at one pixel per unit. */
 static LoveFont *font_create_index(unsigned char *file, size_t length, int index,
                                    int size) {
   LoveFont *font = calloc(1, sizeof *font);
@@ -131,7 +136,10 @@ static LoveFont *font_create_index(unsigned char *file, size_t length, int index
   if (length < 12 || offset < 0 || !stbtt_InitFont(&font->face, file, offset)) {
     zx_error("love: TrueType font could not be loaded");
   }
-  font->scale = stbtt_ScaleForMappingEmToPixels(&font->face, (float)size);
+  font->pixels = (int)lroundf((float)size * love_graphics_dpi());
+  font->pixels = font->pixels > 0 ? font->pixels : 1;
+  font->unit = (float)size / (float)font->pixels;
+  font->scale = stbtt_ScaleForMappingEmToPixels(&font->face, (float)font->pixels);
   int ascent, descent, gap;
   stbtt_GetFontVMetrics(&font->face, &ascent, &descent, &gap);
   font->size = size;
@@ -397,7 +405,7 @@ static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
     g.height = y1 - y0;
     unsigned char *coverage = NULL;
     if (g.width > 0 && g.height > 0) {
-      int bold = font->embolden ? (font->size + 11) / 12 : 0;
+      int bold = font->embolden ? (font->pixels + 11) / 12 : 0;
       int stride = g.width + bold;
       coverage = calloc((size_t)stride * (size_t)g.height, 1);
       if (!coverage) {
@@ -505,7 +513,7 @@ static float spaced_width(LoveFont *font, const char *text, size_t length,
   int first = 1;
   for (size_t at = 0; at < length;) {
     Glyph *g = glyph(font, next_codepoint(text, length, &at));
-    width += kerning(first ? NULL : &previous, g) + g->advance + spacing;
+    width += (kerning(first ? NULL : &previous, g) + g->advance) * font->unit + spacing;
     previous = *g;
     first = 0;
   }
@@ -517,32 +525,30 @@ static float line_width(LoveFont *font, const char *text, size_t length) {
 }
 
 static float advance_y(LoveFont *font) {
-  return floorf((float)font->height * font->line_height + 0.5f);
+  return floorf((float)font->height * font->unit * font->line_height + 0.5f);
 }
 
 static void draw_spaced(LoveFont *font, const char *text, size_t length, float x,
                         float y, float spacing, LoveMatrix m, LoveColor color) {
   Glyph previous = {0};
   int first = 1;
-  float pen = x, baseline = y + (float)font->ascent;
+  float unit = font->unit;
+  /* Glyph pixels land on whole device pixels at the line's origin. */
+  float top_pixel = floorf(y / unit + 0.5f);
+  float pen = x, baseline = (top_pixel + (float)font->ascent) * unit;
   for (size_t at = 0; at < length;) {
     Glyph *g = glyph(font, next_codepoint(text, length, &at));
-    pen += kerning(first ? NULL : &previous, g);
+    pen += kerning(first ? NULL : &previous, g) * unit;
     previous = *g;
     first = 0;
     if (g->width > 0 && g->height > 0) {
-      float gx = floorf(pen + 0.5f) + (float)g->left;
-      float gy = y + (float)(font->ascent - g->top);
+      float gx = (floorf(pen / unit + 0.5f) + (float)g->left) * unit;
+      float gy = (top_pixel + (float)(font->ascent - g->top)) * unit;
+      float w = (float)g->width * unit, h = (float)g->height * unit;
       float top = font->oblique ? (baseline - gy) * 0.2f : 0;
-      float bottom = font->oblique ? (baseline - gy - (float)g->height) * 0.2f : 0;
-      float corners[] = {gx + top,
-                         gy,
-                         gx + (float)g->width + top,
-                         gy,
-                         gx + (float)g->width + bottom,
-                         gy + (float)g->height,
-                         gx + bottom,
-                         gy + (float)g->height};
+      float bottom = font->oblique ? (baseline - gy - h) * 0.2f : 0;
+      float corners[] = {gx + top,        gy,     gx + w + top, gy,
+                         gx + w + bottom, gy + h, gx + bottom,  gy + h};
       float position[8];
       for (int i = 0; i < 4; i++) {
         love_graphics_point(m, corners[i * 2], corners[i * 2 + 1], position + i * 2);
@@ -553,7 +559,7 @@ static void draw_spaced(LoveFont *font, const char *text, size_t length, float x
       float uv[] = {u0, v0, u1, v0, u1, v1, u0, v1};
       love_graphics_quad(&font->pages[g->page], position, uv, color);
     }
-    pen += g->advance + spacing;
+    pen += (float)g->advance * unit + spacing;
   }
 }
 
@@ -808,8 +814,8 @@ void love_font_draw(LoveFont *font, const char *text, size_t length, float x, fl
 }
 
 void love_font_metrics(LoveFont *font, int *ascent, int *descent) {
-  *ascent = font->ascent;
-  *descent = -font->descent;
+  *ascent = (int)ceilf((float)font->ascent * font->unit);
+  *descent = (int)ceilf((float)-font->descent * font->unit);
 }
 
 /* Objects and natives */
@@ -863,25 +869,29 @@ LOVE_NATIVE(font_get_width) {
 LOVE_NATIVE(font_get_height) {
   (void)r;
   (void)self;
-  return zx_number(font_argument(args, n, "getHeight")->height);
+  LoveFont *font = font_argument(args, n, "getHeight");
+  return zx_number(floorf((float)font->height * font->unit + 0.5f));
 }
 
 LOVE_NATIVE(font_get_ascent) {
   (void)r;
   (void)self;
-  return zx_number(font_argument(args, n, "getAscent")->ascent);
+  LoveFont *font = font_argument(args, n, "getAscent");
+  return zx_number(floorf((float)font->ascent * font->unit + 0.5f));
 }
 
 LOVE_NATIVE(font_get_descent) {
   (void)r;
   (void)self;
-  return zx_number(font_argument(args, n, "getDescent")->descent);
+  LoveFont *font = font_argument(args, n, "getDescent");
+  return zx_number(floorf((float)font->descent * font->unit + 0.5f));
 }
 
 LOVE_NATIVE(font_get_baseline) {
   (void)r;
   (void)self;
-  return zx_number(font_argument(args, n, "getBaseline")->ascent);
+  LoveFont *font = font_argument(args, n, "getBaseline");
+  return zx_number(floorf((float)font->ascent * font->unit + 0.5f));
 }
 
 LOVE_NATIVE(font_get_line_height) {

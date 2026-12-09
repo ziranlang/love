@@ -42,7 +42,14 @@ static LoveTexture white;
 static Vertex *vertices;
 static size_t vertex_count, vertex_capacity;
 static GLuint batch_texture;
-static int target_width, target_height, window_width, window_height;
+static int window_width, window_height;
+static float target_width, target_height;
+/* Drawing uses density-independent units, as LÖVE's high-DPI mode does.
+   The game owns AREA of the window surface; on phones the rest lies
+   behind the system bars and stays black. */
+static float dpi_scale = 1;
+static int surface_width, surface_height, inset_top, inset_bottom;
+static int view_x, view_y, view_width, view_height, view_flipped;
 static int started, default_nearest, premultiplied_draw;
 static LoveColor background = {0, 0, 0, 1};
 static State states[64];
@@ -90,18 +97,46 @@ static const char *fragment_source = "#version 300 es\n"
                                      "  fragment = texture(image, uv) * tint;\n"
                                      "}\n";
 
-static void projection(int width, int height, int flip) {
+/* Maps WIDTH by HEIGHT units onto the target's pixels at X, Y (GL origin). */
+static void projection(float width, float height, int flip, int x, int y, int pixels_w,
+                       int pixels_h) {
   float m[16] = {0};
-  m[0] = 2.0f / (float)width;
-  m[5] = flip ? 2.0f / (float)height : -2.0f / (float)height;
+  m[0] = 2.0f / width;
+  m[5] = flip ? 2.0f / height : -2.0f / height;
   m[10] = -1;
   m[12] = -1;
   m[13] = flip ? -1 : 1;
   m[15] = 1;
   glUniformMatrix4fv(projection_uniform, 1, GL_FALSE, m);
-  glViewport(0, 0, width, height);
+  glViewport(x, y, pixels_w, pixels_h);
   target_width = width;
   target_height = height;
+  view_x = x;
+  view_y = y;
+  view_width = pixels_w;
+  view_height = pixels_h;
+  view_flipped = flip;
+}
+
+static void window_projection(void) {
+  int height = surface_height - inset_top - inset_bottom;
+  window_width = (int)floorf((float)surface_width / dpi_scale);
+  window_height = (int)floorf((float)height / dpi_scale);
+  projection((float)surface_width / dpi_scale, (float)height / dpi_scale, 0, 0,
+             inset_bottom, surface_width, height);
+}
+
+void love_graphics_set_dpi(float scale) {
+  dpi_scale = scale > 0 ? scale : 1;
+}
+
+float love_graphics_dpi(void) {
+  return dpi_scale;
+}
+
+void love_graphics_size(int *width, int *height) {
+  *width = (int)floorf((float)surface_width / dpi_scale);
+  *height = (int)floorf((float)(surface_height - inset_top - inset_bottom) / dpi_scale);
 }
 
 static void apply_blend(int blend) {
@@ -151,9 +186,15 @@ static void apply_scissor(void) {
     return;
   }
   glEnable(GL_SCISSOR_TEST);
-  int x = STATE.scissor_rect[0], y = STATE.scissor_rect[1];
-  int w = STATE.scissor_rect[2], h = STATE.scissor_rect[3];
-  glScissor(x, canvas_texture ? y : target_height - y - h, w, h);
+  float scale = (float)view_width / target_width;
+  int x = (int)lroundf((float)STATE.scissor_rect[0] * scale);
+  int top = (int)lroundf((float)STATE.scissor_rect[1] * scale);
+  int right =
+      (int)lroundf((float)(STATE.scissor_rect[0] + STATE.scissor_rect[2]) * scale);
+  int bottom =
+      (int)lroundf((float)(STATE.scissor_rect[1] + STATE.scissor_rect[3]) * scale);
+  glScissor(view_x + x, view_flipped ? view_y + top : view_y + view_height - bottom,
+            right - x, bottom - top);
 }
 
 LoveTexture love_texture_create(int width, int height, const unsigned char *rgba,
@@ -212,8 +253,8 @@ void love_graphics_start(int width, int height) {
     return;
   }
   started = 1;
-  window_width = width;
-  window_height = height;
+  surface_width = width;
+  surface_height = height;
   program = glCreateProgram();
   glAttachShader(program, compile(GL_VERTEX_SHADER, vertex_source));
   glAttachShader(program, compile(GL_FRAGMENT_SHADER, fragment_source));
@@ -241,15 +282,24 @@ void love_graphics_start(int width, int height) {
   unsigned char pixel[] = {255, 255, 255, 255};
   white = love_texture_create(1, 1, pixel, 1);
   love_graphics_reset();
-  projection(width, height, 0);
+  window_projection();
 }
 
 void love_graphics_resize(int width, int height) {
-  window_width = width;
-  window_height = height;
+  surface_width = width;
+  surface_height = height;
   if (started && !canvas_texture) {
     love_graphics_flush();
-    projection(width, height, 0);
+    window_projection();
+  }
+}
+
+void love_graphics_set_insets(int top, int bottom) {
+  inset_top = top > 0 ? top : 0;
+  inset_bottom = bottom > 0 ? bottom : 0;
+  if (started && !canvas_texture) {
+    love_graphics_flush();
+    window_projection();
   }
 }
 
@@ -381,8 +431,8 @@ int love_graphics_clip(const int *rect, int saved[4]) {
 }
 
 void love_graphics_target_size(int *width, int *height) {
-  *width = target_width;
-  *height = target_height;
+  *width = (int)ceilf(target_width);
+  *height = (int)ceilf(target_height);
 }
 
 /* Opacity layers render into framebuffer textures the size of the target. */
@@ -391,6 +441,8 @@ typedef struct {
   LoveTexture texture;
   GLuint framebuffer, previous_framebuffer;
   LoveTexture *previous_canvas;
+  float units_w, units_h;
+  int x, y, flipped;
 } Layer;
 
 static Layer layers[16];
@@ -402,13 +454,13 @@ void love_graphics_layer_begin(void) {
   }
   love_graphics_flush();
   Layer *layer = &layers[layer_depth++];
-  if (layer->texture.id && (layer->texture.width != target_width ||
-                            layer->texture.height != target_height)) {
+  if (layer->texture.id &&
+      (layer->texture.width != view_width || layer->texture.height != view_height)) {
     glDeleteFramebuffers(1, &layer->framebuffer);
     love_texture_destroy(&layer->texture);
   }
   if (!layer->texture.id) {
-    layer->texture = love_texture_create(target_width, target_height, NULL, 1);
+    layer->texture = love_texture_create(view_width, view_height, NULL, 1);
     glGenFramebuffers(1, &layer->framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, layer->framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
@@ -416,10 +468,15 @@ void love_graphics_layer_begin(void) {
   }
   layer->previous_framebuffer = current_framebuffer;
   layer->previous_canvas = canvas_texture;
+  layer->units_w = target_width;
+  layer->units_h = target_height;
+  layer->x = view_x;
+  layer->y = view_y;
+  layer->flipped = view_flipped;
   glBindFramebuffer(GL_FRAMEBUFFER, layer->framebuffer);
   current_framebuffer = layer->framebuffer;
   canvas_texture = &layer->texture;
-  projection(target_width, target_height, 1);
+  projection(layer->units_w, layer->units_h, 1, 0, 0, view_width, view_height);
   glDisable(GL_SCISSOR_TEST);
   glClearColor(0, 0, 0, 0);
   glClear(GL_COLOR_BUFFER_BIT);
@@ -435,9 +492,10 @@ void love_graphics_layer_end(float alpha) {
   glBindFramebuffer(GL_FRAMEBUFFER, layer->previous_framebuffer);
   current_framebuffer = layer->previous_framebuffer;
   canvas_texture = layer->previous_canvas;
-  projection(layer->texture.width, layer->texture.height, canvas_texture != NULL);
+  projection(layer->units_w, layer->units_h, layer->flipped, layer->x, layer->y,
+             layer->texture.width, layer->texture.height);
   apply_scissor();
-  float w = (float)layer->texture.width, h = (float)layer->texture.height;
+  float w = layer->units_w, h = layer->units_h;
   float xy[] = {0, 0, w, 0, w, h, 0, 0, w, h, 0, h};
   float uv[] = {0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0};
   int previous_premultiplied = premultiplied_draw;
@@ -485,8 +543,14 @@ LoveMatrix love_matrix_compose(double x, double y, double angle, double sx, doub
 void love_graphics_begin_frame(void) {
   love_graphics_flush();
   STATE.transform = (LoveMatrix){1, 0, 0, 1, 0, 0};
-  glClearColor(background.r, background.g, background.b, background.a);
   glDisable(GL_SCISSOR_TEST);
+  if (inset_top || inset_bottom) {
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(view_x, view_y, view_width, view_height);
+  }
+  glClearColor(background.r, background.g, background.b, background.a);
   glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
   apply_scissor();
 }
@@ -825,7 +889,7 @@ LOVE_NATIVE(get_width) {
   (void)args;
   (void)n;
   love_boot(r);
-  return zx_number(canvas_texture ? target_width : window_width);
+  return zx_number(canvas_texture ? floorf(target_width) : window_width);
 }
 
 LOVE_NATIVE(get_height) {
@@ -833,7 +897,7 @@ LOVE_NATIVE(get_height) {
   (void)args;
   (void)n;
   love_boot(r);
-  return zx_number(canvas_texture ? target_height : window_height);
+  return zx_number(canvas_texture ? floorf(target_height) : window_height);
 }
 
 LOVE_NATIVE(get_dimensions) {
@@ -841,8 +905,9 @@ LOVE_NATIVE(get_dimensions) {
   (void)args;
   (void)n;
   love_boot(r);
-  ZxValue values[] = {zx_number(canvas_texture ? target_width : window_width),
-                      zx_number(canvas_texture ? target_height : window_height)};
+  ZxValue values[] = {
+      zx_number(canvas_texture ? floorf(target_width) : window_width),
+      zx_number(canvas_texture ? floorf(target_height) : window_height)};
   return zx_lua_pack(r, values, 2);
 }
 
@@ -851,7 +916,7 @@ LOVE_NATIVE(get_dpi_scale) {
   (void)self;
   (void)args;
   (void)n;
-  return zx_number(1);
+  return zx_number(dpi_scale);
 }
 
 LOVE_NATIVE(set_default_filter) {
@@ -987,12 +1052,13 @@ static void set_target(LoveCanvas *canvas) {
     glBindFramebuffer(GL_FRAMEBUFFER, canvas->framebuffer);
     canvas_texture = &canvas->texture;
     current_framebuffer = canvas->framebuffer;
-    projection(canvas->texture.width, canvas->texture.height, 1);
+    projection((float)canvas->texture.width, (float)canvas->texture.height, 1, 0, 0,
+               canvas->texture.width, canvas->texture.height);
   } else {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     canvas_texture = NULL;
     current_framebuffer = 0;
-    projection(window_width, window_height, 0);
+    window_projection();
   }
   apply_scissor();
 }
@@ -1009,7 +1075,8 @@ LOVE_NATIVE(canvas_render_to) {
     glBindFramebuffer(GL_FRAMEBUFFER, previous_framebuffer);
     canvas_texture = previous;
     current_framebuffer = previous_framebuffer;
-    projection(previous->width, previous->height, 1);
+    projection((float)previous->width, (float)previous->height, 1, 0, 0,
+               previous->width, previous->height);
   } else {
     set_target(NULL);
   }

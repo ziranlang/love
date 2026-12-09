@@ -89,7 +89,16 @@ SVG images and 3D scenes are not painted in games yet.
 ## Platforms
 
 Linux opens an X11 window with an OpenGL ES 3.0 context through EGL. Android
-and the browser are not implemented yet.
+runs the game in a NativeActivity with an OpenGL ES 3.0 surface, touch,
+the on-screen keyboard and the clipboard. The browser is not implemented yet.
+
+As in LÖVE's high-DPI mode, games draw in density-independent units.
+`love.graphics.getDPIScale()` is the display density on Android (160 dpi per
+unit, as with Android's dp) and 1 on desktops. Window and graphics sizes,
+touch and mouse positions are in units; fonts and `love/ui` shapes are
+rasterized at the device's pixel density. On Android the game fills the
+area between the status and navigation bars; the bars' own pixels stay
+black.
 
 ## Not implemented yet
 

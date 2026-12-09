@@ -168,7 +168,8 @@ static Mask *find_mask(const Mask *key) {
   return NULL;
 }
 
-/* A filled rounded rectangle, or its border LINE pixels wide. */
+/* A filled rounded rectangle, or its border LINE units wide, rendered at the
+   display's pixel density so its edges stay sharp. */
 static Mask *shape_mask(int w, int h, int radius, int line) {
   Mask key = {
       .kind = line ? 2 : 1, .width = w, .height = h, .radius = radius, .line = line};
@@ -176,28 +177,29 @@ static Mask *shape_mask(int w, int h, int radius, int line) {
   if (found) {
     return found;
   }
-  if ((size_t)w * (size_t)h > 4096u * 4096u) {
+  float dpi = love_graphics_dpi();
+  int pw = (int)lroundf((float)w * dpi), ph = (int)lroundf((float)h * dpi);
+  float pr = (float)radius * dpi, pl = (float)line * dpi;
+  if (pw <= 0 || ph <= 0 || (size_t)pw * (size_t)ph > 4096u * 4096u) {
     zx_error("love.ui: a rounded shape exceeds 4096 by 4096 pixels");
   }
-  unsigned char *alpha = malloc((size_t)w * (size_t)h);
+  unsigned char *alpha = malloc((size_t)pw * (size_t)ph);
   if (!alpha) {
     zx_error("out of memory");
   }
-  int inner_radius = radius - line > 0 ? radius - line : 0;
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
-      float cover =
-          rounded_coverage((float)x, (float)y, (float)w, (float)h, (float)radius);
+  float inner_radius = pr - pl > 0 ? pr - pl : 0;
+  for (int y = 0; y < ph; y++) {
+    for (int x = 0; x < pw; x++) {
+      float cover = rounded_coverage((float)x, (float)y, (float)pw, (float)ph, pr);
       if (line) {
-        cover -= rounded_coverage((float)(x - line), (float)(y - line),
-                                  (float)(w - 2 * line), (float)(h - 2 * line),
-                                  (float)inner_radius);
+        cover -= rounded_coverage((float)x - pl, (float)y - pl, (float)pw - 2 * pl,
+                                  (float)ph - 2 * pl, inner_radius);
         cover = cover < 0 ? 0 : cover;
       }
-      alpha[(size_t)y * (size_t)w + (size_t)x] = (unsigned char)(cover * 255 + 0.5f);
+      alpha[(size_t)y * (size_t)pw + (size_t)x] = (unsigned char)(cover * 255 + 0.5f);
     }
   }
-  Mask *made = mask_texture(key, alpha, w, h);
+  Mask *made = mask_texture(key, alpha, pw, ph);
   free(alpha);
   return made;
 }
@@ -238,9 +240,13 @@ static Mask *shadow_mask(int w, int h, int radius, const BoxShadow *s) {
   if (found) {
     return found;
   }
-  int box_radius = (int)ceilf((float)s->blur * .5f);
-  int pad = 3 * box_radius + abs(s->spread) + 2;
-  int mw = w + 2 * pad, mh = h + 2 * pad;
+  float dpi = love_graphics_dpi();
+  int pw = (int)lroundf((float)w * dpi), ph = (int)lroundf((float)h * dpi);
+  float pr = (float)radius * dpi, spread = (float)s->spread * dpi;
+  int dx = (int)lroundf((float)s->x * dpi), dy = (int)lroundf((float)s->y * dpi);
+  int box_radius = (int)ceilf((float)s->blur * dpi * .5f);
+  int pad = 3 * box_radius + (int)ceilf(fabsf(spread)) + 2;
+  int mw = pw + 2 * pad, mh = ph + 2 * pad;
   if (mw <= 0 || mh <= 0 || (size_t)mw * (size_t)mh > 8u * 1024u * 1024u) {
     zx_error("love.ui: a shadow mask exceeds 8 MiB");
   }
@@ -249,12 +255,12 @@ static Mask *shadow_mask(int w, int h, int radius, const BoxShadow *s) {
   if (!alpha || !scratch) {
     zx_error("out of memory");
   }
-  float spread = (float)s->spread, outer = fmaxf(0, (float)(radius + s->spread));
+  float outer = fmaxf(0, pr + spread);
   for (int y = 0; y < mh; y++) {
     for (int x = 0; x < mw; x++) {
       float cover =
           rounded_coverage((float)(x - pad) + spread, (float)(y - pad) + spread,
-                           (float)w + 2 * spread, (float)h + 2 * spread, outer);
+                           (float)pw + 2 * spread, (float)ph + 2 * spread, outer);
       alpha[(size_t)y * (size_t)mw + (size_t)x] = (unsigned char)(cover * 255 + 0.5f);
     }
   }
@@ -264,11 +270,10 @@ static Mask *shadow_mask(int w, int h, int radius, const BoxShadow *s) {
       blur_axis(scratch, alpha, mw, mh, box_radius, 1);
     }
   }
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
-      float cover =
-          rounded_coverage((float)x, (float)y, (float)w, (float)h, (float)radius);
-      int px = x + pad - s->x, py = y + pad - s->y;
+  for (int y = 0; y < ph; y++) {
+    for (int x = 0; x < pw; x++) {
+      float cover = rounded_coverage((float)x, (float)y, (float)pw, (float)ph, pr);
+      int px = x + pad - dx, py = y + pad - dy;
       if (px >= 0 && py >= 0 && px < mw && py < mh) {
         unsigned char *at = &alpha[(size_t)py * (size_t)mw + (size_t)px];
         *at = (unsigned char)((float)*at * (1 - cover) + 0.5f);
@@ -289,9 +294,10 @@ static void shadows(const BoxShadows *list, int x, int y, int w, int h, int radi
       continue;
     }
     Mask *m = shadow_mask(w, h, radius, s);
-    quad(&m->texture, (float)(origin_x + x + s->x - m->pad),
-         (float)(origin_y + y + s->y - m->pad), (float)m->texture.width,
-         (float)m->texture.height, 0, 0, 1, 1, argb(s->color));
+    float dpi = love_graphics_dpi(), pad = (float)m->pad / dpi;
+    quad(&m->texture, (float)(origin_x + x + s->x) - pad,
+         (float)(origin_y + y + s->y) - pad, (float)m->texture.width / dpi,
+         (float)m->texture.height / dpi, 0, 0, 1, 1, argb(s->color));
   }
 }
 
@@ -447,6 +453,7 @@ static void rounded_image(const LoveTexture *texture, float x, float y, float w,
                           float h, float radius, float u0, float v0, float u1,
                           float v1) {
   radius = fminf(radius, fminf(w, h) / 2);
+  float fringe = 0.5f / love_graphics_dpi();
   int steps = radius > 24 ? 16 : 8;
   int count = steps * 4;
   float ring[2][64 * 2];
@@ -457,10 +464,10 @@ static void rounded_image(const LoveTexture *texture, float x, float y, float w,
     for (int i = 0; i < steps; i++, at++) {
       float angle = start + (float)M_PI * 0.5f * (float)i / (float)(steps - 1);
       float dx = cosf(angle), dy = sinf(angle);
-      ring[0][at * 2] = cx + dx * (radius - 0.5f);
-      ring[0][at * 2 + 1] = cy + dy * (radius - 0.5f);
-      ring[1][at * 2] = cx + dx * (radius + 0.5f);
-      ring[1][at * 2 + 1] = cy + dy * (radius + 0.5f);
+      ring[0][at * 2] = cx + dx * (radius - fringe);
+      ring[0][at * 2 + 1] = cy + dy * (radius - fringe);
+      ring[1][at * 2] = cx + dx * (radius + fringe);
+      ring[1][at * 2 + 1] = cy + dy * (radius + fringe);
     }
   }
   float xy[64 * 9 * 2], uv[64 * 9 * 2], alpha[64 * 9];

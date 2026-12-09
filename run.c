@@ -125,9 +125,6 @@ static void dispatch(ZxRuntime *r, ZxValue event) {
   if (handler.type == ZX_FUNCTION) {
     zx_lua_call(r, 0, handler, items + 1, count - 1);
   } else {
-    if (!strcmp(name, "resize") && count >= 3) {
-      love_graphics_resize((int)items[1].number, (int)items[2].number);
-    }
     love_call(r, name, items + 1, count - 1, NULL);
   }
   free(name);
