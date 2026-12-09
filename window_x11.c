@@ -683,6 +683,17 @@ LOVE_NATIVE(window_is_open) {
   return zx_boolean(open);
 }
 
+/* Desktop windows have no system bars or on-screen keyboard over them. */
+LOVE_NATIVE(window_get_safe_area) {
+  (void)self;
+  (void)args;
+  (void)n;
+  int width, height;
+  love_window_size(&width, &height);
+  ZxValue values[] = {zx_number(0), zx_number(0), zx_number(width), zx_number(height)};
+  return zx_lua_pack(r, values, 4);
+}
+
 LOVE_NATIVE(window_get_dpi_scale) {
   (void)r;
   (void)self;
@@ -724,6 +735,7 @@ const LoveFunction love_window_functions[] = {
     {"window", "hasFocus", window_has_focus},
     {"window", "isOpen", window_is_open},
     {"window", "getDPIScale", window_get_dpi_scale},
+    {"window", "getSafeArea", window_get_safe_area},
     {"window", "close", window_close},
     {"window", "showMessageBox", window_show_message_box},
     {NULL, NULL, NULL}};

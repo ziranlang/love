@@ -1008,6 +1008,43 @@ LOVE_NATIVE(window_is_open) {
   return zx_boolean(open);
 }
 
+/* The part of the window that the on-screen keyboard and system bars leave
+   visible, reported by LoveActivity in window pixels. */
+static pthread_mutex_t visible_lock = PTHREAD_MUTEX_INITIALIZER;
+static int visible_area[4], visible_known;
+
+JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeVisibleArea(
+    JNIEnv *env, jclass owner, jint left, jint top, jint right, jint bottom) {
+  (void)env;
+  (void)owner;
+  pthread_mutex_lock(&visible_lock);
+  visible_area[0] = left;
+  visible_area[1] = top;
+  visible_area[2] = right;
+  visible_area[3] = bottom;
+  visible_known = 1;
+  pthread_mutex_unlock(&visible_lock);
+}
+
+LOVE_NATIVE(window_get_safe_area) {
+  (void)self;
+  (void)args;
+  (void)n;
+  int left = 0, top = 0, right = window_width, bottom = window_height;
+  pthread_mutex_lock(&visible_lock);
+  if (visible_known) {
+    left = visible_area[0] > 0 ? visible_area[0] : 0;
+    top = visible_area[1] > 0 ? visible_area[1] : 0;
+    right = visible_area[2] < window_width ? visible_area[2] : window_width;
+    bottom = visible_area[3] < window_height ? visible_area[3] : window_height;
+  }
+  pthread_mutex_unlock(&visible_lock);
+  ZxValue values[] = {zx_number(left), zx_number(top),
+                      zx_number(right > left ? right - left : 0),
+                      zx_number(bottom > top ? bottom - top : 0)};
+  return zx_lua_pack(r, values, 4);
+}
+
 LOVE_NATIVE(window_get_dpi_scale) {
   (void)r;
   (void)self;
@@ -1117,6 +1154,7 @@ const LoveFunction love_window_functions[] = {
     {"window", "hasFocus", window_has_focus},
     {"window", "isOpen", window_is_open},
     {"window", "getDPIScale", window_get_dpi_scale},
+    {"window", "getSafeArea", window_get_safe_area},
     {"window", "close", window_close},
     {"window", "showMessageBox", window_show_message_box},
     {NULL, NULL, NULL}};
