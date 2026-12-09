@@ -1,7 +1,7 @@
 {
   "format": 1,
   "name": "ziran/love",
-  "description": "The L\u00d6VE 11 game API in C for Lua and TypeScript ZX programs.",
+  "description": "The LÖVE 11 game API in C for Lua and TypeScript ZX programs.",
   "entries": {
     "love": {
       "source": "love.ts",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "ziran/audio": "58a3daf793c72d5ed6a63ace2eb61d531211b17b",
+    "ziran/audio": "4d4d2ce46a21f4e15d4ee9f8700dbef9c7376ee5",
     "ziran/math": "510d60d88c1701a4f0bb7fcee0896e2846ea2ca7"
   },
   "hosts": {
