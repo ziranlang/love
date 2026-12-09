@@ -42,7 +42,7 @@ TypeScript programs import `love.ts`, assign callbacks on `open()` and call
 | `image` | `newImageData` with `getPixel`, `setPixel` |
 | `window` | `setTitle`, `setMode`, `getMode`, `setFullscreen`, `getDimensions`, `getDesktopDimensions`, `hasFocus`, `close` |
 | `event` | `push`, `quit`, `poll`, `pump`, `wait`, `clear` |
-| `keyboard`, `mouse` | `isDown`, `isScancodeDown`, `getPosition`, `getX`, `getY`, `setVisible` |
+| `keyboard`, `mouse` | `isDown`, `isScancodeDown`, `getPosition`, `getX`, `getY`, `setVisible`, Linux system cursors through `isCursorSupported`, `getSystemCursor`, `setCursor`, and `getCursor` |
 | `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
 | `filesystem` | `read`, `write`, `append`, `getInfo`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory`, `isFused` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `noise`, `colorFromBytes`, `colorToBytes` |

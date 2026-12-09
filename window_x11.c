@@ -6,6 +6,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,38 @@ static EGLDisplay egl_display = EGL_NO_DISPLAY;
 static EGLSurface egl_surface = EGL_NO_SURFACE;
 static EGLContext egl_context = EGL_NO_CONTEXT;
 static int window_width, window_height, focused = 1, open;
+
+// X11's core cursor glyphs in the LÖVE system cursor order.
+static const unsigned cursor_shapes[] = {
+    XC_left_ptr,
+    XC_xterm,
+    XC_watch,
+    XC_crosshair,
+    XC_watch,
+    XC_bottom_right_corner,
+    XC_bottom_left_corner,
+    XC_sb_h_double_arrow,
+    XC_sb_v_double_arrow,
+    XC_fleur,
+    XC_X_cursor,
+    XC_hand2,
+};
+static Cursor cursors[sizeof cursor_shapes / sizeof *cursor_shapes];
+
+void love_window_set_cursor(int system) {
+  if (!open) {
+    return;
+  }
+  if (system < 0) {
+    XUndefineCursor(display, window);
+  } else {
+    if (!cursors[system]) {
+      cursors[system] = XCreateFontCursor(display, cursor_shapes[system]);
+    }
+    XDefineCursor(display, window, cursors[system]);
+  }
+  XFlush(display);
+}
 
 static void size_hints(const LoveSettings *s, int width, int height) {
   XSizeHints *hints = XAllocSizeHints();
@@ -164,6 +197,7 @@ void love_window_close(void) {
   }
   XDestroyWindow(display, window);
   XCloseDisplay(display);
+  memset(cursors, 0, sizeof cursors);
   display = NULL;
 }
 
@@ -456,6 +490,12 @@ void love_window_pump(ZxRuntime *r) {
     }
     case EnterNotify:
     case LeaveNotify: {
+      if (event.xcrossing.mode == NotifyGrab) {
+        break;
+      }
+      if (event.type == EnterNotify) {
+        love_mouse_set_position(event.xcrossing.x, event.xcrossing.y);
+      }
       ZxValue inside = zx_boolean(event.type == EnterNotify);
       love_event_push(r, "mousefocus", &inside, 1);
       break;

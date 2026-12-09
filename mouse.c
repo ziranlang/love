@@ -1,5 +1,8 @@
 #include "love.h"
 
+#include <stdlib.h>
+#include <string.h>
+
 static double mouse_x, mouse_y;
 static int buttons[16], visible = 1;
 
@@ -84,8 +87,79 @@ LOVE_NATIVE(is_cursor_supported) {
   (void)self;
   (void)args;
   (void)n;
+#ifdef __ANDROID__
   return zx_boolean(0);
+#else
+  return zx_boolean(1);
+#endif
 }
+
+#ifndef __ANDROID__
+static const char *const system_names[] = {
+    "arrow",    "ibeam",  "wait",   "crosshair", "waitarrow", "sizenwse",
+    "sizenesw", "sizewe", "sizens", "sizeall",   "no",        "hand",
+};
+
+static const ZxClass system_cursor = {.name = "Cursor"};
+
+LOVE_NATIVE(cursor_get_type) {
+  (void)self;
+  (void)args;
+  (void)n;
+  return love_text(r, "system");
+}
+
+static const LoveFunction cursor_methods[] = {{NULL, "getType", cursor_get_type},
+                                              {NULL, NULL, NULL}};
+
+LOVE_NATIVE(get_system_cursor) {
+  (void)self;
+  size_t length;
+  char *name = love_string(r, args, n, 0, &length, "getSystemCursor");
+  for (size_t index = 0; index < sizeof system_names / sizeof *system_names; index++) {
+    const char *type = system_names[index];
+    if (strlen(type) == length && memcmp(type, name, length) == 0) {
+      free(name);
+      ZxValue cache = love_registry(r, "love.mouse.systemCursors");
+      if (cache.type != ZX_TABLE) {
+        cache = zx_table(r, 0, 12);
+        love_set_registry(r, "love.mouse.systemCursors", cache);
+      }
+      ZxValue key = zx_number((double)index + 1);
+      ZxValue cursor = zx_table_get(cache, key);
+      if (love_is_nil(cursor)) {
+        cursor = love_object(r, &system_cursor, (void *)&system_names[index],
+                             "love.cursor.methods", cursor_methods);
+        zx_table_set(r, cache, key, cursor);
+      }
+      return cursor;
+    }
+  }
+  free(name);
+  zx_error("invalid system cursor type");
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(set_cursor) {
+  (void)self;
+  ZxValue value = love_argument(args, n, 0);
+  int index = -1;
+  if (!love_is_nil(value)) {
+    const char *const *type = love_check(args, n, 0, &system_cursor, "setCursor");
+    index = (int)(type - system_names);
+  }
+  love_window_set_cursor(index);
+  love_set_registry(r, "love.mouse.cursor", value);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(get_cursor) {
+  (void)self;
+  (void)args;
+  (void)n;
+  return love_registry(r, "love.mouse.cursor");
+}
+#endif
 
 const LoveFunction love_mouse_functions[] = {
     {"mouse", "getPosition", get_position},
@@ -97,4 +171,9 @@ const LoveFunction love_mouse_functions[] = {
     {"mouse", "setGrabbed", ignore},
     {"mouse", "setRelativeMode", ignore},
     {"mouse", "isCursorSupported", is_cursor_supported},
+#ifndef __ANDROID__
+    {"mouse", "getSystemCursor", get_system_cursor},
+    {"mouse", "setCursor", set_cursor},
+    {"mouse", "getCursor", get_cursor},
+#endif
     {NULL, NULL, NULL}};

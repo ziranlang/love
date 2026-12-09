@@ -12,6 +12,10 @@ export interface Image {
   setFilter: (filter: string) => void;
 }
 
+export interface Cursor {
+  getType: () => "system";
+}
+
 export interface Font {
   getWidth: (text: string) => number;
   getHeight: () => number;
@@ -33,6 +37,8 @@ export interface Love {
   mousemoved?: (x: number, y: number, dx: number, dy: number) => void;
   wheelmoved?: (x: number, y: number) => void;
   resize?: (width: number, height: number) => void;
+  focus?: (focused: boolean) => void;
+  mousefocus?: (inside: boolean) => void;
   quit?: () => boolean;
 }
 
@@ -121,7 +127,11 @@ export const keyboard = {
 export const mouse = {
   getX: native("love.mouse.getX") as () => number,
   getY: native("love.mouse.getY") as () => number,
-  isDown: native("love.mouse.isDown") as (button: number) => boolean
+  isDown: native("love.mouse.isDown") as (button: number) => boolean,
+  isCursorSupported: native("love.mouse.isCursorSupported") as () => boolean,
+  getSystemCursor: native("love.mouse.getSystemCursor") as (type: string) => Cursor,
+  setCursor: native("love.mouse.setCursor") as (cursor?: Cursor) => void,
+  getCursor: native("love.mouse.getCursor") as () => Cursor | undefined
 };
 
 export const event = {
