@@ -1,5 +1,6 @@
 #include "love.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -76,28 +77,50 @@ static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int
 }
 #endif
 
+static unsigned char *decode_bytes(const unsigned char *bytes, size_t length,
+                                   int *width, int *height, const char **reason) {
+#ifdef LOVE_WEBP
+  if (length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4)) {
+    *reason = "invalid WebP image";
+    return decode_webp(bytes, length, width, height);
+  }
+#endif
+  if (length > INT_MAX) {
+    *reason = "image data is too large";
+    return NULL;
+  }
+  unsigned char *pixels =
+      stbi_load_from_memory(bytes, (int)length, width, height, NULL, 4);
+  *reason = stbi_failure_reason();
+  return pixels;
+}
+
 static unsigned char *decode(const char *path, int *width, int *height) {
   size_t length;
   unsigned char *bytes = love_read_file(path, &length);
   if (!bytes) {
     zx_error("Could not open file %s. Does not exist.", path);
   }
-#ifdef LOVE_WEBP
-  int webp = length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4);
-  unsigned char *pixels =
-      webp ? decode_webp(bytes, length, width, height)
-           : stbi_load_from_memory(bytes, (int)length, width, height, NULL, 4);
-  const char *reason = webp ? "invalid WebP image" : stbi_failure_reason();
-#else
-  unsigned char *pixels =
-      stbi_load_from_memory(bytes, (int)length, width, height, NULL, 4);
-  const char *reason = stbi_failure_reason();
-#endif
+  const char *reason;
+  unsigned char *pixels = decode_bytes(bytes, length, width, height, &reason);
   free(bytes);
   if (!pixels) {
     zx_error("Could not decode file '%s' to ImageData: %s", path, reason);
   }
   return pixels;
+}
+
+static const ZxResource *image_resource(ZxRuntime *r, ZxValue value) {
+  if (value.type != ZX_OBJECT) {
+    return NULL;
+  }
+  ZxValue reference = zx_get(r, value, zx_utf8(r, "__ziranResource"));
+  if (reference.type != ZX_NUMBER || !(reference.number >= 0) ||
+      reference.number >= r->program.resource_count ||
+      reference.number != (uint32_t)reference.number) {
+    return NULL;
+  }
+  return &r->program.resources[(uint32_t)reference.number];
 }
 
 /* Image */
@@ -192,21 +215,31 @@ LOVE_NATIVE(new_image) {
   love_boot(r);
   ZxValue source = love_argument(args, n, 0);
   LoveImageData *data = zx_userdata_data(source, &love_image_data_class);
-  LoveImage *image = calloc(1, sizeof *image);
-  if (!image) {
-    zx_error("out of memory");
-  }
+  const ZxResource *resource = image_resource(r, source);
+  int width, height;
+  unsigned char *pixels = NULL;
   if (data) {
-    image->texture = love_texture_create(data->width, data->height, data->pixels,
-                                         love_default_nearest());
+    width = data->width;
+    height = data->height;
+  } else if (resource) {
+    const char *reason;
+    pixels = decode_bytes(resource->bytes, resource->length, &width, &height, &reason);
+    if (!pixels) {
+      zx_error("Could not decode image resource: %s", reason);
+    }
   } else {
     char *path = love_string(r, args, n, 0, NULL, "newImage");
-    int width, height;
-    unsigned char *pixels = decode(path, &width, &height);
+    pixels = decode(path, &width, &height);
     free(path);
-    image->texture = love_texture_create(width, height, pixels, love_default_nearest());
-    stbi_image_free(pixels);
   }
+  LoveImage *image = calloc(1, sizeof *image);
+  if (!image) {
+    stbi_image_free(pixels);
+    zx_error("out of memory");
+  }
+  image->texture = love_texture_create(width, height, data ? data->pixels : pixels,
+                                       love_default_nearest());
+  stbi_image_free(pixels);
   return love_object(r, &love_image_class, image, "Image", image_methods);
 }
 

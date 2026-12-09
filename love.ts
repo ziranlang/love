@@ -1,4 +1,5 @@
 import { native } from "ziran/host";
+import type { Resource } from "ziran";
 
 /*
  * Typed TypeScript access to the love module. Lua programs use the global
@@ -88,7 +89,7 @@ export const graphics = {
     limit: number,
     align?: string
   ) => void,
-  newImage: native("love.graphics.newImage") as (path: string) => Image,
+  newImage: native("love.graphics.newImage") as (source: string | Resource) => Image,
   newQuad: native("love.graphics.newQuad") as (
     x: number,
     y: number,

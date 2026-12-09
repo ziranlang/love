@@ -53,8 +53,10 @@ Files are read from the save directory (`~/.local/share/love/<identity>`)
 first and then from the game's folder; writes go to the save directory.
 `mountFullPath` and `unmountFullPath` accept absolute directory paths for
 read-only mounts. These functions use the LÖVE 12 API.
-Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF) and libwebp (WebP). Text uses FreeType, and
-the default font is fontconfig's `sans-serif` at 12 pixels.
+Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF) and libwebp (WebP).
+`love.graphics.newImage` also accepts an image resource imported by a Tao
+module. Text uses FreeType, and the default font is fontconfig's `sans-serif`
+at 12 pixels.
 
 ## Platforms
 
