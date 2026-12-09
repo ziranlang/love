@@ -3,10 +3,10 @@
     "file": "bundle.tar",
     "sha256": "7bd4220c1db945e3ab7021bcc50e433e723270f3e922301776d784cc348d6228"
   },
-  "commit": "414297b0530d0260689a2581c28fc0f0c5a84dfa",
+  "commit": "4fdd6785d83c1dbeb8e37ba6e71543a6cf98aa4f",
   "dependencies": {
     "ziran/audio": {
-      "commit": "58a3daf793c72d5ed6a63ace2eb61d531211b17b",
+      "commit": "4d4d2ce46a21f4e15d4ee9f8700dbef9c7376ee5",
       "source": "sibling:audio"
     },
     "ziran/math": {
@@ -33,7 +33,7 @@
               },
               {
                 "name": "mouse",
-                "type": "{ \"getCursor\": () => { \"getType\": () => \"system\"; } | void; \"setCursor\": (arg0?: { \"getType\": () => \"system\"; } | void) => void; \"getSystemCursor\": (arg0: string) => { \"getType\": () => \"system\"; }; \"isCursorSupported\": () => boolean; \"isDown\": (arg0: number) => boolean; \"getY\": () => number; \"getX\": () => number; }"
+                "type": "{ \"getCursor\": () => { \"getType\": () => \"system\"; } | undefined; \"setCursor\": (arg0?: { \"getType\": () => \"system\"; } | undefined) => void; \"getSystemCursor\": (arg0: string) => { \"getType\": () => \"system\"; }; \"isCursorSupported\": () => boolean; \"isDown\": (arg0: number) => boolean; \"getY\": () => number; \"getX\": () => number; }"
               },
               {
                 "name": "keyboard",
@@ -45,7 +45,7 @@
               },
               {
                 "name": "graphics",
-                "type": "{ \"getHeight\": () => number; \"getWidth\": () => number; \"rotate\": (arg0: number) => void; \"scale\": (arg0: number, arg1?: number | void) => void; \"translate\": (arg0: number, arg1: number) => void; \"pop\": () => void; \"push\": () => void; \"draw\": (arg0: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }, arg1: number, arg2: number, arg3?: number | void, arg4?: number | void, arg5?: number | void) => void; \"setFont\": (arg0: { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }) => void; \"newFont\": (arg0: number) => { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }; \"newQuad\": (arg0: number, arg1: number, arg2: number, arg3: number, arg4: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }) => { \"setViewport\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; }; \"newImage\": (arg0: string | { \"mime\": string; \"__ziranResource\": number; }) => { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }; \"printf\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4?: string | void) => void; \"print\": (arg0: string, arg1: number, arg2: number) => void; \"line\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; \"circle\": (arg0: string, arg1: number, arg2: number, arg3: number) => void; \"rectangle\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4: number, arg5?: number | void, arg6?: number | void) => void; \"clear\": () => void; \"setBackgroundColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | void) => void; \"setColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | void) => void; }"
+                "type": "{ \"getHeight\": () => number; \"getWidth\": () => number; \"rotate\": (arg0: number) => void; \"scale\": (arg0: number, arg1?: number | undefined) => void; \"translate\": (arg0: number, arg1: number) => void; \"pop\": () => void; \"push\": () => void; \"draw\": (arg0: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }, arg1: number, arg2: number, arg3?: number | undefined, arg4?: number | undefined, arg5?: number | undefined) => void; \"setFont\": (arg0: { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }) => void; \"newFont\": (arg0: number) => { \"getHeight\": () => number; \"getWidth\": (arg0: string) => number; }; \"newQuad\": (arg0: number, arg1: number, arg2: number, arg3: number, arg4: { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }) => { \"setViewport\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; }; \"newImage\": (arg0: string | { \"mime\": string; \"__ziranResource\": number; }) => { \"setFilter\": (arg0: string) => void; \"getHeight\": () => number; \"getWidth\": () => number; }; \"printf\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4?: string | undefined) => void; \"print\": (arg0: string, arg1: number, arg2: number) => void; \"line\": (arg0: number, arg1: number, arg2: number, arg3: number) => void; \"circle\": (arg0: string, arg1: number, arg2: number, arg3: number) => void; \"rectangle\": (arg0: string, arg1: number, arg2: number, arg3: number, arg4: number, arg5?: number | undefined, arg6?: number | undefined) => void; \"clear\": () => void; \"setBackgroundColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | undefined) => void; \"setColor\": (arg0: number, arg1: number, arg2: number, arg3?: number | undefined) => void; }"
               },
               {
                 "name": "run",
@@ -64,9 +64,9 @@
       },
       "file": "love.zx",
       "interface": "love.zx.d.ts",
-      "interface_sha256": "5b1a068158ca6364f07a2defc099744e44def2785816f7079f52ff98ac07069e",
+      "interface_sha256": "39946f18359afbc4abd7d2787367fe969a00e1658ae2aa30e8d0a569719a4b04",
       "kind": "library",
-      "sha256": "a7fb678b9f72ce7b84713de4cc32ba0511b59b19b614dabee83fd0d1b746e0d7",
+      "sha256": "6572cb9ff289ad974fed735862ab4f61f68b8a6734b7e4804d68f210af4a129e",
       "source": "love.ts"
     },
     "ui": {
@@ -94,15 +94,15 @@
               },
               {
                 "name": "mousereleased",
-                "type": "(arg0: number, arg1: number, arg2: number, arg3?: boolean | void) => boolean"
+                "type": "(arg0: number, arg1: number, arg2: number, arg3?: boolean | undefined) => boolean"
               },
               {
                 "name": "mousemoved",
-                "type": "(arg0: number, arg1: number, arg2: number, arg3: number, arg4?: boolean | void) => boolean"
+                "type": "(arg0: number, arg1: number, arg2: number, arg3: number, arg4?: boolean | undefined) => boolean"
               },
               {
                 "name": "mousepressed",
-                "type": "(arg0: number, arg1: number, arg2: number, arg3?: boolean | void) => boolean"
+                "type": "(arg0: number, arg1: number, arg2: number, arg3?: boolean | undefined) => boolean"
               },
               {
                 "name": "draw",
@@ -129,9 +129,9 @@
       },
       "file": "ui.zx",
       "interface": "ui.zx.d.ts",
-      "interface_sha256": "9b7f4947b16ae9947c67ec55bde16da0400284eb6cd7e156b1e299dadb183e30",
+      "interface_sha256": "ba653a4115046be79fe6ce9a2742a7545b3ddfa2ef1ef61b880de62c6cd9ede4",
       "kind": "library",
-      "sha256": "9ad267dbbfd39a68efb7d0e76c726dbb28116e06324ce40643806a97830c6bc1",
+      "sha256": "1ba39d2ec25458587f1ea945f655e42f1062c939ad9647736274151a8e150fe3",
       "source": "ui.ts"
     }
   },
@@ -172,8 +172,8 @@
   },
   "name": "ziran/love",
   "toolchain": {
-    "commit": "39b6b8b54309910287eb9a9ae21ae36cfbe7ecb0",
-    "compiler_sha256": "8807df313b44eb0c10745836a459ab4c3150498c7eb6cc76f0befff30ca21866",
+    "commit": "62c1729ab6dea8c62a016c5e832598587e6605b0",
+    "compiler_sha256": "c76d86d2ce6106757d34e4fcce530e9e6c609cd65d0e76f847e9b61453833516",
     "repository": "ziran/tao",
     "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
   }
