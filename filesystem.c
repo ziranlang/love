@@ -143,6 +143,19 @@ unsigned char *love_read_file(const char *path, size_t *length) {
       }
     }
   }
+#ifdef __ANDROID__
+  /* Games packaged in the APK are not on the filesystem. */
+  {
+    size_t asset_length = 0;
+    unsigned char *bytes = love_android_asset_read(path, &asset_length);
+    if (bytes) {
+      if (length) {
+        *length = asset_length;
+      }
+      return bytes;
+    }
+  }
+#endif
   return NULL;
 }
 
@@ -160,6 +173,16 @@ static int locate(const char *path, char *out, size_t size, struct stat *status)
       return 1;
     }
   }
+#ifdef __ANDROID__
+  size_t asset_size;
+  if (love_android_asset_info(path, &asset_size)) {
+    memset(status, 0, sizeof *status);
+    status->st_size = (off_t)asset_size;
+    status->st_mode = S_IFREG;
+    snprintf(out, size, "asset:%s", path);
+    return 1;
+  }
+#endif
   return 0;
 }
 
@@ -340,6 +363,27 @@ LOVE_NATIVE(get_directory_items) {
     }
     closedir(dir);
   }
+#ifdef __ANDROID__
+  size_t asset_count = 0;
+  char **asset_names = love_android_asset_items(path, &asset_count);
+  for (size_t k = 0; k < asset_count; k++) {
+    int duplicate = 0;
+    for (size_t j = 0; j < count && !duplicate; j++) {
+      duplicate = !strcmp(names[j], asset_names[k]);
+    }
+    if (!duplicate) {
+      char **grown = realloc(names, (count + 1) * sizeof *names);
+      if (!grown) {
+        break;
+      }
+      names = grown;
+      names[count++] = asset_names[k];
+      continue;
+    }
+    free(asset_names[k]);
+  }
+  free(asset_names);
+#endif
   qsort(names, count, sizeof *names, compare_names);
   for (size_t k = 0; k < count; k++) {
     zx_table_set(r, items, zx_number((double)k + 1), love_text(r, names[k]));

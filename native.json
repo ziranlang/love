@@ -33,5 +33,25 @@
   },
   "services": [
     "audio"
-  ]
+  ],
+  "android": {
+    "sources": [
+      "module.c",
+      "run.c",
+      "event.c",
+      "window_android.c",
+      "graphics.c",
+      "shapes.c",
+      "image.c",
+      "font.c",
+      "keyboard.c",
+      "mouse.c",
+      "timer.c",
+      "filesystem.c",
+      "math.c",
+      "system.c",
+      "audio.c"
+    ],
+    "packages": []
+  }
 }

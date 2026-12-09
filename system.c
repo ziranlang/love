@@ -12,7 +12,11 @@ LOVE_NATIVE(get_os) {
   (void)self;
   (void)args;
   (void)n;
+#ifdef __ANDROID__
+  return love_text(r, "Android");
+#else
   return love_text(r, "Linux");
+#endif
 }
 
 LOVE_NATIVE(get_processor_count) {
@@ -26,12 +30,20 @@ LOVE_NATIVE(get_processor_count) {
 
 LOVE_NATIVE(open_url) {
   (void)self;
+#ifdef __ANDROID__
+  char *url = love_string(r, args, n, 0, NULL, "openURL");
+  int ok = love_android_open_url(url);
+  free(url);
+  return zx_boolean(ok);
+#else
   char *url = love_string(r, args, n, 0, NULL, "openURL");
   char *argv[] = {"xdg-open", url, NULL};
   pid_t pid;
   int ok = posix_spawnp(&pid, "xdg-open", NULL, NULL, argv, environ) == 0;
   free(url);
   return zx_boolean(ok);
+
+#endif
 }
 
 LOVE_NATIVE(get_preferred_locales) {

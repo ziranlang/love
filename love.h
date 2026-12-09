@@ -29,7 +29,7 @@ extern const LoveFunction love_graphics_functions[], love_shape_functions[],
     love_image_functions[], love_font_functions[], love_window_functions[],
     love_event_functions[], love_keyboard_functions[], love_mouse_functions[],
     love_timer_functions[], love_filesystem_functions[], love_math_functions[],
-    love_system_functions[], love_audio_functions[];
+    love_system_functions[], love_audio_functions[], love_touch_functions[];
 
 /* Values */
 
@@ -158,6 +158,14 @@ LoveFont *love_font_current(ZxRuntime *);
 
 unsigned char *love_read_file(const char *path, size_t *length);
 const char *love_source_directory(void);
+
+/* Android host hooks, implemented by window_android.c. */
+#ifdef __ANDROID__
+unsigned char *love_android_asset_read(const char *path, size_t *length);
+int love_android_asset_info(const char *path, size_t *length);
+char **love_android_asset_items(const char *path, size_t *count);
+int love_android_open_url(const char *url);
+#endif
 
 /* Timer */
 

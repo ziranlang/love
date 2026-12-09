@@ -1,0 +1,1032 @@
+#include "love.h"
+
+#include "android_native_app_glue.h"
+
+#include <EGL/egl.h>
+#include <android/asset_manager.h>
+#include <android/log.h>
+#include <android/native_activity.h>
+#include <jni.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* The Android host: a NativeActivity owns the whole screen, EGL provides the
+   OpenGL ES 3 surface, the input queue feeds touch and key callbacks and game
+   files read from the APK's assets. The ZX program runs on the glue's native
+   thread: zx_start initializes every module, and the entry Lua chunk ends with
+   a call to love.run, so android_main runs for the whole game session. */
+
+#define LOVE_LOG(...) __android_log_print(ANDROID_LOG_INFO, "love", __VA_ARGS__)
+
+static struct android_app *host;
+static jobject host_activity;
+static jmethodID start_activity;
+static AAssetManager *assets;
+
+static EGLDisplay egl_display = EGL_NO_DISPLAY;
+static EGLSurface egl_surface = EGL_NO_SURFACE;
+static EGLContext egl_context = EGL_NO_CONTEXT;
+static int window_width, window_height, surface_ready, open, focused = 1;
+
+enum { TOUCH_SLOTS = 16 };
+
+typedef struct {
+  int32_t id;
+  float x, y;
+} Touch;
+
+static Touch touches[TOUCH_SLOTS];
+static ZxRuntime *events;
+static int quit_pushed;
+
+static void log_fail(const char *message) {
+  LOVE_LOG("fatal: %s", message);
+}
+
+/* stderr reaches logcat, where adb users can read it. */
+
+static void *log_pipe(void *state) {
+  (void)state;
+  char line[512];
+  size_t filled = 0;
+  for (;;) {
+    char buffer[512];
+    ssize_t got = read(STDERR_FILENO, buffer, sizeof buffer);
+    if (got <= 0) {
+      break;
+    }
+    for (ssize_t i = 0; i < got; i++) {
+      if (buffer[i] == '\n' || filled == sizeof line - 1) {
+        line[filled] = 0;
+        __android_log_write(ANDROID_LOG_INFO, "love", line);
+        filled = 0;
+      } else {
+        line[filled++] = buffer[i];
+      }
+    }
+  }
+  return NULL;
+}
+
+static void log_stderr(void) {
+  int fds[2];
+  if (pipe(fds)) {
+    return;
+  }
+  if (dup2(fds[1], STDERR_FILENO) < 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return;
+  }
+  close(fds[1]);
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, log_pipe, NULL) == 0) {
+    pthread_detach(thread);
+  } else {
+    close(fds[0]);
+  }
+}
+
+/* ---- JNI helpers for the activity ---- */
+
+static JNIEnv *attached_env(void) {
+  JNIEnv *env = NULL;
+  JavaVM *vm = host->activity->vm;
+  if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) {
+    return env;
+  }
+  if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) {
+    log_fail("cannot attach the game thread to the JVM");
+    exit(1);
+  }
+  return env;
+}
+
+static char *activity_data_path(void) {
+  const char *path = host->activity->internalDataPath;
+  return path && *path ? strdup(path) : NULL;
+}
+
+/* ACTION_VIEW shows a URL in the system browser. */
+int love_android_open_url(const char *url) {
+  JNIEnv *env = attached_env();
+  jclass uri_class = (*env)->FindClass(env, "android/net/Uri");
+  jmethodID parse =
+      uri_class ? (*env)->GetStaticMethodID(env, uri_class, "parse",
+                                            "(Ljava/lang/String;)Landroid/net/Uri;")
+                : NULL;
+  jstring text = (*env)->NewStringUTF(env, url);
+  jobject uri = text && parse
+                    ? (*env)->CallStaticObjectMethod(env, uri_class, parse, text)
+                    : NULL;
+  int ok = 0;
+  if (uri && !(*env)->ExceptionCheck(env)) {
+    jclass intent_class = (*env)->FindClass(env, "android/content/Intent");
+    jmethodID constructor =
+        intent_class ? (*env)->GetMethodID(env, intent_class, "<init>",
+                                           "(Ljava/lang/String;Landroid/net/Uri;)V")
+                     : NULL;
+    jfieldID action_field =
+        intent_class ? (*env)->GetStaticFieldID(env, intent_class, "ACTION_VIEW",
+                                                "Ljava/lang/String;")
+                     : NULL;
+    jstring action = action_field
+                         ? (*env)->GetStaticObjectField(env, intent_class, action_field)
+                         : NULL;
+    if (constructor && action) {
+      jobject intent = (*env)->NewObject(env, intent_class, constructor, action, uri);
+      if (intent && !(*env)->ExceptionCheck(env)) {
+        (*env)->CallVoidMethod(env, host_activity, start_activity, intent);
+        if ((*env)->ExceptionCheck(env)) {
+          (*env)->ExceptionClear(env);
+        } else {
+          ok = 1;
+        }
+      }
+    }
+  }
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+  }
+  return ok;
+}
+
+/* APK assets: the game's read-only files. */
+
+unsigned char *love_android_asset_read(const char *path, size_t *length) {
+  if (!assets || !path[0]) {
+    return NULL;
+  }
+  AAsset *file = AAssetManager_open(assets, path, AASSET_MODE_BUFFER);
+  if (!file) {
+    return NULL;
+  }
+  size_t size = (size_t)AAsset_getLength(file);
+  unsigned char *bytes = malloc(size ? size : 1);
+  if (!bytes || (size && AAsset_read(file, bytes, size) != (ssize_t)size)) {
+    free(bytes);
+    bytes = NULL;
+  }
+  AAsset_close(file);
+  if (bytes && length) {
+    *length = size;
+  }
+  return bytes;
+}
+
+int love_android_asset_info(const char *path, size_t *length) {
+  if (!assets) {
+    return 0;
+  }
+  if (!path[0]) {
+    if (length) {
+      *length = 0;
+    }
+    return 1;
+  }
+  AAsset *file = AAssetManager_open(assets, path, AASSET_MODE_BUFFER);
+  if (file) {
+    if (length) {
+      *length = (size_t)AAsset_getLength(file);
+    }
+    AAsset_close(file);
+    return 1;
+  }
+  AAssetDir *directory = AAssetManager_openDir(assets, path);
+  int found = directory && AAssetDir_getNextFileName(directory);
+  if (directory) {
+    AAssetDir_close(directory);
+  }
+  if (found && length) {
+    *length = 0;
+  }
+  return found;
+}
+
+char **love_android_asset_items(const char *path, size_t *count) {
+  *count = 0;
+  if (!assets) {
+    return NULL;
+  }
+  AAssetDir *directory = AAssetManager_openDir(assets, path);
+  if (!directory) {
+    return NULL;
+  }
+  char **names = NULL;
+  size_t size = 0;
+  const char *entry;
+  while ((entry = AAssetDir_getNextFileName(directory))) {
+    char **grown = realloc(names, (size + 1) * sizeof *names);
+    if (!grown) {
+      break;
+    }
+    names = grown;
+    names[size] = strdup(entry);
+    if (!names[size]) {
+      break;
+    }
+    size++;
+  }
+  AAssetDir_close(directory);
+  *count = size;
+  return names;
+}
+
+/* EGL surface over the ANativeWindow. */
+
+static EGLConfig chosen_config;
+
+static EGLConfig choose_config(const LoveSettings *settings) {
+  EGLint attributes[] = {EGL_SURFACE_TYPE,
+                         EGL_WINDOW_BIT,
+                         EGL_RENDERABLE_TYPE,
+                         EGL_OPENGL_ES3_BIT,
+                         EGL_RED_SIZE,
+                         8,
+                         EGL_GREEN_SIZE,
+                         8,
+                         EGL_BLUE_SIZE,
+                         8,
+                         EGL_ALPHA_SIZE,
+                         8,
+                         EGL_STENCIL_SIZE,
+                         8,
+                         EGL_SAMPLE_BUFFERS,
+                         settings->msaa > 0 ? 1 : 0,
+                         EGL_SAMPLES,
+                         settings->msaa > 0 ? settings->msaa : 0,
+                         EGL_NONE};
+  EGLConfig config = NULL;
+  EGLint count = 0;
+  if (!eglChooseConfig(egl_display, attributes, &config, 1, &count) || !count) {
+    EGLint plain[] = {EGL_SURFACE_TYPE,
+                      EGL_WINDOW_BIT,
+                      EGL_RENDERABLE_TYPE,
+                      EGL_OPENGL_ES3_BIT,
+                      EGL_RED_SIZE,
+                      8,
+                      EGL_GREEN_SIZE,
+                      8,
+                      EGL_BLUE_SIZE,
+                      8,
+                      EGL_NONE};
+    if (!eglChooseConfig(egl_display, plain, &config, 1, &count) || !count) {
+      return NULL;
+    }
+  }
+  chosen_config = config;
+  return config;
+}
+
+static int make_current(void) {
+  return eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context);
+}
+
+/* One EGL display and context per process; the surface comes and goes with
+   the activity's ANativeWindow. */
+static int start_display(const LoveSettings *settings) {
+  if (egl_display == EGL_NO_DISPLAY) {
+    egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (egl_display == EGL_NO_DISPLAY || !eglInitialize(egl_display, NULL, NULL)) {
+      egl_display = EGL_NO_DISPLAY;
+      return 0;
+    }
+  }
+  if (!choose_config(settings)) {
+    return 0;
+  }
+  if (egl_context == EGL_NO_CONTEXT) {
+    EGLint attributes[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    egl_context =
+        eglCreateContext(egl_display, chosen_config, EGL_NO_CONTEXT, attributes);
+    if (egl_context == EGL_NO_CONTEXT) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* Adopts the activity's current ANativeWindow; re-created after every pause. */
+static int create_surface(void) {
+  if (!host || !host->window) {
+    return 0;
+  }
+  ANativeWindow_acquire(host->window);
+  ANativeWindow_setBuffersGeometry(host->window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+  EGLint width = 0, height = 0;
+  egl_surface = eglCreateWindowSurface(egl_display, chosen_config,
+                                       (EGLNativeWindowType)host->window, NULL);
+  if (egl_surface == EGL_NO_SURFACE || !make_current() ||
+      !eglQuerySurface(egl_display, egl_surface, EGL_WIDTH, &width) ||
+      !eglQuerySurface(egl_display, egl_surface, EGL_HEIGHT, &height)) {
+    if (egl_surface != EGL_NO_SURFACE) {
+      eglDestroySurface(egl_display, egl_surface);
+      egl_surface = EGL_NO_SURFACE;
+    }
+    return 0;
+  }
+  eglSwapInterval(egl_display, love_settings.vsync ? 1 : 0);
+  window_width = (int)width;
+  window_height = (int)height;
+  surface_ready = 1;
+  return 1;
+}
+
+static void destroy_surface(void) {
+  if (!surface_ready) {
+    return;
+  }
+  surface_ready = 0;
+  eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  eglDestroySurface(egl_display, egl_surface);
+  egl_surface = EGL_NO_SURFACE;
+  if (host && host->window) {
+    ANativeWindow_release(host->window);
+  }
+}
+
+/* ---- lifecycle and input, fed by the glue's looper ---- */
+
+static void surface_changed(void) {
+  int width = window_width, height = window_height;
+  destroy_surface();
+  if (!create_surface()) {
+    return;
+  }
+  if (!open) {
+    return;
+  }
+  if (width != window_width || height != window_height) {
+    love_graphics_resize(window_width, window_height);
+    if (events) {
+      ZxValue size[] = {zx_number(window_width), zx_number(window_height)};
+      love_event_push(events, "resize", size, 2);
+    }
+  }
+}
+
+static void handle_cmd(struct android_app *app, int32_t cmd) {
+  switch (cmd) {
+  case APP_CMD_INIT_WINDOW:
+    if (!surface_ready) {
+      create_surface();
+    }
+    break;
+  case APP_CMD_TERM_WINDOW:
+    destroy_surface();
+    break;
+  case APP_CMD_WINDOW_RESIZED:
+    surface_changed();
+    break;
+  case APP_CMD_GAINED_FOCUS:
+    focused = 1;
+    if (events) {
+      ZxValue focus = zx_boolean(1);
+      love_event_push(events, "focus", &focus, 1);
+    }
+    break;
+  case APP_CMD_LOST_FOCUS:
+    focused = 0;
+    if (events) {
+      ZxValue focus = zx_boolean(0);
+      love_event_push(events, "focus", &focus, 1);
+    }
+    break;
+  case APP_CMD_LOW_MEMORY:
+    if (events) {
+      zx_collect(events);
+    }
+    break;
+  case APP_CMD_DESTROY:
+    if (events && !quit_pushed) {
+      quit_pushed = 1;
+      love_event_push(events, "quit", NULL, 0);
+    }
+    break;
+  default:
+    break;
+  }
+  (void)app;
+}
+
+/* LÖVE's KeyConstant names for the Android keycodes a game keyboard uses. */
+static const char *key_name(int32_t code) {
+  switch (code) {
+  case AKEYCODE_SPACE:
+    return "space";
+  case AKEYCODE_ENTER:
+    return "return";
+  case AKEYCODE_ESCAPE:
+  case AKEYCODE_BACK:
+    return "escape";
+  case AKEYCODE_TAB:
+    return "tab";
+  case AKEYCODE_DEL:
+    return "backspace";
+  case AKEYCODE_FORWARD_DEL:
+    return "delete";
+  case AKEYCODE_DPAD_UP:
+  case AKEYCODE_SYSTEM_NAVIGATION_UP:
+    return "up";
+  case AKEYCODE_DPAD_DOWN:
+  case AKEYCODE_SYSTEM_NAVIGATION_DOWN:
+    return "down";
+  case AKEYCODE_DPAD_LEFT:
+  case AKEYCODE_SYSTEM_NAVIGATION_LEFT:
+    return "left";
+  case AKEYCODE_DPAD_RIGHT:
+  case AKEYCODE_SYSTEM_NAVIGATION_RIGHT:
+    return "right";
+  case AKEYCODE_SHIFT_LEFT:
+    return "lshift";
+  case AKEYCODE_SHIFT_RIGHT:
+    return "rshift";
+  case AKEYCODE_CTRL_LEFT:
+    return "lctrl";
+  case AKEYCODE_CTRL_RIGHT:
+    return "rctrl";
+  case AKEYCODE_ALT_LEFT:
+    return "lalt";
+  case AKEYCODE_ALT_RIGHT:
+    return "ralt";
+  case AKEYCODE_HOME:
+    return "home";
+  case AKEYCODE_MOVE_END:
+    return "end";
+  case AKEYCODE_PAGE_UP:
+    return "pageup";
+  case AKEYCODE_PAGE_DOWN:
+    return "pagedown";
+  case AKEYCODE_MINUS:
+    return "-";
+  case AKEYCODE_EQUALS:
+    return "=";
+  case AKEYCODE_COMMA:
+    return ",";
+  case AKEYCODE_PERIOD:
+    return ".";
+  case AKEYCODE_SLASH:
+    return "/";
+  case AKEYCODE_SEMICOLON:
+    return ";";
+  case AKEYCODE_APOSTROPHE:
+    return "'";
+  case AKEYCODE_LEFT_BRACKET:
+    return "[";
+  case AKEYCODE_RIGHT_BRACKET:
+    return "]";
+  case AKEYCODE_BACKSLASH:
+    return "backslash";
+  case AKEYCODE_GRAVE:
+    return "`";
+  default:
+    if (code >= AKEYCODE_A && code <= AKEYCODE_Z) {
+      static const char letters[] = "abcdefghijklmnopqrstuvwxyz";
+      return &letters[code - AKEYCODE_A];
+    }
+    if (code >= AKEYCODE_0 && code <= AKEYCODE_9) {
+      static const char digits[] = "0123456789";
+      return &digits[code - AKEYCODE_0];
+    }
+    return NULL;
+  }
+}
+
+/* ---- touch: one tracked slot per active pointer ---- */
+
+static Touch *touch_slot(int32_t id) {
+  for (int i = 0; i < TOUCH_SLOTS; i++) {
+    if (touches[i].id == id) {
+      return &touches[i];
+    }
+  }
+  return NULL;
+}
+
+static Touch *touch_begin(int32_t id, float x, float y) {
+  Touch *slot = touch_slot(id);
+  if (!slot) {
+    for (int i = 0; i < TOUCH_SLOTS; i++) {
+      if (!touches[i].id) {
+        slot = &touches[i];
+        break;
+      }
+    }
+  }
+  if (!slot) {
+    return NULL;
+  }
+  slot->id = id;
+  slot->x = x;
+  slot->y = y;
+  return slot;
+}
+
+static void touch_end(int32_t id) {
+  Touch *slot = touch_slot(id);
+  if (slot) {
+    slot->id = 0;
+  }
+}
+
+static void touch_event(ZxRuntime *r, const char *name, int32_t id, float x, float y,
+                        float dx, float dy, float pressure) {
+  if (!events) {
+    return;
+  }
+  ZxValue args[] = {love_text(r, ""), zx_number(x),  zx_number(y),
+                    zx_number(dx),    zx_number(dy), zx_number(pressure)};
+  char id_text[24];
+  snprintf(id_text, sizeof id_text, "%d", (int)id);
+  args[0] = love_text(r, id_text);
+  love_event_push(r, name, args, 6);
+}
+
+static void motion_event(ZxRuntime *r, AInputEvent *event) {
+  size_t pointers = AMotionEvent_getPointerCount(event);
+  int32_t action = AMotionEvent_getAction(event);
+  int32_t base = action & AMOTION_EVENT_ACTION_MASK;
+  int32_t index = (action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
+                  AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+  if (base == AMOTION_EVENT_ACTION_DOWN || base == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+    int32_t id = AMotionEvent_getPointerId(event, (size_t)index);
+    float x = AMotionEvent_getX(event, (size_t)index);
+    float y = AMotionEvent_getY(event, (size_t)index);
+    if (touch_begin(id, x, y)) {
+      touch_event(r, "touchpressed", id, x, y, 0, 0,
+                  AMotionEvent_getPressure(event, (size_t)index));
+    }
+    return;
+  }
+  if (base == AMOTION_EVENT_ACTION_MOVE) {
+    for (size_t i = 0; i < pointers; i++) {
+      int32_t id = AMotionEvent_getPointerId(event, i);
+      Touch *slot = touch_slot(id);
+      if (!slot) {
+        continue;
+      }
+      float x = AMotionEvent_getX(event, i), y = AMotionEvent_getY(event, i);
+      touch_event(r, "touchmoved", id, x, y, x - slot->x, y - slot->y,
+                  AMotionEvent_getPressure(event, i));
+      slot->x = x;
+      slot->y = y;
+    }
+    return;
+  }
+  if (base == AMOTION_EVENT_ACTION_UP) {
+    for (int i = 0; i < TOUCH_SLOTS; i++) {
+      if (touches[i].id) {
+        touch_event(r, "touchreleased", touches[i].id, touches[i].x, touches[i].y, 0, 0,
+                    0);
+        touches[i].id = 0;
+      }
+    }
+    return;
+  }
+  if (base == AMOTION_EVENT_ACTION_POINTER_UP || base == AMOTION_EVENT_ACTION_CANCEL) {
+    int32_t id = AMotionEvent_getPointerId(event, (size_t)index);
+    Touch *slot = touch_slot(id);
+    float x = AMotionEvent_getX(event, (size_t)index);
+    float y = AMotionEvent_getY(event, (size_t)index);
+    if (slot) {
+      touch_event(r, "touchreleased", id, x, y, x - slot->x, y - slot->y, 0);
+    }
+    touch_end(id);
+  }
+}
+
+/* Returns 1 for events the game consumes; the back key maps to escape so
+   games decide when to quit through love.event.quit. */
+static int32_t handle_input(struct android_app *app, AInputEvent *event) {
+  (void)app;
+  if (!events) {
+    return 0;
+  }
+  int32_t type = AInputEvent_getType(event);
+  if (type == AINPUT_EVENT_TYPE_MOTION) {
+    motion_event(events, event);
+    return 1;
+  }
+  if (type != AINPUT_EVENT_TYPE_KEY) {
+    return 0;
+  }
+  int32_t action = AKeyEvent_getAction(event);
+  if (action != AKEY_EVENT_ACTION_DOWN && action != AKEY_EVENT_ACTION_UP) {
+    return 0;
+  }
+  int32_t code = AKeyEvent_getKeyCode(event);
+  const char *key = key_name(code);
+  if (!key) {
+    return 0;
+  }
+  int down = action == AKEY_EVENT_ACTION_DOWN;
+  love_key_set(key, key, down);
+  ZxValue args[] = {love_text(events, key), love_text(events, key), zx_boolean(0)};
+  love_event_push(events, down ? "keypressed" : "keyreleased", args, down ? 3 : 2);
+  return 1;
+}
+
+void love_window_pump(ZxRuntime *r) {
+  if (!host) {
+    return;
+  }
+  events = r;
+  struct android_poll_source *source = NULL;
+  int count;
+  while (ALooper_pollOnce(0, NULL, &count, (void **)&source) >= 0 && source) {
+    source->process(host, source);
+  }
+  if (host->destroyRequested) {
+    if (!quit_pushed) {
+      quit_pushed = 1;
+      love_event_push(r, "quit", NULL, 0);
+    } else {
+      /* The game refused to quit; Android is tearing the activity down. */
+      log_fail("love: exiting for Android destroy");
+      exit(0);
+    }
+  }
+}
+
+/* ---- the love window backend contract ---- */
+
+int love_window_open(const LoveSettings *settings) {
+  if (open) {
+    return 1;
+  }
+  if (!host || !host->window) {
+    log_fail("love: no Android window surface");
+    return 0;
+  }
+  if (!start_display(settings)) {
+    log_fail("love: EGL initialization failed");
+    return 0;
+  }
+  if (!create_surface()) {
+    log_fail("love: could not create the EGL window surface");
+    return 0;
+  }
+  /* Android games are fullscreen; the configured size gives way to the
+     surface's pixel size so window_getMode reports the real dimensions. */
+  love_settings.width = window_width;
+  love_settings.height = window_height;
+  open = 1;
+  return 1;
+}
+
+void love_window_close(void) {
+  if (!open) {
+    return;
+  }
+  open = 0;
+  destroy_surface();
+  if (host && host->activity) {
+    ANativeActivity_finish(host->activity);
+  }
+}
+
+int love_window_is_open(void) {
+  return open;
+}
+
+int love_window_has_focus(void) {
+  return focused;
+}
+
+void love_window_present(void) {
+  if (open && surface_ready) {
+    eglSwapBuffers(egl_display, egl_surface);
+  }
+}
+
+void love_window_size(int *width, int *height) {
+  *width = window_width;
+  *height = window_height;
+}
+
+void love_window_set_title(const char *title) {
+  (void)title;
+}
+
+void love_window_set_size(int width, int height, const LoveSettings *settings) {
+  (void)width;
+  (void)height;
+  (void)settings;
+}
+
+/* ---- love.window ---- */
+
+LOVE_NATIVE(window_set_title) {
+  (void)self;
+  char *title = love_string(r, args, n, 0, NULL, "setTitle");
+  snprintf(love_settings.title, sizeof love_settings.title, "%s", title);
+  free(title);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(window_get_title) {
+  (void)self;
+  (void)args;
+  (void)n;
+  return love_text(r, love_settings.title);
+}
+
+LOVE_NATIVE(window_get_dimensions) {
+  (void)self;
+  (void)args;
+  (void)n;
+  love_boot(r);
+  ZxValue values[] = {zx_number(window_width), zx_number(window_height)};
+  return zx_lua_pack(r, values, 2);
+}
+
+LOVE_NATIVE(window_get_width) {
+  (void)self;
+  (void)args;
+  (void)n;
+  love_boot(r);
+  return zx_number(window_width);
+}
+
+LOVE_NATIVE(window_get_height) {
+  (void)self;
+  (void)args;
+  (void)n;
+  love_boot(r);
+  return zx_number(window_height);
+}
+
+LOVE_NATIVE(window_set_mode) {
+  (void)self;
+  (void)args;
+  (void)n;
+  /* Android owns the fullscreen surface; only the recorded flags update. */
+  if (!love_booted) {
+    if (!love_window_open(&love_settings)) {
+      zx_error("love: could not open the screen");
+    }
+    love_graphics_start(window_width, window_height);
+  }
+  return zx_boolean(1);
+}
+
+LOVE_NATIVE(window_get_mode) {
+  (void)self;
+  (void)args;
+  (void)n;
+  love_boot(r);
+  ZxValue flags = zx_table(r, 0, 8);
+  zx_table_set(r, flags, love_text(r, "resizable"),
+               zx_boolean(love_settings.resizable));
+  zx_table_set(r, flags, love_text(r, "fullscreen"), zx_boolean(1));
+  zx_table_set(r, flags, love_text(r, "vsync"), zx_number(love_settings.vsync));
+  zx_table_set(r, flags, love_text(r, "msaa"), zx_number(love_settings.msaa));
+  ZxValue values[] = {zx_number(window_width), zx_number(window_height), flags};
+  return zx_lua_pack(r, values, 3);
+}
+
+LOVE_NATIVE(window_set_fullscreen) {
+  (void)self;
+  (void)args;
+  (void)n;
+  return zx_boolean(1);
+}
+
+LOVE_NATIVE(window_get_fullscreen) {
+  (void)self;
+  (void)args;
+  (void)n;
+  ZxValue values[] = {zx_boolean(1), love_text(r, "desktop")};
+  return zx_lua_pack(r, values, 2);
+}
+
+LOVE_NATIVE(window_get_desktop_dimensions) {
+  (void)self;
+  (void)args;
+  (void)n;
+  love_boot(r);
+  ZxValue values[] = {zx_number(window_width), zx_number(window_height)};
+  return zx_lua_pack(r, values, 2);
+}
+
+LOVE_NATIVE(window_has_focus) {
+  (void)r;
+  (void)self;
+  (void)args;
+  (void)n;
+  return zx_boolean(focused);
+}
+
+LOVE_NATIVE(window_is_open) {
+  (void)r;
+  (void)self;
+  (void)args;
+  (void)n;
+  return zx_boolean(open);
+}
+
+LOVE_NATIVE(window_get_dpi_scale) {
+  (void)r;
+  (void)self;
+  (void)args;
+  (void)n;
+  return zx_number(1);
+}
+
+LOVE_NATIVE(window_close) {
+  (void)self;
+  (void)args;
+  (void)n;
+  love_window_close();
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(window_show_message_box) {
+  (void)self;
+  char *title = love_string(r, args, n, 0, NULL, "showMessageBox");
+  char *message = love_string(r, args, n, 1, NULL, "showMessageBox");
+  LOVE_LOG("%s: %s", title, message);
+  free(title);
+  free(message);
+  return zx_boolean(1);
+}
+
+/* ---- love.touch ---- */
+
+static ZxValue touch_ids(ZxRuntime *r) {
+  ZxValue list = zx_table(r, TOUCH_SLOTS, 0);
+  ZxRoots roots = {r->roots, &list, 1};
+  r->roots = &roots;
+  double at = 1;
+  for (int i = 0; i < TOUCH_SLOTS; i++) {
+    if (touches[i].id) {
+      char id_text[24];
+      snprintf(id_text, sizeof id_text, "%d", (int)touches[i].id);
+      zx_table_set(r, list, zx_number(at++), love_text(r, id_text));
+    }
+  }
+  r->roots = roots.parent;
+  return list;
+}
+
+LOVE_NATIVE(touch_get_position) {
+  (void)self;
+  size_t length;
+  char *id = love_string(r, args, n, 0, &length, "getPosition");
+  int found = 0;
+  double x = 0, y = 0;
+  if (length < 10) {
+    int value = atoi(id);
+    for (int i = 0; i < TOUCH_SLOTS && !found; i++) {
+      if (touches[i].id == value) {
+        x = touches[i].x;
+        y = touches[i].y;
+        found = 1;
+      }
+    }
+  }
+  free(id);
+  if (!found) {
+    return love_nothing(r);
+  }
+  ZxValue values[] = {zx_number(x), zx_number(y)};
+  return zx_lua_pack(r, values, 2);
+}
+
+LOVE_NATIVE(touch_get_touches) {
+  (void)self;
+  (void)args;
+  (void)n;
+  return touch_ids(r);
+}
+
+LOVE_NATIVE(touch_is_down) {
+  (void)self;
+  size_t length;
+  char *id = love_string(r, args, n, 0, &length, "isDown");
+  int down = 0;
+  if (length < 10) {
+    int value = atoi(id);
+    down = touch_slot(value) != NULL;
+  }
+  free(id);
+  return zx_boolean(down);
+}
+
+const LoveFunction love_touch_functions[] = {
+    {"touch", "getPosition", touch_get_position},
+    {"touch", "getTouches", touch_get_touches},
+    {"touch", "isDown", touch_is_down},
+    {NULL, NULL, NULL}};
+
+const LoveFunction love_window_functions[] = {
+    {"window", "setTitle", window_set_title},
+    {"window", "getTitle", window_get_title},
+    {"window", "getDimensions", window_get_dimensions},
+    {"window", "getWidth", window_get_width},
+    {"window", "getHeight", window_get_height},
+    {"window", "setMode", window_set_mode},
+    {"window", "updateMode", window_set_mode},
+    {"window", "getMode", window_get_mode},
+    {"window", "setFullscreen", window_set_fullscreen},
+    {"window", "getFullscreen", window_get_fullscreen},
+    {"window", "getDesktopDimensions", window_get_desktop_dimensions},
+    {"window", "hasFocus", window_has_focus},
+    {"window", "isOpen", window_is_open},
+    {"window", "getDPIScale", window_get_dpi_scale},
+    {"window", "close", window_close},
+    {"window", "showMessageBox", window_show_message_box},
+    {NULL, NULL, NULL}};
+
+/* ---- the host program ---- */
+
+void zx_data_prepare(ZxRuntime *);
+void zx_host_prepare(ZxRuntime *);
+void zx_native_bind(ZxRuntime *);
+
+static unsigned char *load_program(size_t *length) {
+  AAsset *asset = AAssetManager_open(assets, "app.zx", AASSET_MODE_BUFFER);
+  if (!asset) {
+    return NULL;
+  }
+  size_t size = (size_t)AAsset_getLength(asset);
+  unsigned char *bytes = malloc(size);
+  if (!bytes || AAsset_read(asset, bytes, size) != (ssize_t)size) {
+    free(bytes);
+    AAsset_close(asset);
+    return NULL;
+  }
+  AAsset_close(asset);
+  *length = size;
+  return bytes;
+}
+
+void android_main(struct android_app *app) {
+  app->onAppCmd = handle_cmd;
+  app->onInputEvent = handle_input;
+  host = app;
+  assets = app->activity->assetManager;
+  log_stderr();
+
+  JNIEnv *env = attached_env();
+  host_activity = (*env)->NewGlobalRef(env, app->activity);
+  jclass activity_class = (*env)->GetObjectClass(env, app->activity);
+  start_activity = (*env)->GetMethodID(env, activity_class, "startActivity",
+                                       "(Landroid/content/Intent;)V");
+  (*env)->DeleteLocalRef(env, activity_class);
+
+  /* The save directory is the app's internal storage. */
+  char *data_path = activity_data_path();
+  if (data_path) {
+    setenv("XDG_DATA_HOME", data_path, 1);
+    setenv("HOME", data_path, 1);
+    free(data_path);
+  }
+
+  /* Android hands the surface over asynchronously; wait for it. */
+  int count;
+  struct android_poll_source *source = NULL;
+  while (!app->window && !app->destroyRequested) {
+    while (ALooper_pollOnce(-1, NULL, &count, (void **)&source) >= 0) {
+      if (source) {
+        source->process(app, source);
+      }
+      if (app->window || app->destroyRequested) {
+        break;
+      }
+    }
+  }
+  if (app->destroyRequested) {
+    return;
+  }
+
+  size_t length = 0;
+  unsigned char *bytes = load_program(&length);
+  if (!bytes) {
+    log_fail("love: the app.zx asset is missing");
+    exit(1);
+  }
+  static ZxRuntime machine;
+  zx_load(&machine, bytes, length);
+  free(bytes);
+  zx_native_bind(&machine);
+  zx_host_prepare(&machine);
+#ifdef ZIRAN_PREPARE_SERVICES
+  ZxAndroidContext services = {attached_env(), host_activity, NULL};
+  ZIRAN_PREPARE_SERVICES(&machine, &services);
+#endif
+  zx_data_prepare(&machine);
+  zx_start(&machine);
+
+  /* love.run returned: the game quits itself and the activity finishes. */
+  zx_dispose(&machine);
+  memset(&machine, 0, sizeof machine);
+  if (!app->destroyRequested && app->activity) {
+    ANativeActivity_finish(app->activity);
+  }
+  host = NULL;
+}
