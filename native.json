@@ -11,6 +11,7 @@
       "run.c",
       "event.c",
       "window_x11.c",
+      "clipboard_x11.c",
       "graphics.c",
       "shapes.c",
       "image.c",

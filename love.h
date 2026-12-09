@@ -79,6 +79,9 @@ void love_window_set_title(const char *title);
 void love_window_pump(ZxRuntime *);
 int love_window_has_focus(void);
 void love_window_set_size(int width, int height, const LoveSettings *);
+#ifndef __ANDROID__
+void love_window_set_clipboard_text(ZxRuntime *, char *text);
+#endif
 
 /* Events */
 

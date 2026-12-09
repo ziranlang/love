@@ -47,7 +47,7 @@ TypeScript programs import `love.ts`, assign callbacks on `open()` and call
 | `filesystem` | `read`, `write`, `append`, `getInfo`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory`, `isFused` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `noise`, `colorFromBytes`, `colorToBytes` |
 | `audio` | `newSource` (WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
-| `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales` |
+| `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText` (X11) |
 
 Files are read from the save directory (`~/.local/share/love/<identity>`)
 first and then from the game's folder; writes go to the save directory.

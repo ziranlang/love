@@ -1,4 +1,5 @@
 #include "love.h"
+#include "clipboard_x11.h"
 
 #include <EGL/egl.h>
 #include <X11/XKBlib.h>
@@ -67,7 +68,7 @@ int love_window_open(const LoveSettings *s) {
   attributes.event_mask = KeyPressMask | KeyReleaseMask | ButtonPressMask |
                           ButtonReleaseMask | PointerMotionMask | StructureNotifyMask |
                           FocusChangeMask | ExposureMask | EnterWindowMask |
-                          LeaveWindowMask;
+                          LeaveWindowMask | PropertyChangeMask;
   attributes.background_pixel = BlackPixel(display, screen);
   int x = 0, y = 0;
   if (s->centered) {
@@ -144,6 +145,7 @@ void love_window_close(void) {
     return;
   }
   open = 0;
+  love_clipboard_close();
   if (egl_display != EGL_NO_DISPLAY) {
     eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (egl_context != EGL_NO_CONTEXT) {
@@ -368,6 +370,10 @@ void love_window_pump(ZxRuntime *r) {
   while (XPending(display)) {
     XEvent event;
     XNextEvent(display, &event);
+    love_clipboard_event(&event);
+    if (event.xany.window != window) {
+      continue;
+    }
     if (XFilterEvent(&event, None)) {
       continue;
     }
@@ -462,6 +468,15 @@ void love_window_pump(ZxRuntime *r) {
     default:
       break;
     }
+  }
+}
+
+void love_window_set_clipboard_text(ZxRuntime *r, char *text) {
+  love_boot(r);
+  if (open) {
+    love_clipboard_set(display, window, text);
+  } else {
+    free(text);
   }
 }
 
