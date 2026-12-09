@@ -17,7 +17,7 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "vendor/stb_truetype.h"
 
-enum { PAGE_SIZE = 1024, GLYPH_PADDING = 1 };
+enum { ATLAS_SIZE = 1024, GLYPH_PADDING = 1 };
 
 typedef struct LoveFont LoveFont;
 
@@ -178,12 +178,12 @@ static void grow_glyphs(LoveFont *font) {
 static void new_page(LoveFont *font) {
   font->pages =
       realloc(font->pages, (size_t)(font->page_count + 1) * sizeof *font->pages);
-  unsigned char *clear = calloc(PAGE_SIZE * PAGE_SIZE, 4);
+  unsigned char *clear = calloc(ATLAS_SIZE * ATLAS_SIZE, 4);
   if (!font->pages || !clear) {
     zx_error("out of memory");
   }
   font->pages[font->page_count++] =
-      love_texture_create(PAGE_SIZE, PAGE_SIZE, clear, font->nearest);
+      love_texture_create(ATLAS_SIZE, ATLAS_SIZE, clear, font->nearest);
   free(clear);
   font->pen_x = font->pen_y = GLYPH_PADDING;
   font->row_height = 0;
@@ -419,14 +419,14 @@ static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
       }
     }
     if (g.width > 0 && g.height > 0) {
-      if (!font->page_count || font->pen_x + g.width + GLYPH_PADDING > PAGE_SIZE) {
+      if (!font->page_count || font->pen_x + g.width + GLYPH_PADDING > ATLAS_SIZE) {
         if (font->page_count) {
           font->pen_x = GLYPH_PADDING;
           font->pen_y += font->row_height + GLYPH_PADDING;
           font->row_height = 0;
         }
       }
-      if (!font->page_count || font->pen_y + g.height + GLYPH_PADDING > PAGE_SIZE) {
+      if (!font->page_count || font->pen_y + g.height + GLYPH_PADDING > ATLAS_SIZE) {
         new_page(font);
       }
       unsigned char *rgba = malloc((size_t)g.width * (size_t)g.height * 4);
@@ -547,9 +547,9 @@ static void draw_spaced(LoveFont *font, const char *text, size_t length, float x
       for (int i = 0; i < 4; i++) {
         love_graphics_point(m, corners[i * 2], corners[i * 2 + 1], position + i * 2);
       }
-      float u0 = (float)g->x / PAGE_SIZE, v0 = (float)g->y / PAGE_SIZE;
-      float u1 = (float)(g->x + g->width) / PAGE_SIZE;
-      float v1 = (float)(g->y + g->height) / PAGE_SIZE;
+      float u0 = (float)g->x / ATLAS_SIZE, v0 = (float)g->y / ATLAS_SIZE;
+      float u1 = (float)(g->x + g->width) / ATLAS_SIZE;
+      float v1 = (float)(g->y + g->height) / ATLAS_SIZE;
       float uv[] = {u0, v0, u1, v0, u1, v1, u0, v1};
       love_graphics_quad(&font->pages[g->page], position, uv, color);
     }

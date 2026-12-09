@@ -125,6 +125,11 @@ static int search_path(size_t index, const char *path, char out[PATH_MAX]) {
   if (index == mount_count + 1 && love_fused()) {
     return 0;
   }
+#else
+  /* The game's own files are APK assets, read after the save directory. */
+  if (index == mount_count + 1) {
+    return 0;
+  }
 #endif
   if (index == mount_count || index == mount_count + 1) {
     const char *base = index == mount_count ? save_root() : zx_app_root;

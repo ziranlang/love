@@ -356,7 +356,10 @@ const LoveFunction love_ui_functions[] = {{"ui", "open", ui_open},
                                           {"ui", "back", ui_back},
                                           {NULL, NULL, NULL}};
 
+/* The Android host prepares document data for every program. */
 void love_ui_register(ZxRuntime *r) {
+#ifndef __ANDROID__
   zx_data_prepare(r);
+#endif
   love_register_functions(r, love_ui_functions);
 }

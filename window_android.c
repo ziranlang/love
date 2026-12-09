@@ -1,5 +1,6 @@
 #include "love.h"
 
+#include "android.h"
 #include "android_native_app_glue.h"
 
 #include <EGL/egl.h>
@@ -24,7 +25,7 @@
 
 static struct android_app *host;
 static jobject host_activity;
-static jmethodID start_activity;
+static jmethodID start_activity, show_text_input, clipboard_text, set_clipboard_text;
 static AAssetManager *assets;
 
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
@@ -153,6 +154,97 @@ int love_android_open_url(const char *url) {
     (*env)->ExceptionClear(env);
   }
   return ok;
+}
+
+/* The on-screen keyboard and clipboard live in LoveActivity. Text the
+   keyboard commits arrives on the UI thread and waits here for the pump. */
+
+enum { TYPED_SLOTS = 64 };
+
+static pthread_mutex_t typed_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *typed[TYPED_SLOTS];
+static int typed_count;
+
+JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeText(JNIEnv *env,
+                                                                  jclass owner,
+                                                                  jbyteArray utf8) {
+  (void)owner;
+  jsize length = (*env)->GetArrayLength(env, utf8);
+  char *text = malloc((size_t)length + 1);
+  if (!text) {
+    return;
+  }
+  (*env)->GetByteArrayRegion(env, utf8, 0, length, (jbyte *)text);
+  text[length] = 0;
+  pthread_mutex_lock(&typed_lock);
+  if (typed_count < TYPED_SLOTS) {
+    typed[typed_count++] = text;
+    text = NULL;
+  }
+  pthread_mutex_unlock(&typed_lock);
+  free(text);
+}
+
+static void deliver_typed(ZxRuntime *r) {
+  pthread_mutex_lock(&typed_lock);
+  int count = typed_count;
+  char *pending[TYPED_SLOTS];
+  memcpy(pending, typed, sizeof pending);
+  typed_count = 0;
+  pthread_mutex_unlock(&typed_lock);
+  for (int i = 0; i < count; i++) {
+    ZxValue text = zx_lua_string(r, pending[i], strlen(pending[i]));
+    love_event_push(r, "textinput", &text, 1);
+    free(pending[i]);
+  }
+}
+
+void love_window_text_input(int enabled) {
+  if (!host_activity) {
+    return;
+  }
+  JNIEnv *env = attached_env();
+  (*env)->CallVoidMethod(env, host_activity, show_text_input, (jboolean)(enabled != 0));
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+  }
+}
+
+char *love_clipboard_read(void) {
+  if (!host_activity) {
+    return NULL;
+  }
+  JNIEnv *env = attached_env();
+  jbyteArray bytes = (*env)->CallObjectMethod(env, host_activity, clipboard_text);
+  if ((*env)->ExceptionCheck(env) || !bytes) {
+    (*env)->ExceptionClear(env);
+    return NULL;
+  }
+  jsize length = (*env)->GetArrayLength(env, bytes);
+  char *text = malloc((size_t)length + 1);
+  if (text) {
+    (*env)->GetByteArrayRegion(env, bytes, 0, length, (jbyte *)text);
+    text[length] = 0;
+  }
+  (*env)->DeleteLocalRef(env, bytes);
+  return text;
+}
+
+void love_clipboard_write(char *text) {
+  if (host_activity) {
+    JNIEnv *env = attached_env();
+    jsize length = (jsize)strlen(text);
+    jbyteArray bytes = (*env)->NewByteArray(env, length);
+    if (bytes) {
+      (*env)->SetByteArrayRegion(env, bytes, 0, length, (const jbyte *)text);
+      (*env)->CallVoidMethod(env, host_activity, set_clipboard_text, bytes);
+      (*env)->DeleteLocalRef(env, bytes);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+    }
+  }
+  free(text);
 }
 
 /* APK assets: the game's read-only files. */
@@ -546,6 +638,24 @@ static void touch_event(ZxRuntime *r, const char *name, int32_t id, float x, flo
   love_event_push(r, name, args, 6);
 }
 
+/* As in LÖVE, the first finger also drives the mouse with istouch true. */
+static int32_t mouse_finger = -1;
+
+static void mouse_event(ZxRuntime *r, const char *name, float x, float y, float dx,
+                        float dy) {
+  love_mouse_set_position(x, y);
+  if (!strcmp(name, "mousemoved")) {
+    ZxValue args[] = {zx_number(x), zx_number(y), zx_number(dx), zx_number(dy),
+                      zx_boolean(1)};
+    love_event_push(r, name, args, 5);
+    return;
+  }
+  love_mouse_set_button(1, !strcmp(name, "mousepressed"));
+  ZxValue args[] = {zx_number(x), zx_number(y), zx_number(1), zx_boolean(1),
+                    zx_number(1)};
+  love_event_push(r, name, args, 5);
+}
+
 static void motion_event(ZxRuntime *r, AInputEvent *event) {
   size_t pointers = AMotionEvent_getPointerCount(event);
   int32_t action = AMotionEvent_getAction(event);
@@ -559,6 +669,10 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
     if (touch_begin(id, x, y)) {
       touch_event(r, "touchpressed", id, x, y, 0, 0,
                   AMotionEvent_getPressure(event, (size_t)index));
+      if (mouse_finger < 0) {
+        mouse_finger = id;
+        mouse_event(r, "mousepressed", x, y, 0, 0);
+      }
     }
     return;
   }
@@ -572,6 +686,9 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
       float x = AMotionEvent_getX(event, i), y = AMotionEvent_getY(event, i);
       touch_event(r, "touchmoved", id, x, y, x - slot->x, y - slot->y,
                   AMotionEvent_getPressure(event, i));
+      if (id == mouse_finger) {
+        mouse_event(r, "mousemoved", x, y, x - slot->x, y - slot->y);
+      }
       slot->x = x;
       slot->y = y;
     }
@@ -582,6 +699,10 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
       if (touches[i].id) {
         touch_event(r, "touchreleased", touches[i].id, touches[i].x, touches[i].y, 0, 0,
                     0);
+        if (touches[i].id == mouse_finger) {
+          mouse_event(r, "mousereleased", touches[i].x, touches[i].y, 0, 0);
+          mouse_finger = -1;
+        }
         touches[i].id = 0;
       }
     }
@@ -594,6 +715,10 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
     float y = AMotionEvent_getY(event, (size_t)index);
     if (slot) {
       touch_event(r, "touchreleased", id, x, y, x - slot->x, y - slot->y, 0);
+    }
+    if (id == mouse_finger) {
+      mouse_event(r, "mousereleased", x, y, 0, 0);
+      mouse_finger = -1;
     }
     touch_end(id);
   }
@@ -640,6 +765,7 @@ void love_window_pump(ZxRuntime *r) {
   while (ALooper_pollOnce(0, NULL, &count, (void **)&source) >= 0 && source) {
     source->process(host, source);
   }
+  deliver_typed(r);
   if (host->destroyRequested) {
     if (!quit_pushed) {
       quit_pushed = 1;
@@ -944,6 +1070,9 @@ const LoveFunction love_window_functions[] = {
 
 /* ---- the host program ---- */
 
+/* The game's files are APK assets; it has no source folder on the device. */
+const char zx_app_root[] = "";
+
 void zx_data_prepare(ZxRuntime *);
 void zx_host_prepare(ZxRuntime *);
 void zx_native_bind(ZxRuntime *);
@@ -977,6 +1106,14 @@ void android_main(struct android_app *app) {
   jclass activity_class = (*env)->GetObjectClass(env, app->activity);
   start_activity = (*env)->GetMethodID(env, activity_class, "startActivity",
                                        "(Landroid/content/Intent;)V");
+  show_text_input = (*env)->GetMethodID(env, activity_class, "showTextInput", "(Z)V");
+  clipboard_text = (*env)->GetMethodID(env, activity_class, "clipboardText", "()[B");
+  set_clipboard_text =
+      (*env)->GetMethodID(env, activity_class, "setClipboardText", "([B)V");
+  if (!show_text_input || !clipboard_text || !set_clipboard_text) {
+    log_fail("love: LoveActivity lacks text input or clipboard methods");
+    exit(1);
+  }
   (*env)->DeleteLocalRef(env, activity_class);
 
   /* The save directory is the app's internal storage. */
