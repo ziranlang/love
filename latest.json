@@ -1,13 +1,17 @@
 {
   "bundle": {
     "file": "bundle.tar",
-    "sha256": "142a6a424ae53d83ae3d2b458ba1ae4c58cc5a71d2647a6bce229026098fad5b"
+    "sha256": "7bd4220c1db945e3ab7021bcc50e433e723270f3e922301776d784cc348d6228"
   },
-  "commit": "4252dff4b963528df80f2a87c0f11a5fd8ec9d0a",
+  "commit": "414297b0530d0260689a2581c28fc0f0c5a84dfa",
   "dependencies": {
     "ziran/audio": {
-      "commit": "dacf2767b80a13ab6ce419051965ea9944f773a5",
+      "commit": "58a3daf793c72d5ed6a63ace2eb61d531211b17b",
       "source": "sibling:audio"
+    },
+    "ziran/math": {
+      "commit": "510d60d88c1701a4f0bb7fcee0896e2846ea2ca7",
+      "source": "sibling:math"
     }
   },
   "dirty": false,
@@ -60,7 +64,7 @@
       },
       "file": "love.zx",
       "interface": "love.zx.d.ts",
-      "interface_sha256": "c214a98a5dee558d523c363a60e80c1d6d77722b74b0accb56c55bec53915f05",
+      "interface_sha256": "5b1a068158ca6364f07a2defc099744e44def2785816f7079f52ff98ac07069e",
       "kind": "library",
       "sha256": "a7fb678b9f72ce7b84713de4cc32ba0511b59b19b614dabee83fd0d1b746e0d7",
       "source": "love.ts"
@@ -139,37 +143,37 @@
       "clipboard_x11.h": "e17264dc7089bf76ff0296f3a368401aac6cef653d50b4aa78cdd2bba88f2f37",
       "event.c": "6404fed2be9f69ffc956093076b1a320f0b82f7753d9bc3fd3bc06998b60bdc7",
       "filesystem.c": "faf7fba2abb75cdf2c9441f3ea79d4bcdad25b82465d38702d1d4bd56b9a27db",
-      "font.c": "6ed6cc78d97f0a7cacbd7e28a4284ab969878ebf55c85bc97285c1043ac6f206",
+      "font.c": "7dcaff7e90237fcfbc6e1c2dd2b4e15dd5c455a5adc9d5579150c27d6f235ac5",
       "fused.c": "de15d365767928e1e5b94dc94734cecf5ee6e362c4b4dc1ba49c1afc96ebb888",
       "fused.h": "34b824f2d58b747473824c6c2cd5a2a5c7b02e6142762e7de87206176fe2cbcf",
-      "graphics.c": "80113eb2d88bde0a0a71823f40573f928f14270edc383a5b580716d12f67527e",
+      "graphics.c": "ee95212fa40d1a894e50230fe99529c6d42d1bac8b754267600c78a691c754b6",
       "image.c": "b1a307d17670086f63352082e998720a9d51990eca57369ebfdbf3e6ec25d9f3",
       "keyboard.c": "7cf49a935296969805e3fd7106c9fdb1be24244e3b1f045e308a716d911249d4",
-      "love.h": "757607a41373f03d3c31d362e9d2fc66a2eb2c9511ac6561ff6f1dc8eae94841",
+      "love.h": "b4d9521f53d6ce8a4959dbdcef1c54c4bc242f675635272e36aed78529a174be",
       "love_ui.h": "7a2db1eaa5315e8ece3e372477ded8d6eb2e2e64a84d8a6d749d4b4102f7fc2a",
-      "math.c": "c73d5b3c31e24b838e9fcef3a08cd820990036b183cbdd186f2054e0c45d283e",
+      "math.c": "8dc4e6e963e84e637311472a54b71eb10a81bf872e43041b143cf24020276ebf",
       "module.c": "de1f9fe51402fd5fdd726ca243625ee5e33d551f6e87c3ef44a400ac4a36a769",
       "mouse.c": "0b49c4ec47e6dc0bb2f0178a08e7f097ed364b2e5406f2c84d873b1626d55d4e",
-      "native.json": "b8b642d5a501743047acef5407e27093a01cb9beaba18b60ed9691a29ff7c546",
-      "run.c": "fee07f44122ec25e6ad831cbd5a029103bafd05eafaed34c3955fa30d87cafa3",
+      "native.json": "4c25798504f3ccef25f622c360eb7ba19c49daa867a62b28b3fe4c73386dba49",
+      "run.c": "734259949dd87aea7ab66acc163364c6672549e3fafa2bbec36e1ba285b8e5e1",
       "shapes.c": "3d93f94ef61817bd2af70f689b158ff32ee973aae15b8eabf1a8c32cceb2b3b6",
       "system.c": "4c8016bcdae35a1f6fc8c3271497fbde7b660f63cea1b09eda1816628a929fbc",
       "timer.c": "0c7d2f08eeeda728b465a5bf875453fdb080193476892357333bf226308ec7b3",
       "ui.c": "700510f893a8c25affb4facec69ea14881ae0585c4886a7903331b2df2476d96",
-      "ui_paint.c": "9e458ae6121aa194a11d817b727b70e325c3991746a7e30d975613cf49049883",
+      "ui_paint.c": "d249fc6e99351ce46643ad63b00866ae535af071aee43f0cb2cab586606d8a35",
       "ui_platform.c": "b9b67f22245999a60f09c04a026b8c59e7bcbf725f101d40643fe605fd60727f",
       "vendor/stb_image.h": "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020",
       "vendor/stb_truetype.h": "428cfe93520f2aed5e413a220b0db5bba5b17e2ebe5a64e4a8efa9eeeb67ec5f",
-      "window_android.c": "d0771267e197a85aec1d96874b9bce3a80c71b473589e49788c5835b0e36fd3e",
-      "window_x11.c": "a03132c25b4da4ae2cf9a8972b1547cfe8c4b8c711dd32c83e71fc5be09b3989"
+      "window_android.c": "4eb827a26d349f0a427a52b8358847a7a9c8a5ec8966bade5ac24969b34ba765",
+      "window_x11.c": "c8b1ddb8efc39fe31638c37c5f4a9b0fef647ad4348a371119a298f44dc01c50"
     },
     "native": "native.json",
     "service": null
   },
   "name": "ziran/love",
   "toolchain": {
-    "commit": "1a059284ec251edfa8d3bcfc162030fd0c67c3d0",
-    "compiler_sha256": "4f0f125970f2e1a364e2ab611c3a9ca18dc7bed4359a3b8c8d39aa0eb25c7edb",
+    "commit": "39b6b8b54309910287eb9a9ae21ae36cfbe7ecb0",
+    "compiler_sha256": "8807df313b44eb0c10745836a459ab4c3150498c7eb6cc76f0befff30ca21866",
     "repository": "ziran/tao",
     "ziran_sha256": "840363c61122ea2f83415205eb6d8d645bb4adc4c9b4e738528b6a0136156308"
   }
