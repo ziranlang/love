@@ -27,7 +27,6 @@
       "x11",
       "egl",
       "glesv2",
-      "freetype2",
       "fontconfig",
       "libwebp"
     ]
