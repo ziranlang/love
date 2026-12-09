@@ -843,7 +843,7 @@ static void canvas_finalize(void *data) {
   free(canvas);
 }
 
-const ZxClass love_canvas_class = {"Canvas", canvas_finalize};
+const ZxClass love_canvas_class = {.name = "Canvas", .finalize = canvas_finalize};
 
 LOVE_NATIVE(canvas_get_width) {
   (void)r;

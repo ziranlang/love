@@ -42,7 +42,7 @@ static void font_finalize(void *data) {
   free(font);
 }
 
-const ZxClass love_font_class = {"Font", font_finalize};
+const ZxClass love_font_class = {.name = "Font", .finalize = font_finalize};
 
 static char *default_font_path(void) {
   if (!FcInit()) {

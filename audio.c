@@ -21,7 +21,7 @@ static void source_finalize(void *data) {
   free(data);
 }
 
-static const ZxClass source_class = {"Source", source_finalize};
+static const ZxClass source_class = {.name = "Source", .finalize = source_finalize};
 
 static ZxValue request(ZxRuntime *r, const char *text) {
   ZxValue service = zx_service(r, zx_utf8(r, "audio"));

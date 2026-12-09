@@ -36,9 +36,10 @@ static void quad_finalize(void *data) {
   free(data);
 }
 
-const ZxClass love_image_class = {"Image", image_finalize};
-const ZxClass love_image_data_class = {"ImageData", image_data_finalize};
-const ZxClass love_quad_class = {"Quad", quad_finalize};
+const ZxClass love_image_class = {.name = "Image", .finalize = image_finalize};
+const ZxClass love_image_data_class = {.name = "ImageData",
+                                       .finalize = image_data_finalize};
+const ZxClass love_quad_class = {.name = "Quad", .finalize = quad_finalize};
 
 const LoveTexture *love_drawable_texture(ZxValue value) {
   LoveImage *image = zx_userdata_data(value, &love_image_class);
