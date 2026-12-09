@@ -2,6 +2,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,27 @@
 extern const char zx_app_root[];
 
 static char identity[256], save_directory[4096];
+
+enum { MAX_DIRECTORY_MOUNTS = 16 };
+
+static struct {
+  char directory[PATH_MAX];
+  char point[PATH_MAX];
+  int append;
+} mounts[MAX_DIRECTORY_MOUNTS];
+
+static size_t mount_count;
+
+static const char *app_data(void) {
+  static char directory[4096];
+  const char *data = getenv("XDG_DATA_HOME");
+  if (data && *data) {
+    return data;
+  }
+  const char *home = getenv("HOME");
+  snprintf(directory, sizeof directory, "%s/.local/share", home ? home : ".");
+  return directory;
+}
 
 const char *love_source_directory(void) {
   return zx_app_root;
@@ -35,14 +57,7 @@ static const char *save_root(void) {
                                        : "game");
   }
   if (!save_directory[0]) {
-    const char *data = getenv("XDG_DATA_HOME");
-    const char *home = getenv("HOME");
-    if (data && *data) {
-      snprintf(save_directory, sizeof save_directory, "%s/love/%s", data, identity);
-    } else {
-      snprintf(save_directory, sizeof save_directory, "%s/.local/share/love/%s",
-               home ? home : ".", identity);
-    }
+    snprintf(save_directory, sizeof save_directory, "%s/love/%s", app_data(), identity);
   }
   return save_directory;
 }
@@ -87,28 +102,61 @@ static unsigned char *read_whole(const char *path, size_t *length) {
   return bytes;
 }
 
+static int search_path(size_t index, const char *path, char out[PATH_MAX]) {
+  if (index == mount_count || index == mount_count + 1) {
+    const char *base = index == mount_count ? save_root() : zx_app_root;
+    full_path(out, PATH_MAX, base, path);
+    return 1;
+  }
+  size_t mount = index < mount_count ? index : index - mount_count - 2;
+  if (mounts[mount].append != (index >= mount_count + 2)) {
+    return 0;
+  }
+  const char *base = mounts[mount].directory;
+  const char *point = mounts[mount].point;
+  size_t prefix = strlen(point);
+  if (prefix &&
+      (strncmp(path, point, prefix) || (path[prefix] && path[prefix] != '/'))) {
+    return 0;
+  }
+  const char *relative = path + prefix;
+  char joined[PATH_MAX];
+  int length = snprintf(joined, sizeof joined, "%s/%s", base, relative);
+  if (length < 0 || (size_t)length >= sizeof joined || !realpath(joined, out)) {
+    return 0;
+  }
+  size_t base_length = strlen(base);
+  return !strncmp(out, base, base_length) &&
+         (base_length == 1 || out[base_length] == 0 || out[base_length] == '/');
+}
+
 unsigned char *love_read_file(const char *path, size_t *length) {
   if (!safe(path)) {
     return NULL;
   }
-  char full[4096];
-  full_path(full, sizeof full, save_root(), path);
-  unsigned char *bytes = read_whole(full, length);
-  if (!bytes) {
-    full_path(full, sizeof full, zx_app_root, path);
-    bytes = read_whole(full, length);
+  for (size_t i = 0; i < mount_count * 2 + 2; i++) {
+    char full[PATH_MAX];
+    if (search_path(i, path, full)) {
+      unsigned char *bytes = read_whole(full, length);
+      if (bytes) {
+        return bytes;
+      }
+    }
   }
-  return bytes;
+  return NULL;
 }
 
 static int locate(const char *path, char *out, size_t size, struct stat *status) {
-  if (!safe(path) && strcmp(path, "") && strcmp(path, "/")) {
+  if (!strcmp(path, "/")) {
+    path = "";
+  }
+  if (*path && !safe(path)) {
     return 0;
   }
-  const char *roots[] = {save_root(), zx_app_root};
-  for (int i = 0; i < 2; i++) {
-    full_path(out, size, roots[i], path);
-    if (!stat(out, status)) {
+  for (size_t i = 0; i < mount_count * 2 + 2; i++) {
+    char full[PATH_MAX];
+    if (search_path(i, path, full) && !stat(full, status)) {
+      snprintf(out, size, "%s", full);
       return 1;
     }
   }
@@ -269,11 +317,10 @@ LOVE_NATIVE(get_directory_items) {
   r->roots = &roots;
   char **names = NULL;
   size_t count = 0;
-  const char *bases[] = {save_root(), zx_app_root};
-  for (int i = 0; i < 2; i++) {
-    char full[4096];
-    snprintf(full, sizeof full, "%s/%s", bases[i], name);
-    DIR *dir = opendir(full);
+  const char *path = strcmp(name, "/") ? name : "";
+  for (size_t i = 0; (!*path || safe(path)) && i < mount_count * 2 + 2; i++) {
+    char full[PATH_MAX];
+    DIR *dir = search_path(i, path, full) ? opendir(full) : NULL;
     if (!dir) {
       continue;
     }
@@ -381,6 +428,66 @@ LOVE_NATIVE(get_user_directory) {
   return love_text(r, home ? home : "");
 }
 
+LOVE_NATIVE(get_appdata_directory) {
+  (void)self;
+  (void)args;
+  (void)n;
+  return love_text(r, app_data());
+}
+
+LOVE_NATIVE(mount_full_path) {
+  (void)self;
+  char *path = love_string(r, args, n, 0, NULL, "mountFullPath");
+  char *point = love_string(r, args, n, 1, NULL, "mountFullPath");
+  ZxValue permission = love_argument(args, n, 2);
+  char *mode = love_is_nil(permission)
+                   ? NULL
+                   : love_string(r, args, n, 2, NULL, "mountFullPath");
+  char resolved[PATH_MAX];
+  const char *target = strcmp(point, "/") ? point : "";
+  size_t target_length = strlen(target);
+  struct stat status;
+  int ok = (!mode || !strcmp(mode, "read")) && (!*target || safe(target)) &&
+           target_length < PATH_MAX &&
+           (!target_length || target[target_length - 1] != '/') &&
+           mount_count < MAX_DIRECTORY_MOUNTS && path[0] == '/' &&
+           realpath(path, resolved) && !stat(resolved, &status) &&
+           S_ISDIR(status.st_mode);
+  for (size_t i = 0; ok && i < mount_count; i++) {
+    if (!strcmp(mounts[i].directory, resolved)) {
+      ok = 0;
+    }
+  }
+  if (ok) {
+    strcpy(mounts[mount_count].directory, resolved);
+    strcpy(mounts[mount_count].point, target);
+    mounts[mount_count].append = love_boolean(args, n, 3, 0);
+    mount_count++;
+  }
+  free(path);
+  free(point);
+  free(mode);
+  return zx_boolean(ok);
+}
+
+LOVE_NATIVE(unmount_full_path) {
+  (void)self;
+  char *path = love_string(r, args, n, 0, NULL, "unmountFullPath");
+  char resolved[PATH_MAX];
+  int ok = realpath(path, resolved) != NULL;
+  const char *directory = ok ? resolved : path;
+  for (size_t i = 0; i < mount_count; i++) {
+    if (!strcmp(mounts[i].directory, directory)) {
+      memmove(&mounts[i], &mounts[i + 1], (mount_count - i - 1) * sizeof mounts[0]);
+      mount_count--;
+      free(path);
+      return zx_boolean(1);
+    }
+  }
+  free(path);
+  return zx_boolean(0);
+}
+
 LOVE_NATIVE(get_working_directory) {
   (void)self;
   (void)args;
@@ -413,6 +520,9 @@ const LoveFunction love_filesystem_functions[] = {
     {"filesystem", "getSource", get_source},
     {"filesystem", "getSourceBaseDirectory", get_source},
     {"filesystem", "getUserDirectory", get_user_directory},
+    {"filesystem", "getAppdataDirectory", get_appdata_directory},
+    {"filesystem", "mountFullPath", mount_full_path},
+    {"filesystem", "unmountFullPath", unmount_full_path},
     {"filesystem", "getWorkingDirectory", get_working_directory},
     {"filesystem", "isFused", is_fused},
     {NULL, NULL, NULL}};
