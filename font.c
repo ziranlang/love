@@ -1,12 +1,15 @@
 #include "love.h"
 
+#ifndef __ANDROID__
 #include <fontconfig/fontconfig.h>
-#include <ft2build.h>
-#include FT_FREETYPE_H
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "vendor/stb_truetype.h"
 
 enum { PAGE_SIZE = 1024, GLYPH_PADDING = 1 };
 
@@ -18,7 +21,8 @@ typedef struct {
 } Glyph;
 
 struct LoveFont {
-  FT_Face face;
+  stbtt_fontinfo face;
+  float scale;
   unsigned char *file;
   int size, ascent, descent, height, nearest;
   float line_height;
@@ -28,8 +32,6 @@ struct LoveFont {
   size_t glyph_capacity, glyph_count;
 };
 
-static FT_Library library;
-
 static void font_finalize(void *data) {
   LoveFont *font = data;
   for (int i = 0; i < font->page_count; i++) {
@@ -37,13 +39,26 @@ static void font_finalize(void *data) {
   }
   free(font->pages);
   free(font->glyphs);
-  FT_Done_Face(font->face);
   free(font->file);
   free(font);
 }
 
 const ZxClass love_font_class = {.name = "Font", .finalize = font_finalize};
 
+#ifdef __ANDROID__
+static char *default_font_path(void) {
+  static const char *const candidates[] = {"/system/fonts/Roboto-Regular.ttf",
+                                           "/system/fonts/DroidSans.ttf", NULL};
+  for (int i = 0; candidates[i]; i++) {
+    FILE *file = fopen(candidates[i], "rb");
+    if (file) {
+      fclose(file);
+      return strdup(candidates[i]);
+    }
+  }
+  zx_error("love: no default sans-serif font is installed");
+}
+#else
 static char *default_font_path(void) {
   if (!FcInit()) {
     zx_error("love: fontconfig is unavailable");
@@ -67,6 +82,7 @@ static char *default_font_path(void) {
   }
   return path;
 }
+#endif
 
 static unsigned char *read_system_file(const char *path, size_t *length) {
   FILE *file = fopen(path, "rb");
@@ -86,24 +102,24 @@ static unsigned char *read_system_file(const char *path, size_t *length) {
   return bytes;
 }
 
+/* Sizes are em sizes in pixels, as with FreeType's FT_Set_Pixel_Sizes. */
 static LoveFont *font_create(unsigned char *file, size_t length, int size) {
-  if (!library && FT_Init_FreeType(&library)) {
-    zx_error("love: FreeType failed to start");
-  }
   LoveFont *font = calloc(1, sizeof *font);
   if (!font) {
     zx_error("out of memory");
   }
   font->file = file;
-  if (FT_New_Memory_Face(library, file, (FT_Long)length, 0, &font->face)) {
+  int offset = stbtt_GetFontOffsetForIndex(file, 0);
+  if (length < 12 || offset < 0 || !stbtt_InitFont(&font->face, file, offset)) {
     zx_error("love: TrueType font could not be loaded");
   }
-  FT_Set_Pixel_Sizes(font->face, 0, (FT_UInt)size);
-  FT_Size_Metrics *m = &font->face->size->metrics;
+  font->scale = stbtt_ScaleForMappingEmToPixels(&font->face, (float)size);
+  int ascent, descent, gap;
+  stbtt_GetFontVMetrics(&font->face, &ascent, &descent, &gap);
   font->size = size;
-  font->ascent = (int)floor(m->ascender / 64.0 + 0.5);
-  font->descent = (int)floor(m->descender / 64.0 + 0.5);
-  font->height = (int)floor(m->height / 64.0 + 0.5);
+  font->ascent = (int)floor(ascent * font->scale + 0.5);
+  font->descent = (int)floor(descent * font->scale + 0.5);
+  font->height = (int)floor((ascent - descent + gap) * font->scale + 0.5);
   font->line_height = 1;
   font->nearest = love_default_nearest();
   return font;
@@ -161,15 +177,26 @@ static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
     slot = glyph_slot(font, codepoint);
   }
   Glyph g = {.codepoint = codepoint, .used = 1};
-  g.index = FT_Get_Char_Index(font->face, codepoint);
-  if (FT_Load_Glyph(font->face, g.index, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) == 0) {
-    FT_GlyphSlot s = font->face->glyph;
-    FT_Bitmap *bitmap = &s->bitmap;
-    g.advance = (float)(s->advance.x / 64.0);
-    g.left = s->bitmap_left;
-    g.top = s->bitmap_top;
-    g.width = (int)bitmap->width;
-    g.height = (int)bitmap->rows;
+  g.index = (unsigned)stbtt_FindGlyphIndex(&font->face, (int)codepoint);
+  {
+    int advance, bearing, x0, y0, x1, y1;
+    stbtt_GetGlyphHMetrics(&font->face, (int)g.index, &advance, &bearing);
+    stbtt_GetGlyphBitmapBox(&font->face, (int)g.index, font->scale, font->scale, &x0,
+                            &y0, &x1, &y1);
+    g.advance = (float)advance * font->scale;
+    g.left = x0;
+    g.top = -y0;
+    g.width = x1 - x0;
+    g.height = y1 - y0;
+    unsigned char *coverage = NULL;
+    if (g.width > 0 && g.height > 0) {
+      coverage = malloc((size_t)g.width * (size_t)g.height);
+      if (!coverage) {
+        zx_error("out of memory");
+      }
+      stbtt_MakeGlyphBitmap(&font->face, coverage, g.width, g.height, g.width,
+                            font->scale, font->scale, (int)g.index);
+    }
     if (g.width > 0 && g.height > 0) {
       if (!font->page_count || font->pen_x + g.width + GLYPH_PADDING > PAGE_SIZE) {
         if (font->page_count) {
@@ -187,10 +214,9 @@ static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
       }
       for (int y = 0; y < g.height; y++) {
         for (int x = 0; x < g.width; x++) {
-          unsigned char coverage = bitmap->buffer[y * bitmap->pitch + x];
           unsigned char *p = rgba + ((size_t)y * (size_t)g.width + (size_t)x) * 4;
           p[0] = p[1] = p[2] = 255;
-          p[3] = coverage;
+          p[3] = coverage[(size_t)y * (size_t)g.width + (size_t)x];
         }
       }
       g.page = font->page_count - 1;
@@ -198,6 +224,7 @@ static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
       g.y = font->pen_y;
       love_texture_update(&font->pages[g.page], g.x, g.y, g.width, g.height, rgba);
       free(rgba);
+      free(coverage);
       font->pen_x += g.width + GLYPH_PADDING;
       if (g.height > font->row_height) {
         font->row_height = g.height;
@@ -241,12 +268,11 @@ static uint32_t next_codepoint(const char *text, size_t length, size_t *at) {
 }
 
 static float kerning(LoveFont *font, unsigned previous, unsigned index) {
-  if (!previous || !FT_HAS_KERNING(font->face)) {
+  if (!previous) {
     return 0;
   }
-  FT_Vector delta;
-  FT_Get_Kerning(font->face, previous, index, FT_KERNING_DEFAULT, &delta);
-  return (float)(delta.x / 64.0);
+  return (float)stbtt_GetGlyphKernAdvance(&font->face, (int)previous, (int)index) *
+         font->scale;
 }
 
 static float line_width(LoveFont *font, const char *text, size_t length) {
@@ -518,7 +544,7 @@ LOVE_NATIVE(font_has_glyphs) {
   char *text = love_string(r, args, n, 1, &length, "hasGlyphs");
   int all = 1;
   for (size_t at = 0; at < length;) {
-    if (!FT_Get_Char_Index(font->face, next_codepoint(text, length, &at))) {
+    if (!stbtt_FindGlyphIndex(&font->face, (int)next_codepoint(text, length, &at))) {
       all = 0;
     }
   }
