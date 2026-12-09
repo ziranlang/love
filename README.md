@@ -51,7 +51,7 @@ TypeScript programs import `love.ts`, assign callbacks on `open()` and call
 
 Files are read from the save directory (`~/.local/share/love/<identity>`)
 first and then from the game's folder; writes go to the save directory.
-Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF). Text uses FreeType;
+Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF) and libwebp (WebP). Text uses FreeType, and
 the default font is fontconfig's `sans-serif` at 12 pixels.
 
 ## Platforms

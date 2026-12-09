@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <webp/decode.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -49,19 +50,36 @@ const LoveTexture *love_drawable_texture(ZxValue value) {
   return love_canvas_texture(value);
 }
 
+static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int *width,
+                                  int *height) {
+  if (!WebPGetInfo(bytes, length, width, height)) {
+    return NULL;
+  }
+  /* libwebp bounds both dimensions at WEBP_MAX_DIMENSION. */
+  size_t size = (size_t)*width * (size_t)*height * 4;
+  unsigned char *pixels = malloc(size);
+  if (pixels && !WebPDecodeRGBAInto(bytes, length, pixels, size, *width * 4)) {
+    free(pixels);
+    return NULL;
+  }
+  return pixels;
+}
+
 static unsigned char *decode(const char *path, int *width, int *height) {
   size_t length;
   unsigned char *bytes = love_read_file(path, &length);
   if (!bytes) {
     zx_error("Could not open file %s. Does not exist.", path);
   }
+  int webp = length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4);
   int channels;
   unsigned char *pixels =
-      stbi_load_from_memory(bytes, (int)length, width, height, &channels, 4);
+      webp ? decode_webp(bytes, length, width, height)
+           : stbi_load_from_memory(bytes, (int)length, width, height, &channels, 4);
   free(bytes);
   if (!pixels) {
     zx_error("Could not decode file '%s' to ImageData: %s", path,
-             stbi_failure_reason());
+             webp ? "invalid WebP image" : stbi_failure_reason());
   }
   return pixels;
 }

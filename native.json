@@ -28,7 +28,8 @@
       "egl",
       "glesv2",
       "freetype2",
-      "fontconfig"
+      "fontconfig",
+      "libwebp"
     ]
   },
   "services": [
