@@ -35,8 +35,10 @@ static int window_width, window_height, surface_ready, open, focused = 1;
 
 enum { TOUCH_SLOTS = 16 };
 
+/* Android numbers fingers from 0, so a slot is free when it is not used. */
 typedef struct {
   int32_t id;
+  int used;
   float x, y;
 } Touch;
 
@@ -592,7 +594,7 @@ static const char *key_name(int32_t code) {
 
 static Touch *touch_slot(int32_t id) {
   for (int i = 0; i < TOUCH_SLOTS; i++) {
-    if (touches[i].id == id) {
+    if (touches[i].used && touches[i].id == id) {
       return &touches[i];
     }
   }
@@ -603,7 +605,7 @@ static Touch *touch_begin(int32_t id, float x, float y) {
   Touch *slot = touch_slot(id);
   if (!slot) {
     for (int i = 0; i < TOUCH_SLOTS; i++) {
-      if (!touches[i].id) {
+      if (!touches[i].used) {
         slot = &touches[i];
         break;
       }
@@ -613,6 +615,7 @@ static Touch *touch_begin(int32_t id, float x, float y) {
     return NULL;
   }
   slot->id = id;
+  slot->used = 1;
   slot->x = x;
   slot->y = y;
   return slot;
@@ -621,7 +624,7 @@ static Touch *touch_begin(int32_t id, float x, float y) {
 static void touch_end(int32_t id) {
   Touch *slot = touch_slot(id);
   if (slot) {
-    slot->id = 0;
+    slot->used = 0;
   }
 }
 
@@ -696,14 +699,14 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
   }
   if (base == AMOTION_EVENT_ACTION_UP) {
     for (int i = 0; i < TOUCH_SLOTS; i++) {
-      if (touches[i].id) {
+      if (touches[i].used) {
         touch_event(r, "touchreleased", touches[i].id, touches[i].x, touches[i].y, 0, 0,
                     0);
         if (touches[i].id == mouse_finger) {
           mouse_event(r, "mousereleased", touches[i].x, touches[i].y, 0, 0);
           mouse_finger = -1;
         }
-        touches[i].id = 0;
+        touches[i].used = 0;
       }
     }
     return;
@@ -726,6 +729,54 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
 
 /* Returns 1 for events the game consumes; the back key maps to escape so
    games decide when to quit through love.event.quit. */
+/* Keyboards attached to the device deliver key codes; Android's key map
+   turns them into the typed character, which becomes love.textinput. */
+static void key_text(ZxRuntime *r, int32_t code, int32_t meta) {
+  static jclass key_type;
+  static jmethodID make, character;
+  JNIEnv *env = attached_env();
+  if (!key_type) {
+    jclass found = (*env)->FindClass(env, "android/view/KeyEvent");
+    key_type = (*env)->NewGlobalRef(env, found);
+    (*env)->DeleteLocalRef(env, found);
+    make = (*env)->GetMethodID(env, key_type, "<init>", "(JJIIII)V");
+    character = (*env)->GetMethodID(env, key_type, "getUnicodeChar", "(I)I");
+  }
+  jobject key =
+      (*env)->NewObject(env, key_type, make, (jlong)0, (jlong)0,
+                        (jint)AKEY_EVENT_ACTION_DOWN, (jint)code, (jint)0, (jint)meta);
+  int value = key ? (*env)->CallIntMethod(env, key, character, (jint)meta) : 0;
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    value = 0;
+  }
+  (*env)->DeleteLocalRef(env, key);
+  if (value < 32 || value == 127 || (value & 0x80000000) ||
+      (meta & (AMETA_CTRL_ON | AMETA_ALT_ON))) {
+    return;
+  }
+  char utf8[5];
+  size_t length = 0;
+  unsigned code_point = (unsigned)value;
+  if (code_point < 0x80) {
+    utf8[length++] = (char)code_point;
+  } else if (code_point < 0x800) {
+    utf8[length++] = (char)(0xc0 | (code_point >> 6));
+    utf8[length++] = (char)(0x80 | (code_point & 0x3f));
+  } else if (code_point < 0x10000) {
+    utf8[length++] = (char)(0xe0 | (code_point >> 12));
+    utf8[length++] = (char)(0x80 | ((code_point >> 6) & 0x3f));
+    utf8[length++] = (char)(0x80 | (code_point & 0x3f));
+  } else {
+    utf8[length++] = (char)(0xf0 | (code_point >> 18));
+    utf8[length++] = (char)(0x80 | ((code_point >> 12) & 0x3f));
+    utf8[length++] = (char)(0x80 | ((code_point >> 6) & 0x3f));
+    utf8[length++] = (char)(0x80 | (code_point & 0x3f));
+  }
+  ZxValue text = zx_lua_string(r, utf8, length);
+  love_event_push(r, "textinput", &text, 1);
+}
+
 static int32_t handle_input(struct android_app *app, AInputEvent *event) {
   (void)app;
   if (!events) {
@@ -745,14 +796,16 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
   }
   int32_t code = AKeyEvent_getKeyCode(event);
   const char *key = key_name(code);
-  if (!key) {
-    return 0;
-  }
   int down = action == AKEY_EVENT_ACTION_DOWN;
-  love_key_set(key, key, down);
-  ZxValue args[] = {love_text(events, key), love_text(events, key), zx_boolean(0)};
-  love_event_push(events, down ? "keypressed" : "keyreleased", args, down ? 3 : 2);
-  return 1;
+  if (key) {
+    love_key_set(key, key, down);
+    ZxValue args[] = {love_text(events, key), love_text(events, key), zx_boolean(0)};
+    love_event_push(events, down ? "keypressed" : "keyreleased", args, down ? 3 : 2);
+  }
+  if (down) {
+    key_text(events, code, AKeyEvent_getMetaState(event));
+  }
+  return key != NULL;
 }
 
 void love_window_pump(ZxRuntime *r) {
@@ -989,7 +1042,7 @@ static ZxValue touch_ids(ZxRuntime *r) {
   r->roots = &roots;
   double at = 1;
   for (int i = 0; i < TOUCH_SLOTS; i++) {
-    if (touches[i].id) {
+    if (touches[i].used) {
       char id_text[24];
       snprintf(id_text, sizeof id_text, "%d", (int)touches[i].id);
       zx_table_set(r, list, zx_number(at++), love_text(r, id_text));
@@ -1008,7 +1061,7 @@ LOVE_NATIVE(touch_get_position) {
   if (length < 10) {
     int value = atoi(id);
     for (int i = 0; i < TOUCH_SLOTS && !found; i++) {
-      if (touches[i].id == value) {
+      if (touches[i].used && touches[i].id == value) {
         x = touches[i].x;
         y = touches[i].y;
         found = 1;
@@ -1070,6 +1123,27 @@ const LoveFunction love_window_functions[] = {
 
 /* ---- the host program ---- */
 
+#ifdef ZIRAN_PREPARE_SERVICES
+/* Services that show system screens, such as the file picker, reach the
+   current activity through this reference, as in ZxActivity's host. */
+static jobject activity_window(void) {
+  JNIEnv *env = attached_env();
+  jclass type = (*env)->FindClass(env, "java/util/concurrent/atomic/AtomicReference");
+  jmethodID constructor =
+      type ? (*env)->GetMethodID(env, type, "<init>", "(Ljava/lang/Object;)V") : NULL;
+  jobject reference =
+      constructor ? (*env)->NewObject(env, type, constructor, host_activity) : NULL;
+  if (!reference) {
+    log_fail("love: cannot create the activity reference for services");
+    exit(1);
+  }
+  jobject kept = (*env)->NewGlobalRef(env, reference);
+  (*env)->DeleteLocalRef(env, reference);
+  (*env)->DeleteLocalRef(env, type);
+  return kept;
+}
+#endif
+
 /* The game's files are APK assets; it has no source folder on the device. */
 const char zx_app_root[] = "";
 
@@ -1102,8 +1176,8 @@ void android_main(struct android_app *app) {
   log_stderr();
 
   JNIEnv *env = attached_env();
-  host_activity = (*env)->NewGlobalRef(env, app->activity);
-  jclass activity_class = (*env)->GetObjectClass(env, app->activity);
+  host_activity = (*env)->NewGlobalRef(env, app->activity->clazz);
+  jclass activity_class = (*env)->GetObjectClass(env, app->activity->clazz);
   start_activity = (*env)->GetMethodID(env, activity_class, "startActivity",
                                        "(Landroid/content/Intent;)V");
   show_text_input = (*env)->GetMethodID(env, activity_class, "showTextInput", "(Z)V");
@@ -1153,7 +1227,7 @@ void android_main(struct android_app *app) {
   zx_native_bind(&machine);
   zx_host_prepare(&machine);
 #ifdef ZIRAN_PREPARE_SERVICES
-  ZxAndroidContext services = {attached_env(), host_activity, NULL};
+  ZxAndroidContext services = {attached_env(), host_activity, activity_window()};
   ZIRAN_PREPARE_SERVICES(&machine, &services);
 #endif
   zx_data_prepare(&machine);
