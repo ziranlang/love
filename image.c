@@ -95,6 +95,12 @@ static unsigned char *decode_bytes(const unsigned char *bytes, size_t length,
   return pixels;
 }
 
+unsigned char *love_image_decode(const unsigned char *bytes, size_t length, int *width,
+                                 int *height) {
+  const char *reason;
+  return decode_bytes(bytes, length, width, height, &reason);
+}
+
 static unsigned char *decode(const char *path, int *width, int *height) {
   size_t length;
   unsigned char *bytes = love_read_file(path, &length);

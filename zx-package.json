@@ -6,6 +6,10 @@
     "love": {
       "source": "love.ts",
       "kind": "library"
+    },
+    "ui": {
+      "source": "ui.ts",
+      "kind": "library"
     }
   },
   "dependencies": {

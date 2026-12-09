@@ -344,6 +344,112 @@ void love_graphics_triangles(const LoveTexture *texture, const float *xy, size_t
   }
 }
 
+void love_graphics_mesh(const LoveTexture *texture, const float *xy, const float *uv,
+                        size_t count, LoveColor color) {
+  reserve(count, texture ? texture->id : white.id);
+  for (size_t i = 0; i < count; i++) {
+    vertex(xy[i * 2], xy[i * 2 + 1], texture ? uv[i * 2] : 0.5f,
+           texture ? uv[i * 2 + 1] : 0.5f, color);
+  }
+}
+
+void love_graphics_mesh_alpha(const LoveTexture *texture, const float *xy,
+                              const float *uv, const float *alpha, size_t count,
+                              LoveColor color) {
+  reserve(count, texture ? texture->id : white.id);
+  for (size_t i = 0; i < count; i++) {
+    LoveColor c = color;
+    c.a *= alpha[i];
+    vertex(xy[i * 2], xy[i * 2 + 1], texture ? uv[i * 2] : 0.5f,
+           texture ? uv[i * 2 + 1] : 0.5f, c);
+  }
+}
+
+int love_graphics_clip(const int *rect, int saved[4]) {
+  love_graphics_flush();
+  int had = STATE.scissor;
+  memcpy(saved, STATE.scissor_rect, sizeof STATE.scissor_rect);
+  STATE.scissor = rect != NULL;
+  if (rect) {
+    STATE.scissor_rect[0] = rect[0];
+    STATE.scissor_rect[1] = rect[1];
+    STATE.scissor_rect[2] = rect[2] > 0 ? rect[2] : 0;
+    STATE.scissor_rect[3] = rect[3] > 0 ? rect[3] : 0;
+  }
+  apply_scissor();
+  return had;
+}
+
+void love_graphics_target_size(int *width, int *height) {
+  *width = target_width;
+  *height = target_height;
+}
+
+/* Opacity layers render into framebuffer textures the size of the target. */
+
+typedef struct {
+  LoveTexture texture;
+  GLuint framebuffer, previous_framebuffer;
+  LoveTexture *previous_canvas;
+} Layer;
+
+static Layer layers[16];
+static int layer_depth;
+
+void love_graphics_layer_begin(void) {
+  if (layer_depth == (int)(sizeof layers / sizeof *layers)) {
+    zx_error("love: too many nested opacity layers");
+  }
+  love_graphics_flush();
+  Layer *layer = &layers[layer_depth++];
+  if (layer->texture.id && (layer->texture.width != target_width ||
+                            layer->texture.height != target_height)) {
+    glDeleteFramebuffers(1, &layer->framebuffer);
+    love_texture_destroy(&layer->texture);
+  }
+  if (!layer->texture.id) {
+    layer->texture = love_texture_create(target_width, target_height, NULL, 1);
+    glGenFramebuffers(1, &layer->framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, layer->framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           layer->texture.id, 0);
+  }
+  layer->previous_framebuffer = current_framebuffer;
+  layer->previous_canvas = canvas_texture;
+  glBindFramebuffer(GL_FRAMEBUFFER, layer->framebuffer);
+  current_framebuffer = layer->framebuffer;
+  canvas_texture = &layer->texture;
+  projection(target_width, target_height, 1);
+  glDisable(GL_SCISSOR_TEST);
+  glClearColor(0, 0, 0, 0);
+  glClear(GL_COLOR_BUFFER_BIT);
+  apply_scissor();
+}
+
+void love_graphics_layer_end(float alpha) {
+  if (!layer_depth) {
+    zx_error("love: opacity layer ended without a beginning");
+  }
+  love_graphics_flush();
+  Layer *layer = &layers[--layer_depth];
+  glBindFramebuffer(GL_FRAMEBUFFER, layer->previous_framebuffer);
+  current_framebuffer = layer->previous_framebuffer;
+  canvas_texture = layer->previous_canvas;
+  projection(layer->texture.width, layer->texture.height, canvas_texture != NULL);
+  apply_scissor();
+  float w = (float)layer->texture.width, h = (float)layer->texture.height;
+  float xy[] = {0, 0, w, 0, w, h, 0, 0, w, h, 0, h};
+  float uv[] = {0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0};
+  int previous_premultiplied = premultiplied_draw;
+  premultiplied_draw = 1;
+  apply_blend(BLEND_ALPHA);
+  love_graphics_mesh(&layer->texture, xy, uv, 6,
+                     (LoveColor){alpha, alpha, alpha, alpha});
+  love_graphics_flush();
+  premultiplied_draw = previous_premultiplied;
+  apply_blend(STATE.blend);
+}
+
 LoveColor love_graphics_color(void) {
   return STATE.color;
 }

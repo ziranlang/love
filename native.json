@@ -31,7 +31,18 @@
       "glesv2",
       "fontconfig",
       "libwebp"
-    ]
+    ],
+    "load": {
+      "when": [
+        "love.ui.open"
+      ],
+      "ui": true,
+      "sources": [
+        "ui.c",
+        "ui_paint.c",
+        "ui_platform.c"
+      ]
+    }
   },
   "services": [
     "audio"
@@ -54,6 +65,17 @@
       "system.c",
       "audio.c"
     ],
-    "packages": []
+    "packages": [],
+    "load": {
+      "when": [
+        "love.ui.open"
+      ],
+      "ui": true,
+      "sources": [
+        "ui.c",
+        "ui_paint.c",
+        "ui_platform.c"
+      ]
+    }
   }
 }

@@ -2,22 +2,31 @@
 
 #ifndef __ANDROID__
 #include <fontconfig/fontconfig.h>
+#else
+#include <dirent.h>
 #endif
+#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "vendor/stb_truetype.h"
 
 enum { PAGE_SIZE = 1024, GLYPH_PADDING = 1 };
 
+typedef struct LoveFont LoveFont;
+
 typedef struct {
   uint32_t codepoint;
   int used, page, x, y, width, height, left, top;
   float advance;
   unsigned index;
+  LoveFont *source;
 } Glyph;
 
 struct LoveFont {
@@ -30,6 +39,11 @@ struct LoveFont {
   int page_count, pen_x, pen_y, row_height;
   Glyph *glyphs;
   size_t glyph_capacity, glyph_count;
+  /* System fonts share mapped files, draw missing glyphs from other system
+     fonts and synthesize bold and italic styles the family lacks. */
+  int shared_file, system, embolden, oblique;
+  LoveFont **fallbacks;
+  int fallback_count;
 };
 
 static void font_finalize(void *data) {
@@ -39,7 +53,10 @@ static void font_finalize(void *data) {
   }
   free(font->pages);
   free(font->glyphs);
-  free(font->file);
+  free(font->fallbacks);
+  if (!font->shared_file) {
+    free(font->file);
+  }
   free(font);
 }
 
@@ -103,13 +120,14 @@ static unsigned char *read_system_file(const char *path, size_t *length) {
 }
 
 /* Sizes are em sizes in pixels, as with FreeType's FT_Set_Pixel_Sizes. */
-static LoveFont *font_create(unsigned char *file, size_t length, int size) {
+static LoveFont *font_create_index(unsigned char *file, size_t length, int index,
+                                   int size) {
   LoveFont *font = calloc(1, sizeof *font);
   if (!font) {
     zx_error("out of memory");
   }
   font->file = file;
-  int offset = stbtt_GetFontOffsetForIndex(file, 0);
+  int offset = stbtt_GetFontOffsetForIndex(file, index);
   if (length < 12 || offset < 0 || !stbtt_InitFont(&font->face, file, offset)) {
     zx_error("love: TrueType font could not be loaded");
   }
@@ -123,6 +141,10 @@ static LoveFont *font_create(unsigned char *file, size_t length, int size) {
   font->line_height = 1;
   font->nearest = love_default_nearest();
   return font;
+}
+
+static LoveFont *font_create(unsigned char *file, size_t length, int size) {
+  return font_create_index(file, length, 0, size);
 }
 
 static Glyph *glyph_slot(LoveFont *font, uint32_t codepoint) {
@@ -167,6 +189,183 @@ static void new_page(LoveFont *font) {
   font->row_height = 0;
 }
 
+/* System font files are mapped once and shared by every size. */
+
+typedef struct {
+  char *path;
+  int index;
+  unsigned char *bytes;
+  size_t length;
+  stbtt_fontinfo face;
+  int tested;
+} SystemFile;
+
+static SystemFile *system_files;
+static size_t system_file_count, system_file_capacity;
+
+static SystemFile *system_file(const char *path, int index) {
+  for (size_t i = 0; i < system_file_count; i++) {
+    if (system_files[i].index == index && !strcmp(system_files[i].path, path)) {
+      return system_files[i].bytes ? &system_files[i] : NULL;
+    }
+  }
+  if (system_file_count == system_file_capacity) {
+    system_file_capacity = system_file_capacity ? system_file_capacity * 2 : 16;
+    system_files = realloc(system_files, system_file_capacity * sizeof *system_files);
+    if (!system_files) {
+      zx_error("out of memory");
+    }
+  }
+  SystemFile *file = &system_files[system_file_count++];
+  *file = (SystemFile){.path = strdup(path), .index = index};
+  if (!file->path) {
+    zx_error("out of memory");
+  }
+  int descriptor = open(path, O_RDONLY | O_CLOEXEC);
+  struct stat status;
+  if (descriptor < 0) {
+    return NULL;
+  }
+  if (!fstat(descriptor, &status) && status.st_size >= 12) {
+    void *mapped =
+        mmap(NULL, (size_t)status.st_size, PROT_READ, MAP_PRIVATE, descriptor, 0);
+    if (mapped != MAP_FAILED) {
+      int offset = stbtt_GetFontOffsetForIndex(mapped, index);
+      if (offset >= 0 && stbtt_InitFont(&file->face, mapped, offset)) {
+        file->bytes = mapped;
+        file->length = (size_t)status.st_size;
+      } else {
+        munmap(mapped, (size_t)status.st_size);
+      }
+    }
+  }
+  close(descriptor);
+  return file->bytes ? file : NULL;
+}
+
+static LoveFont *system_font_from(SystemFile *file, int size) {
+  LoveFont *font = font_create_index(file->bytes, file->length, file->index, size);
+  font->shared_file = 1;
+  font->system = 1;
+  return font;
+}
+
+static void add_fallback(LoveFont *font, LoveFont *fallback) {
+  LoveFont **list = realloc(font->fallbacks, (size_t)(font->fallback_count + 1) *
+                                                 sizeof *font->fallbacks);
+  if (!list) {
+    zx_error("out of memory");
+  }
+  font->fallbacks = list;
+  font->fallbacks[font->fallback_count++] = fallback;
+}
+
+#ifndef __ANDROID__
+static SystemFile *covering_file(uint32_t codepoint) {
+  FcPattern *pattern = FcPatternCreate();
+  FcCharSet *charset = FcCharSetCreate();
+  FcCharSetAddChar(charset, codepoint);
+  FcPatternAddCharSet(pattern, FC_CHARSET, charset);
+  FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)"sans-serif");
+  FcConfigSubstitute(NULL, pattern, FcMatchPattern);
+  FcDefaultSubstitute(pattern);
+  FcResult result;
+  FcPattern *match = FcFontMatch(NULL, pattern, &result);
+  SystemFile *file = NULL;
+  FcChar8 *path;
+  int index = 0;
+  if (match && FcPatternGetString(match, FC_FILE, 0, &path) == FcResultMatch) {
+    FcPatternGetInteger(match, FC_INDEX, 0, &index);
+    file = system_file((const char *)path, index);
+  }
+  if (match) {
+    FcPatternDestroy(match);
+  }
+  FcCharSetDestroy(charset);
+  FcPatternDestroy(pattern);
+  return file && stbtt_FindGlyphIndex(&file->face, (int)codepoint) ? file : NULL;
+}
+#else
+static char **android_fonts;
+static size_t android_font_count;
+
+static int font_name(const char *name) {
+  size_t length = strlen(name);
+  return length > 4 &&
+         (!strcmp(name + length - 4, ".ttf") || !strcmp(name + length - 4, ".otf") ||
+          !strcmp(name + length - 4, ".ttc"));
+}
+
+/* Noto families first, so scripts resolve to the faces Android itself uses. */
+static void list_android_fonts(void) {
+  DIR *directory = opendir("/system/fonts");
+  if (!directory) {
+    return;
+  }
+  size_t capacity = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    rewinddir(directory);
+    struct dirent *entry;
+    while ((entry = readdir(directory))) {
+      int noto = !strncmp(entry->d_name, "Noto", 4) ||
+                 !strncmp(entry->d_name, "DroidSansFallback", 17);
+      if (!font_name(entry->d_name) || noto != !pass ||
+          strstr(entry->d_name, "Emoji")) {
+        continue;
+      }
+      if (android_font_count == capacity) {
+        capacity = capacity ? capacity * 2 : 64;
+        android_fonts = realloc(android_fonts, capacity * sizeof *android_fonts);
+        if (!android_fonts) {
+          zx_error("out of memory");
+        }
+      }
+      char path[512];
+      snprintf(path, sizeof path, "/system/fonts/%s", entry->d_name);
+      android_fonts[android_font_count] = strdup(path);
+      if (!android_fonts[android_font_count]) {
+        zx_error("out of memory");
+      }
+      android_font_count++;
+    }
+  }
+  closedir(directory);
+}
+
+static SystemFile *covering_file(uint32_t codepoint) {
+  static int listed;
+  if (!listed) {
+    listed = 1;
+    list_android_fonts();
+  }
+  for (size_t i = 0; i < android_font_count; i++) {
+    SystemFile *file = system_file(android_fonts[i], 0);
+    if (file && stbtt_FindGlyphIndex(&file->face, (int)codepoint)) {
+      return file;
+    }
+  }
+  return NULL;
+}
+#endif
+
+static LoveFont *font_fallback(LoveFont *font, uint32_t codepoint) {
+  for (int i = 0; i < font->fallback_count; i++) {
+    if (stbtt_FindGlyphIndex(&font->fallbacks[i]->face, (int)codepoint)) {
+      return font->fallbacks[i];
+    }
+  }
+  if (!font->system) {
+    return NULL;
+  }
+  SystemFile *file = covering_file(codepoint);
+  if (!file) {
+    return NULL;
+  }
+  LoveFont *fallback = system_font_from(file, font->size);
+  add_fallback(font, fallback);
+  return fallback;
+}
+
 static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
   Glyph *slot = glyph_slot(font, codepoint);
   if (slot->used) {
@@ -176,26 +375,48 @@ static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
     grow_glyphs(font);
     slot = glyph_slot(font, codepoint);
   }
-  Glyph g = {.codepoint = codepoint, .used = 1};
+  Glyph g = {.codepoint = codepoint, .used = 1, .source = font};
   g.index = (unsigned)stbtt_FindGlyphIndex(&font->face, (int)codepoint);
+  if (!g.index && codepoint > 0x20) {
+    LoveFont *fallback = font_fallback(font, codepoint);
+    if (fallback) {
+      g.source = fallback;
+      g.index = (unsigned)stbtt_FindGlyphIndex(&fallback->face, (int)codepoint);
+    }
+  }
   {
+    LoveFont *source = g.source;
     int advance, bearing, x0, y0, x1, y1;
-    stbtt_GetGlyphHMetrics(&font->face, (int)g.index, &advance, &bearing);
-    stbtt_GetGlyphBitmapBox(&font->face, (int)g.index, font->scale, font->scale, &x0,
-                            &y0, &x1, &y1);
-    g.advance = (float)advance * font->scale;
+    stbtt_GetGlyphHMetrics(&source->face, (int)g.index, &advance, &bearing);
+    stbtt_GetGlyphBitmapBox(&source->face, (int)g.index, source->scale, source->scale,
+                            &x0, &y0, &x1, &y1);
+    g.advance = (float)advance * source->scale;
     g.left = x0;
     g.top = -y0;
     g.width = x1 - x0;
     g.height = y1 - y0;
     unsigned char *coverage = NULL;
     if (g.width > 0 && g.height > 0) {
-      coverage = malloc((size_t)g.width * (size_t)g.height);
+      int bold = font->embolden ? (font->size + 11) / 12 : 0;
+      int stride = g.width + bold;
+      coverage = calloc((size_t)stride * (size_t)g.height, 1);
       if (!coverage) {
         zx_error("out of memory");
       }
-      stbtt_MakeGlyphBitmap(&font->face, coverage, g.width, g.height, g.width,
-                            font->scale, font->scale, (int)g.index);
+      stbtt_MakeGlyphBitmap(&source->face, coverage, g.width, g.height, stride,
+                            source->scale, source->scale, (int)g.index);
+      if (bold) {
+        for (int y = 0; y < g.height; y++) {
+          unsigned char *row = coverage + (size_t)y * (size_t)stride;
+          for (int x = stride - 1; x >= 0; x--) {
+            for (int k = 1; k <= bold && x - k >= 0; k++) {
+              row[x] = row[x - k] > row[x] ? row[x - k] : row[x];
+            }
+          }
+        }
+        g.width = stride;
+        g.advance += (float)bold;
+      }
     }
     if (g.width > 0 && g.height > 0) {
       if (!font->page_count || font->pen_x + g.width + GLYPH_PADDING > PAGE_SIZE) {
@@ -267,47 +488,60 @@ static uint32_t next_codepoint(const char *text, size_t length, size_t *at) {
   return code;
 }
 
-static float kerning(LoveFont *font, unsigned previous, unsigned index) {
-  if (!previous) {
+static float kerning(const Glyph *previous, const Glyph *next) {
+  if (!previous || previous->source != next->source || !previous->index) {
     return 0;
   }
-  return (float)stbtt_GetGlyphKernAdvance(&font->face, (int)previous, (int)index) *
-         font->scale;
+  LoveFont *face = next->source;
+  return (float)stbtt_GetGlyphKernAdvance(&face->face, (int)previous->index,
+                                          (int)next->index) *
+         face->scale;
+}
+
+static float spaced_width(LoveFont *font, const char *text, size_t length,
+                          float spacing) {
+  float width = 0;
+  Glyph previous = {0};
+  int first = 1;
+  for (size_t at = 0; at < length;) {
+    Glyph *g = glyph(font, next_codepoint(text, length, &at));
+    width += kerning(first ? NULL : &previous, g) + g->advance + spacing;
+    previous = *g;
+    first = 0;
+  }
+  return width;
 }
 
 static float line_width(LoveFont *font, const char *text, size_t length) {
-  float width = 0;
-  unsigned previous = 0;
-  for (size_t at = 0; at < length;) {
-    Glyph *g = glyph(font, next_codepoint(text, length, &at));
-    width += kerning(font, previous, g->index) + g->advance;
-    previous = g->index;
-  }
-  return width;
+  return spaced_width(font, text, length, 0);
 }
 
 static float advance_y(LoveFont *font) {
   return floorf((float)font->height * font->line_height + 0.5f);
 }
 
-static void draw_line(LoveFont *font, const char *text, size_t length, float x, float y,
-                      LoveMatrix m, LoveColor color) {
-  unsigned previous = 0;
-  float pen = x;
+static void draw_spaced(LoveFont *font, const char *text, size_t length, float x,
+                        float y, float spacing, LoveMatrix m, LoveColor color) {
+  Glyph previous = {0};
+  int first = 1;
+  float pen = x, baseline = y + (float)font->ascent;
   for (size_t at = 0; at < length;) {
     Glyph *g = glyph(font, next_codepoint(text, length, &at));
-    pen += kerning(font, previous, g->index);
-    previous = g->index;
+    pen += kerning(first ? NULL : &previous, g);
+    previous = *g;
+    first = 0;
     if (g->width > 0 && g->height > 0) {
       float gx = floorf(pen + 0.5f) + (float)g->left;
       float gy = y + (float)(font->ascent - g->top);
-      float corners[] = {gx,
+      float top = font->oblique ? (baseline - gy) * 0.2f : 0;
+      float bottom = font->oblique ? (baseline - gy - (float)g->height) * 0.2f : 0;
+      float corners[] = {gx + top,
                          gy,
-                         gx + (float)g->width,
+                         gx + (float)g->width + top,
                          gy,
-                         gx + (float)g->width,
+                         gx + (float)g->width + bottom,
                          gy + (float)g->height,
-                         gx,
+                         gx + bottom,
                          gy + (float)g->height};
       float position[8];
       for (int i = 0; i < 4; i++) {
@@ -319,8 +553,13 @@ static void draw_line(LoveFont *font, const char *text, size_t length, float x, 
       float uv[] = {u0, v0, u1, v0, u1, v1, u0, v1};
       love_graphics_quad(&font->pages[g->page], position, uv, color);
     }
-    pen += g->advance;
+    pen += g->advance + spacing;
   }
+}
+
+static void draw_line(LoveFont *font, const char *text, size_t length, float x, float y,
+                      LoveMatrix m, LoveColor color) {
+  draw_spaced(font, text, length, x, y, 0, m, color);
 }
 
 void love_font_print(LoveFont *font, const char *text, size_t length, LoveMatrix m,
@@ -426,6 +665,151 @@ void love_font_printf(LoveFont *font, const char *text, size_t length, double li
     y += advance_y(font);
   }
   free(lines.items);
+}
+
+/* System fonts for Tao views painted by love.ui. FAMILIES is a CSS font
+   family list; WEIGHT is a CSS weight from 100 to 900. */
+
+typedef struct {
+  char *families;
+  int size, weight, italic;
+  LoveFont *font;
+} SystemFont;
+
+static SystemFont *system_fonts;
+static size_t system_font_count, system_font_capacity;
+
+#ifndef __ANDROID__
+static const char *generic_family(const char *name) {
+  if (!strcmp(name, "system-ui") || !strcmp(name, "ui-sans-serif") ||
+      !strcmp(name, "-apple-system") || !strcmp(name, "BlinkMacSystemFont")) {
+    return "sans-serif";
+  }
+  if (!strcmp(name, "ui-monospace")) {
+    return "monospace";
+  }
+  if (!strcmp(name, "ui-serif")) {
+    return "serif";
+  }
+  return name;
+}
+
+static LoveFont *open_system_font(const char *families, int size, int weight,
+                                  int italic) {
+  if (!FcInit()) {
+    zx_error("love: fontconfig is unavailable");
+  }
+  FcPattern *pattern = FcPatternCreate();
+  char *list = strdup(families ? families : "");
+  if (!list) {
+    zx_error("out of memory");
+  }
+  for (char *name = strtok(list, ","); name; name = strtok(NULL, ",")) {
+    while (*name == ' ' || *name == '"' || *name == '\'') {
+      name++;
+    }
+    char *end = name + strlen(name);
+    while (end > name && (end[-1] == ' ' || end[-1] == '"' || end[-1] == '\'')) {
+      *--end = 0;
+    }
+    if (*name) {
+      FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)generic_family(name));
+    }
+  }
+  free(list);
+  FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)"sans-serif");
+  FcPatternAddInteger(pattern, FC_WEIGHT, FcWeightFromOpenType(weight));
+  FcPatternAddInteger(pattern, FC_SLANT, italic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
+  FcConfigSubstitute(NULL, pattern, FcMatchPattern);
+  FcDefaultSubstitute(pattern);
+  FcResult result;
+  FcPattern *match = FcFontMatch(NULL, pattern, &result);
+  FcPatternDestroy(pattern);
+  FcChar8 *path;
+  if (!match || FcPatternGetString(match, FC_FILE, 0, &path) != FcResultMatch) {
+    zx_error("love: no system font matches %s", families);
+  }
+  int index = 0, matched_weight = FC_WEIGHT_REGULAR, slant = FC_SLANT_ROMAN;
+  FcPatternGetInteger(match, FC_INDEX, 0, &index);
+  FcPatternGetInteger(match, FC_WEIGHT, 0, &matched_weight);
+  FcPatternGetInteger(match, FC_SLANT, 0, &slant);
+  SystemFile *file = system_file((const char *)path, index);
+  if (!file) {
+    zx_error("love: the system font %s could not be read", (const char *)path);
+  }
+  FcPatternDestroy(match);
+  LoveFont *font = system_font_from(file, size);
+  font->embolden = weight >= 600 && matched_weight < FC_WEIGHT_DEMIBOLD;
+  font->oblique = italic && slant == FC_SLANT_ROMAN;
+  return font;
+}
+#else
+static LoveFont *open_system_font(const char *families, int size, int weight,
+                                  int italic) {
+  (void)families;
+  int bold = weight >= 600;
+  const char *styled = bold ? (italic ? "/system/fonts/Roboto-BoldItalic.ttf"
+                                      : "/system/fonts/Roboto-Bold.ttf")
+                            : (italic ? "/system/fonts/Roboto-Italic.ttf"
+                                      : "/system/fonts/Roboto-Regular.ttf");
+  SystemFile *file = system_file(styled, 0);
+  int exact = file != NULL;
+  if (!file) {
+    file = system_file("/system/fonts/Roboto-Regular.ttf", 0);
+  }
+  if (!file) {
+    file = system_file("/system/fonts/DroidSans.ttf", 0);
+  }
+  if (!file) {
+    zx_error("love: no system sans-serif font is installed");
+  }
+  LoveFont *font = system_font_from(file, size);
+  font->embolden = bold && !exact;
+  font->oblique = italic && !exact;
+  return font;
+}
+#endif
+
+LoveFont *love_font_system(const char *families, int size, int weight, int italic) {
+  if (size < 1) {
+    size = 1;
+  }
+  for (size_t i = 0; i < system_font_count; i++) {
+    SystemFont *entry = &system_fonts[i];
+    if (entry->size == size && entry->weight == weight && entry->italic == italic &&
+        !strcmp(entry->families, families ? families : "")) {
+      return entry->font;
+    }
+  }
+  if (system_font_count == system_font_capacity) {
+    system_font_capacity = system_font_capacity ? system_font_capacity * 2 : 16;
+    system_fonts = realloc(system_fonts, system_font_capacity * sizeof *system_fonts);
+    if (!system_fonts) {
+      zx_error("out of memory");
+    }
+  }
+  LoveFont *font = open_system_font(families, size, weight, italic);
+  char *key = strdup(families ? families : "");
+  if (!key) {
+    zx_error("out of memory");
+  }
+  system_fonts[system_font_count++] = (SystemFont){key, size, weight, italic, font};
+  return font;
+}
+
+float love_font_width(LoveFont *font, const char *text, size_t length, float spacing) {
+  return spaced_width(font, text, length, spacing);
+}
+
+void love_font_draw(LoveFont *font, const char *text, size_t length, float x, float top,
+                    float spacing, LoveColor color) {
+  draw_spaced(font, text, length, x, top, spacing, (LoveMatrix){1, 0, 0, 1, 0, 0},
+              color);
+}
+
+void love_font_metrics(LoveFont *font, int *ascent, int *descent) {
+  *ascent = font->ascent;
+  *descent = -font->descent;
 }
 
 /* Objects and natives */

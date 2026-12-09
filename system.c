@@ -87,22 +87,30 @@ LOVE_NATIVE(vibrate) {
   return love_nothing(r);
 }
 
-#ifndef __ANDROID__
 LOVE_NATIVE(set_clipboard_text) {
   char *text = love_string(r, args, n, 0, NULL, "setClipboardText");
-  love_window_set_clipboard_text(r, text);
+  love_boot(r);
+  love_clipboard_write(text);
   return love_nothing(r);
 }
-#endif
+
+LOVE_NATIVE(get_clipboard_text) {
+  (void)args;
+  (void)n;
+  love_boot(r);
+  char *text = love_clipboard_read();
+  ZxValue value = zx_lua_string(r, text ? text : "", text ? strlen(text) : 0);
+  free(text);
+  return value;
+}
 
 const LoveFunction love_system_functions[] = {
     {"system", "getOS", get_os},
     {"system", "getProcessorCount", get_processor_count},
     {"system", "openURL", open_url},
     {"system", "getPreferredLocales", get_preferred_locales},
-#ifndef __ANDROID__
     {"system", "setClipboardText", set_clipboard_text},
-#endif
+    {"system", "getClipboardText", get_clipboard_text},
     {"system", "getPowerInfo", get_power_info},
     {"system", "vibrate", vibrate},
     {NULL, NULL, NULL}};

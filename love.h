@@ -81,7 +81,6 @@ int love_window_has_focus(void);
 void love_window_set_size(int width, int height, const LoveSettings *);
 #ifndef __ANDROID__
 void love_window_set_cursor(int system);
-void love_window_set_clipboard_text(ZxRuntime *, char *text);
 #endif
 
 /* Events */
@@ -93,6 +92,12 @@ void love_event_clear(ZxRuntime *);
 /* Input state */
 
 void love_key_set(const char *key, const char *scancode, int down);
+int love_key_down(const char *key);
+/* Shows or hides the on-screen keyboard where the platform has one. */
+void love_window_text_input(int enabled);
+/* Clipboard text as allocated UTF-8 or NULL; writing takes ownership. */
+char *love_clipboard_read(void);
+void love_clipboard_write(char *text);
 void love_mouse_set_position(double x, double y);
 void love_mouse_set_button(int button, int down);
 double love_mouse_x(void), love_mouse_y(void);
@@ -125,6 +130,21 @@ void love_graphics_quad(const LoveTexture *texture, const float position[8],
 void love_graphics_triangles(const LoveTexture *texture, const float *xy, size_t count,
                              LoveColor color);
 void love_graphics_point(LoveMatrix m, float x, float y, float *out);
+/* Triangles in target pixels with texture coordinates, untransformed. */
+void love_graphics_mesh(const LoveTexture *texture, const float *xy, const float *uv,
+                        size_t count, LoveColor color);
+/* The same with a per-vertex alpha multiplier. */
+void love_graphics_mesh_alpha(const LoveTexture *texture, const float *xy,
+                              const float *uv, const float *alpha, size_t count,
+                              LoveColor color);
+/* Clips later drawing to RECT in target pixels; NULL removes the clip. The
+   previous clip is written to SAVED, which returns whether one was set. */
+int love_graphics_clip(const int *rect, int saved[4]);
+/* Draws into a transparent layer until the matching end, which composites
+   the layer once with ALPHA over the previous target. */
+void love_graphics_layer_begin(void);
+void love_graphics_layer_end(float alpha);
+void love_graphics_target_size(int *width, int *height);
 LoveTexture love_texture_create(int width, int height, const unsigned char *rgba,
                                 int nearest);
 void love_texture_update(LoveTexture *, int x, int y, int width, int height,
@@ -147,6 +167,9 @@ extern const ZxClass love_image_class, love_quad_class, love_canvas_class,
     love_font_class, love_image_data_class;
 const LoveTexture *love_drawable_texture(ZxValue value);
 const LoveTexture *love_canvas_texture(ZxValue value);
+/* Decodes PNG, JPEG, BMP, TGA, GIF or WebP bytes into allocated RGBA pixels. */
+unsigned char *love_image_decode(const unsigned char *bytes, size_t length, int *width,
+                                 int *height);
 
 /* Fonts */
 
@@ -157,6 +180,14 @@ void love_font_print(LoveFont *, const char *text, size_t length, LoveMatrix m,
 void love_font_printf(LoveFont *, const char *text, size_t length, double limit,
                       const char *align, LoveMatrix m, LoveColor color);
 LoveFont *love_font_current(ZxRuntime *);
+/* System fonts by CSS family list, weight (100 to 900) and style, with
+   missing glyphs drawn from other system fonts. */
+LoveFont *love_font_system(const char *families, int size, int weight, int italic);
+float love_font_width(LoveFont *, const char *text, size_t length, float spacing);
+/* Draws one line in target pixels with its top edge at TOP. */
+void love_font_draw(LoveFont *, const char *text, size_t length, float x, float top,
+                    float spacing, LoveColor color);
+void love_font_metrics(LoveFont *, int *ascent, int *descent);
 
 /* Filesystem */
 

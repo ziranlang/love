@@ -32,6 +32,15 @@ void love_key_set(const char *key, const char *scancode, int down) {
   }
 }
 
+int love_key_down(const char *key) {
+  for (int i = 0; i < KEY_SLOTS; i++) {
+    if (keys[i].down && !strcmp(keys[i].key, key)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int any_down(ZxRuntime *r, const ZxValue *args, size_t n, int scancodes,
                     const char *function) {
   for (size_t i = 0; i < n; i++) {
@@ -85,6 +94,7 @@ LOVE_NATIVE(has_key_repeat) {
 LOVE_NATIVE(set_text_input) {
   (void)self;
   text_input = love_boolean(args, n, 0, 1);
+  love_window_text_input(text_input);
   return love_nothing(r);
 }
 

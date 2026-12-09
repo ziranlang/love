@@ -511,13 +511,21 @@ void love_window_pump(ZxRuntime *r) {
   }
 }
 
-void love_window_set_clipboard_text(ZxRuntime *r, char *text) {
-  love_boot(r);
+char *love_clipboard_read(void) {
+  return open ? love_clipboard_get(display, window) : NULL;
+}
+
+void love_clipboard_write(char *text) {
   if (open) {
     love_clipboard_set(display, window, text);
   } else {
     free(text);
   }
+}
+
+/* X11 keyboards always deliver text input; there is no on-screen keyboard. */
+void love_window_text_input(int enabled) {
+  (void)enabled;
 }
 
 /* love.window */

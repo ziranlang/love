@@ -1,0 +1,122 @@
+#include "love.h"
+#include "love_ui.h"
+#include "zx/ui/internal.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The UI core's platform layer for views shown by love.ui: the game owns the
+   window and its loop, love's fonts measure text and love's renderer paints
+   the scene (ui_paint.c). */
+
+static const char *typed = "";
+static char *clipboard;
+
+LoveFont *love_ui_font(int stack, int size, int weight, int italic) {
+  char families[BUNDLE_MAX_FONTFAM * (BUNDLE_FONTNAME + 1) + 1] = "";
+  Bundle *bundle = zx_ui.bundle;
+  if (bundle && stack > 0 && stack < bundle->nfontstacks) {
+    for (int i = 0; i < bundle->fontstack_len[stack]; i++) {
+      if (families[0]) {
+        strcat(families, ",");
+      }
+      strncat(families, bundle->fontstacks[stack][i], BUNDLE_FONTNAME - 1);
+    }
+  }
+  int css = weight == 1 ? 700 : weight >= 10 ? weight * 10 : 400;
+  return love_font_system(families, size, css, italic);
+}
+
+void love_ui_typed(const char *text) {
+  typed = text ? text : "";
+}
+
+int platform_text_width(int font, int size, int weight, int italic, float spacing,
+                        const char *s) {
+  LoveFont *face = love_ui_font(font, size, weight, italic);
+  return (int)ceilf(love_font_width(face, s, strlen(s), spacing));
+}
+
+int platform_text_height(int font, int size, int weight, int italic) {
+  int ascent, descent;
+  love_font_metrics(love_ui_font(font, size, weight, italic), &ascent, &descent);
+  return ascent + descent;
+}
+
+int platform_open(const App *a) {
+  (void)a;
+  return 1;
+}
+
+int platform_apply(const App *a) {
+  return a->ntext > MAX_TEXT || a->nbutton > MAX_BUTTON || a->nrect > MAX_RECT ? -1 : 0;
+}
+
+void platform_redraw(const App *a) {
+  (void)a;
+}
+
+int platform_poll(int timeout_ms, int *x, int *y, unsigned long *keysym, char *text,
+                  int textcap) {
+  (void)timeout_ms;
+  (void)x;
+  (void)y;
+  (void)keysym;
+  (void)text;
+  (void)textcap;
+  return 0;
+}
+
+void platform_close(void) {
+}
+
+unsigned platform_modifiers(void) {
+  unsigned modifiers = 0;
+  if (love_key_down("lshift") || love_key_down("rshift")) {
+    modifiers |= PlatformShift;
+  }
+  if (love_key_down("lctrl") || love_key_down("rctrl")) {
+    modifiers |= PlatformControl;
+  }
+  if (love_key_down("lalt") || love_key_down("ralt")) {
+    modifiers |= PlatformAlt;
+  }
+  return modifiers;
+}
+
+const char *platform_text_input(void) {
+  return typed;
+}
+
+void platform_clipboard_write(const char *text) {
+  char *copy = strdup(text);
+  if (!copy) {
+    zx_error("out of memory");
+  }
+  love_clipboard_write(copy);
+}
+
+void platform_clipboard_read(void) {
+  free(clipboard);
+  clipboard = love_clipboard_read();
+}
+
+const char *platform_clipboard_text(void) {
+  return clipboard ? clipboard : "";
+}
+
+int platform_dropped(const char *out[], int max) {
+  (void)out;
+  (void)max;
+  return 0;
+}
+
+#ifndef __ANDROID__
+void platform_raise_window(void) {
+}
+
+void platform_poll_with(int descriptor) {
+  (void)descriptor;
+}
+#endif

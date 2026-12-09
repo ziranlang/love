@@ -47,7 +47,7 @@ TypeScript programs import `love.ts`, assign callbacks on `open()` and call
 | `filesystem` | `read`, `write`, `append`, `getInfo`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory`, `isFused` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `noise`, `colorFromBytes`, `colorToBytes` |
 | `audio` | `newSource` (WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
-| `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText` (X11) |
+| `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText` and `getClipboardText` (X11) |
 
 Files are read from the save directory (`~/.local/share/love/<identity>`)
 first and then from the game's folder; writes go to the save directory.
@@ -58,6 +58,34 @@ Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF) and libwebp (WebP).
 module. Text uses FreeType, and the default font is fontconfig's `sans-serif`
 at 12 pixels.
 
+## Tao views in a game
+
+`love/ui` shows one Tao view inside the game window: an element, or a
+function that returns one, from any TSX, Lua or C module. The UI core lays it
+out with its stylesheets and love's renderer paints it, so the same view works
+wherever the game runs. The game decides where it appears and passes its
+input on; each handler returns true when the view used the event.
+
+```lua
+local ui = require("love.ui")
+ui.open(entity.profileView({ app = "shovey", language = "en", ... }))
+
+function love.draw()
+  ui.draw(16, 64, 448, 640)
+end
+
+function love.mousepressed(x, y, button, istouch)
+  ui.mousepressed(x, y, button, istouch)
+end
+```
+
+The handlers are `mousepressed`, `mousemoved`, `mousereleased` (touch taps
+click, touch drags scroll with momentum), `wheelmoved`, `keypressed`,
+`textinput` and `back`, which closes the view's own menus and dialogs first.
+`close` and `isOpen` end and query the view. Text uses the system fonts that
+the view's CSS names, with missing glyphs drawn from other system fonts.
+SVG images and 3D scenes are not painted in games yet.
+
 ## Platforms
 
 Linux opens an X11 window with an OpenGL ES 3.0 context through EGL. Android
@@ -66,5 +94,5 @@ and the browser are not implemented yet.
 ## Not implemented yet
 
 `love.sound`, Ogg Vorbis and MP3 sounds, pitch, shaders, sprite batches, meshes, stencils,
-`love.physics`, `love.thread`, joysticks, touch events, the clipboard and
-screenshots.
+`love.physics`, `love.thread`, joysticks, touch events, the Android clipboard
+and screenshots.

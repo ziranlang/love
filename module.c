@@ -211,6 +211,9 @@ LOVE_NATIVE(love_get_version) {
 
 ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t n);
 
+/* love.ui is linked into programs that import modules/love/ui.ts. */
+void love_ui_register(ZxRuntime *) __attribute__((weak));
+
 void zx_love_register(ZxRuntime *r, void *platform) {
   (void)platform;
   zx_register_native(r, "love.open", love_open);
@@ -218,5 +221,8 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   zx_register_native(r, "love.getVersion", love_get_version);
   for (int group = 0; all_functions[group]; group++) {
     love_register_functions(r, all_functions[group]);
+  }
+  if (love_ui_register) {
+    love_ui_register(r);
   }
 }

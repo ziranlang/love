@@ -3,6 +3,7 @@
 #include <X11/Xatom.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 enum { CHUNK_SIZE = 65536 };
 
@@ -20,7 +21,7 @@ static Atom clipboard, targets, utf8, incremental;
 static char *owned;
 static Transfer *transfers;
 
-void love_clipboard_set(Display *d, Window window, char *text) {
+static void attach(Display *d, Window window) {
   if (!display) {
     display = d;
     owner = window;
@@ -29,6 +30,10 @@ void love_clipboard_set(Display *d, Window window, char *text) {
     utf8 = XInternAtom(d, "UTF8_STRING", False);
     incremental = XInternAtom(d, "INCR", False);
   }
+}
+
+void love_clipboard_set(Display *d, Window window, char *text) {
+  attach(d, window);
   free(owned);
   owned = text;
   XSetSelectionOwner(display, clipboard, owner, CurrentTime);
@@ -147,4 +152,78 @@ void love_clipboard_event(const XEvent *event) {
       }
     }
   }
+}
+
+/* Asks the selection owner for UTF-8 text and waits up to one second for
+   its reply. Incremental transfers are read chunk by chunk. */
+char *love_clipboard_get(Display *d, Window window) {
+  attach(d, window);
+  Window current = XGetSelectionOwner(display, clipboard);
+  if (current == None) {
+    return NULL;
+  }
+  if (current == owner) {
+    return owned ? strdup(owned) : NULL;
+  }
+  Atom property = XInternAtom(display, "LOVE_CLIPBOARD", False);
+  XDeleteProperty(display, owner, property);
+  XConvertSelection(display, clipboard, utf8, property, owner, CurrentTime);
+  XFlush(display);
+  struct timespec start, now, pause = {0, 2000000};
+  clock_gettime(CLOCK_MONOTONIC, &start);
+  XEvent event;
+  int answered = 0, incremental_reply = 0;
+  char *text = NULL;
+  size_t length = 0;
+  for (;;) {
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >
+        1000) {
+      break;
+    }
+    if (!answered) {
+      if (!XCheckTypedWindowEvent(display, owner, SelectionNotify, &event)) {
+        nanosleep(&pause, NULL);
+        continue;
+      }
+      if (event.xselection.property == None) {
+        return NULL;
+      }
+      answered = 1;
+    } else if (!XCheckTypedWindowEvent(display, owner, PropertyNotify, &event) ||
+               event.xproperty.atom != property ||
+               event.xproperty.state != PropertyNewValue) {
+      nanosleep(&pause, NULL);
+      continue;
+    }
+    Atom type;
+    int format;
+    unsigned long items, after;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(display, owner, property, 0, 1 << 24, True, AnyPropertyType,
+                           &type, &format, &items, &after, &data) != Success) {
+      break;
+    }
+    if (type == incremental) {
+      incremental_reply = 1;
+      XFree(data);
+      continue;
+    }
+    size_t size = data && format == 8 ? (size_t)items : 0;
+    char *grown = realloc(text, length + size + 1);
+    if (!grown) {
+      XFree(data);
+      break;
+    }
+    text = grown;
+    memcpy(text + length, data, size);
+    length += size;
+    text[length] = 0;
+    XFree(data);
+    if (!incremental_reply || !size) {
+      return text;
+    }
+  }
+  free(text);
+  return NULL;
 }
