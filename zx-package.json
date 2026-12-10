@@ -1,7 +1,7 @@
 {
   "format": 1,
   "name": "ziran/love",
-  "description": "The LÖVE 11 game API in C for Lua and TypeScript ZX programs.",
+  "description": "The LÖVE 11 game API for Lua and TypeScript games.",
   "entries": {
     "love": {
       "source": "love.ts",

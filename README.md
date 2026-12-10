@@ -1,8 +1,8 @@
 # love
 
-The [LÖVE](https://love2d.org) 11 game API for Tao, written in C. Every
-function is a ZX native named `love.<module>.<function>`, so Lua and
-TypeScript programs call the same code. This is Tao's own implementation of
+The [LÖVE](https://love2d.org) 11 game API for Ziran, written in C. Every
+function is a native named `love.<module>.<function>`, so Lua and
+TypeScript programs call the same code. This is Ziran's own implementation of
 the API, not LÖVE itself.
 
 A Lua program that uses the global `love` gets this module automatically, as
