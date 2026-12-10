@@ -994,12 +994,14 @@ static LoveFont *load_font(ZxRuntime *r, const ZxValue *args, size_t n,
     return font;
   }
   char *name = love_string(r, args, n, 0, NULL, function);
+  char shown[256];
+  snprintf(shown, sizeof shown, "%s", name);
   size_t length;
   unsigned char *file = love_read_file(name, &length);
-  if (!file) {
-    zx_error("Could not open file %s. Does not exist.", name);
-  }
   free(name);
+  if (!file) {
+    zx_error("Could not open file %s. Does not exist.", shown);
+  }
   return font_create(file, length, (int)love_optional(args, n, 1, 12, function));
 }
 

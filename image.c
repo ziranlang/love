@@ -1,6 +1,7 @@
 #include "love.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -101,17 +102,21 @@ unsigned char *love_image_decode(const unsigned char *bytes, size_t length, int 
   return decode_bytes(bytes, length, width, height, &reason);
 }
 
-static unsigned char *decode(const char *path, int *width, int *height) {
+/* Decodes the file PATH names and frees PATH, also when it fails. */
+static unsigned char *decode(char *path, int *width, int *height) {
+  char shown[256];
+  snprintf(shown, sizeof shown, "%s", path);
   size_t length;
   unsigned char *bytes = love_read_file(path, &length);
+  free(path);
   if (!bytes) {
-    zx_error("Could not open file %s. Does not exist.", path);
+    zx_error("Could not open file %s. Does not exist.", shown);
   }
   const char *reason;
   unsigned char *pixels = decode_bytes(bytes, length, width, height, &reason);
   free(bytes);
   if (!pixels) {
-    zx_error("Could not decode file '%s' to ImageData: %s", path, reason);
+    zx_error("Could not decode file '%s' to ImageData: %s", shown, reason);
   }
   return pixels;
 }
@@ -234,9 +239,7 @@ LOVE_NATIVE(new_image) {
       zx_error("Could not decode image resource: %s", reason);
     }
   } else {
-    char *path = love_string(r, args, n, 0, NULL, "newImage");
-    pixels = decode(path, &width, &height);
-    free(path);
+    pixels = decode(love_string(r, args, n, 0, NULL, "newImage"), &width, &height);
   }
   LoveImage *image = calloc(1, sizeof *image);
   if (!image) {
@@ -378,27 +381,29 @@ static const LoveFunction image_data_methods[] = {
 
 LOVE_NATIVE(new_image_data) {
   (void)self;
-  LoveImageData *data = calloc(1, sizeof *data);
-  if (!data) {
-    zx_error("out of memory");
-  }
+  int width, height;
+  unsigned char *pixels;
   if (love_argument(args, n, 0).type == ZX_NUMBER) {
-    data->width = (int)love_number(args, n, 0, "newImageData");
-    data->height = (int)love_number(args, n, 1, "newImageData");
-    data->pixels = calloc((size_t)data->width * (size_t)data->height, 4);
+    width = (int)love_number(args, n, 0, "newImageData");
+    height = (int)love_number(args, n, 1, "newImageData");
+    pixels = calloc((size_t)width * (size_t)height, 4);
   } else {
-    char *path = love_string(r, args, n, 0, NULL, "newImageData");
-    unsigned char *pixels = decode(path, &data->width, &data->height);
-    free(path);
-    data->pixels = malloc((size_t)data->width * (size_t)data->height * 4);
-    if (data->pixels) {
-      memcpy(data->pixels, pixels, (size_t)data->width * (size_t)data->height * 4);
+    unsigned char *decoded =
+        decode(love_string(r, args, n, 0, NULL, "newImageData"), &width, &height);
+    pixels = malloc((size_t)width * (size_t)height * 4);
+    if (pixels) {
+      memcpy(pixels, decoded, (size_t)width * (size_t)height * 4);
     }
-    stbi_image_free(pixels);
+    stbi_image_free(decoded);
   }
-  if (!data->pixels) {
+  LoveImageData *data = pixels ? calloc(1, sizeof *data) : NULL;
+  if (!data) {
+    free(pixels);
     zx_error("out of memory");
   }
+  data->width = width;
+  data->height = height;
+  data->pixels = pixels;
   return love_object(r, &love_image_data_class, data, "ImageData", image_data_methods);
 }
 

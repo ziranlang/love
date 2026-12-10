@@ -203,17 +203,19 @@ static const char *mime_for(const char *path) {
 
 LOVE_NATIVE(new_source) {
   char *path = love_string(r, args, n, 0, NULL, "newSource");
+  char shown[256];
+  snprintf(shown, sizeof shown, "%s", path);
   const char *mime = mime_for(path);
+  size_t length;
+  unsigned char *bytes = mime ? love_read_file(path, &length) : NULL;
+  free(path);
   if (!mime) {
     zx_error("Could not decode file '%s': only WAV and Ogg Opus sounds are supported",
-             path);
+             shown);
   }
-  size_t length;
-  unsigned char *bytes = love_read_file(path, &length);
   if (!bytes) {
-    zx_error("Could not open file %s. Does not exist.", path);
+    zx_error("Could not open file %s. Does not exist.", shown);
   }
-  free(path);
   LoveSource *s = calloc(1, sizeof *s);
   if (!s) {
     zx_error("out of memory");
