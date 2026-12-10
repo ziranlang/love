@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "ziran/audio": "0d966ac9acce102fc597131a27b01378f3225a58",
+    "ziran/audio": "06f3c2eeaba59ffd11a97fa08fd1de00a64bf779",
     "ziran/math": "34546cca1f4e427d110a51d319c9c14d30db6d35"
   },
   "hosts": {
