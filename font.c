@@ -834,6 +834,7 @@ LoveFont *love_font_default(ZxRuntime *r) {
       zx_error("love: the default font could not be read");
     }
     font = font_create(file, length, 12);
+    font->system = 1;
     love_set_registry(r, "default_font", font_value(r, font));
   }
   return font;
@@ -987,7 +988,9 @@ static LoveFont *load_font(ZxRuntime *r, const ZxValue *args, size_t n,
     if (!file) {
       zx_error("love: the default font could not be read");
     }
-    return font_create(file, length, (int)love_optional(args, n, 0, 12, function));
+    LoveFont *font = font_create(file, length, (int)love_optional(args, n, 0, 12, function));
+    font->system = 1;
+    return font;
   }
   char *name = love_string(r, args, n, 0, NULL, function);
   size_t length;
