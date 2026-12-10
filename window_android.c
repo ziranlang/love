@@ -18,7 +18,7 @@
 
 /* The Android host: a NativeActivity owns the whole screen, EGL provides the
    OpenGL ES 3 surface, the input queue feeds touch and key callbacks and game
-   files read from the APK's assets. The ZX program runs on the glue's native
+   files read from the APK's assets. The program runs on the glue's native
    thread: zx_start initializes every module, and the entry Lua chunk ends with
    a call to love.run, so android_main runs for the whole game session. */
 

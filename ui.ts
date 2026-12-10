@@ -1,7 +1,7 @@
 import { native } from "ziran";
 
 /*
- * Tao views inside a love game. `open` takes an element, or a function that
+ * Ziran views inside a love game. `open` takes an element, or a function that
  * returns one, from any TSX, Lua or C module; `draw` lays it out and paints
  * it in a rectangle of the window. Pass the game's input on while the view
  * is open: each handler returns true when the view used the event.

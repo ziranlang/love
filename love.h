@@ -2,7 +2,7 @@
 #define TAO_LOVE_H
 
 /*
- * Tao's love module: the LÖVE 11 API in C. Every function is a ZX native
+ * Ziran's love module: the LÖVE 11 API in C. Every function is a native
  * named love.<module>.<function>, so Lua and TypeScript programs call the same
  * code. Lua programs that use the global `love` get it automatically.
  */

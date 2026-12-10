@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* love.ui shows one Tao view inside the game: a TSX, Lua or C module's
+/* love.ui shows one Ziran view inside the game: a TSX, Lua or C module's
    element tree, laid out by the UI core and painted into the game's own
    window. The game decides where it appears and passes its input on. */
 

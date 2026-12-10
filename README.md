@@ -54,13 +54,13 @@ first and then from the game's folder; writes go to the save directory.
 `mountFullPath` and `unmountFullPath` accept absolute directory paths for
 read-only mounts. These functions use the LÖVE 12 API.
 Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF) and libwebp (WebP).
-`love.graphics.newImage` also accepts an image resource imported by a Tao
+`love.graphics.newImage` also accepts an image resource imported by a Ziran
 module. Text uses FreeType, and the default font is fontconfig's `sans-serif`
 at 12 pixels.
 
-## Tao views in a game
+## Ziran views in a game
 
-`love/ui` shows one Tao view inside the game window: an element, or a
+`love/ui` shows one Ziran view inside the game window: an element, or a
 function that returns one, from any TSX, Lua or C module. The UI core lays it
 out with its stylesheets and love's renderer paints it, so the same view works
 wherever the game runs. The game decides where it appears and passes its

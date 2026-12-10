@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* love.audio plays through Tao's audio module. A Source's file becomes a
+/* love.audio plays through Ziran's audio module. A Source's file becomes a
    runtime resource; each play starts a voice in the shared mixer. */
 
 typedef struct {

@@ -673,7 +673,7 @@ void love_font_printf(LoveFont *font, const char *text, size_t length, double li
   free(lines.items);
 }
 
-/* System fonts for Tao views painted by love.ui. FAMILIES is a CSS font
+/* System fonts for Ziran views painted by love.ui. FAMILIES is a CSS font
    family list; WEIGHT is a CSS weight from 100 to 900. */
 
 typedef struct {

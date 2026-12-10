@@ -1,7 +1,7 @@
 #ifndef TAO_LOVE_UI_H
 #define TAO_LOVE_UI_H
 
-/* love.ui shows Tao views inside a love game: the UI core lays them out,
+/* love.ui shows Ziran views inside a love game: the UI core lays them out,
    ui_platform.c measures text with love's fonts and ui_paint.c draws the
    resulting scene with love's renderer. */
 

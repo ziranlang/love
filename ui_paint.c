@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Paints a laid-out Tao scene with love's renderer. Rounded shapes and box
+/* Paints a laid-out Ziran scene with love's renderer. Rounded shapes and box
    shadows are coverage masks rendered once per size, as the X11 host does,
    so their edges are antialiased without multisampling. */
 
