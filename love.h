@@ -140,9 +140,10 @@ void love_graphics_point(LoveMatrix m, float x, float y, float *out);
 /* Triangles in target pixels with texture coordinates, untransformed. */
 void love_graphics_mesh(const LoveTexture *texture, const float *xy, const float *uv,
                         size_t count, LoveColor color);
-/* The same with a per-vertex alpha multiplier. */
+/* The same with a colour per vertex. */
 void love_graphics_colored_mesh(const LoveTexture *texture, const float *xy,
                                 const float *uv, const LoveColor *colors, size_t count);
+/* The same with a per-vertex alpha multiplier. */
 void love_graphics_mesh_alpha(const LoveTexture *texture, const float *xy,
                               const float *uv, const float *alpha, size_t count,
                               LoveColor color);
