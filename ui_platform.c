@@ -3,6 +3,7 @@
 #include "zx/ui/internal.h"
 
 #include <math.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,6 +13,10 @@
 
 static const char *typed = "";
 static char *clipboard;
+
+enum { WAKE_SLOTS = 8 };
+
+static int wake_descriptors[WAKE_SLOTS], wake_count;
 
 LoveFont *love_ui_font(int stack, int size, int weight, int italic) {
   char families[BUNDLE_MAX_FONTFAM * (BUNDLE_FONTNAME + 1) + 1] = "";
@@ -59,16 +64,46 @@ void platform_redraw(const App *a) {
 
 int platform_poll(int timeout_ms, int *x, int *y, unsigned long *keysym, char *text,
                   int textcap) {
-  (void)timeout_ms;
   (void)x;
   (void)y;
   (void)keysym;
   (void)text;
   (void)textcap;
+  struct pollfd watches[WAKE_SLOTS];
+  for (int i = 0; i < wake_count; i++) {
+    watches[i] = (struct pollfd){wake_descriptors[i], POLLIN, 0};
+  }
+  if (poll(watches, (nfds_t)wake_count, timeout_ms) > 0) {
+    for (int i = 0; i < wake_count; i++) {
+      if (watches[i].revents) {
+        return PlatformWake;
+      }
+    }
+  }
+  return 0;
+}
+
+int platform_wake(int descriptor, int on) {
+  for (int i = 0; i < wake_count; i++) {
+    if (wake_descriptors[i] == descriptor) {
+      if (!on) {
+        wake_descriptors[i] = wake_descriptors[--wake_count];
+      }
+      return 0;
+    }
+  }
+  if (!on) {
+    return 0;
+  }
+  if (descriptor < 0 || wake_count == WAKE_SLOTS) {
+    return -1;
+  }
+  wake_descriptors[wake_count++] = descriptor;
   return 0;
 }
 
 void platform_close(void) {
+  wake_count = 0;
 }
 
 unsigned platform_modifiers(void) {
