@@ -49,6 +49,26 @@ int platform_text_height(int font, int size, int weight, int italic) {
   return ascent + descent;
 }
 
+void platform_window_options(const PlatformWindowOptions *options) {
+  (void)options;
+}
+
+int platform_monitor_bounds(int *x, int *y, int *width, int *height) {
+  (void)x;
+  (void)y;
+  (void)width;
+  (void)height;
+  return 0;
+}
+
+int platform_window_bounds(int x, int y, int width, int height) {
+  (void)x;
+  (void)y;
+  (void)width;
+  (void)height;
+  return 0;
+}
+
 int platform_open(const App *a) {
   (void)a;
   return 1;
