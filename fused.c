@@ -11,7 +11,7 @@
    already use compressed formats, so Ziran's packer uses stored entries. */
 enum { END_SIZE = 22, CENTRAL_SIZE = 46, LOCAL_SIZE = 30 };
 
-static const char comment[] = "Tao love";
+static const char comment[] = "Ziran love";
 static const unsigned char *archive, *central, *archive_end;
 static int opened;
 
