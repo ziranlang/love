@@ -1,4 +1,4 @@
-import { native } from "ziran/host";
+import { native } from "ziran";
 
 /*
  * Tao views inside a love game. `open` takes an element, or a function that
