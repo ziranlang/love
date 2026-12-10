@@ -404,7 +404,8 @@ void love_graphics_mesh(const LoveTexture *texture, const float *xy, const float
 }
 
 void love_graphics_colored_mesh(const LoveTexture *texture, const float *xy,
-                                const float *uv, const LoveColor *colors, size_t count) {
+                                const float *uv, const LoveColor *colors,
+                                size_t count) {
   reserve(count, texture ? texture->id : white.id);
   for (size_t i = 0; i < count; i++) {
     vertex(xy[i * 2], xy[i * 2 + 1], texture ? uv[i * 2] : 0.5f,
@@ -996,7 +997,8 @@ static double mesh_component(ZxValue vertex, int index, double fallback) {
     return fallback;
   }
   if (!zx_lua_tonumber(value, &number)) {
-    zx_error("bad argument #1 to 'newMesh' (vertex component %d must be a number)", index);
+    zx_error("bad argument #1 to 'newMesh' (vertex component %d must be a number)",
+             index);
   }
   return number;
 }
@@ -1038,10 +1040,12 @@ LOVE_NATIVE(new_mesh) {
   love_boot(r);
   ZxValue vertices = love_argument(args, n, 0);
   if (vertices.type != ZX_TABLE) {
-    zx_error("bad argument #1 to 'newMesh' (table expected, got %s)", zx_type_name(vertices));
+    zx_error("bad argument #1 to 'newMesh' (table expected, got %s)",
+             zx_type_name(vertices));
   }
-  char *name = love_is_nil(love_argument(args, n, 1)) ? NULL
-                                                      : love_string(r, args, n, 1, NULL, "newMesh");
+  char *name = love_is_nil(love_argument(args, n, 1))
+                   ? NULL
+                   : love_string(r, args, n, 1, NULL, "newMesh");
   int mode = !name || !strcmp(name, "fan") ? 0
              : !strcmp(name, "strip")      ? 1
              : !strcmp(name, "triangles")  ? 2
@@ -1072,10 +1076,9 @@ LOVE_NATIVE(new_mesh) {
     mesh->xy[i * 2 + 1] = (float)mesh_component(vertex, 2, 0);
     mesh->uv[i * 2] = (float)mesh_component(vertex, 3, 0);
     mesh->uv[i * 2 + 1] = (float)mesh_component(vertex, 4, 0);
-    mesh->colors[i] = (LoveColor){(float)mesh_component(vertex, 5, 1),
-                                  (float)mesh_component(vertex, 6, 1),
-                                  (float)mesh_component(vertex, 7, 1),
-                                  (float)mesh_component(vertex, 8, 1)};
+    mesh->colors[i] = (LoveColor){
+        (float)mesh_component(vertex, 5, 1), (float)mesh_component(vertex, 6, 1),
+        (float)mesh_component(vertex, 7, 1), (float)mesh_component(vertex, 8, 1)};
   }
   mesh->count = count;
   mesh->mode = mode;
@@ -1084,26 +1087,29 @@ LOVE_NATIVE(new_mesh) {
 }
 
 /* One corner of a mesh triangle, transformed and tinted by the current color. */
-static void mesh_corner(const LoveMesh *mesh, size_t i, LoveMatrix m, float *xy, float *uv,
-                        LoveColor *colors, size_t at) {
+static void mesh_corner(const LoveMesh *mesh, size_t i, LoveMatrix m, float *xy,
+                        float *uv, LoveColor *colors, size_t at) {
   love_graphics_point(m, mesh->xy[i * 2], mesh->xy[i * 2 + 1], xy + at * 2);
   uv[at * 2] = mesh->uv[i * 2];
   uv[at * 2 + 1] = mesh->uv[i * 2 + 1];
   LoveColor c = mesh->colors[i];
-  colors[at] = (LoveColor){c.r * STATE.color.r, c.g * STATE.color.g, c.b * STATE.color.b,
-                           c.a * STATE.color.a};
+  colors[at] = (LoveColor){c.r * STATE.color.r, c.g * STATE.color.g,
+                           c.b * STATE.color.b, c.a * STATE.color.a};
 }
 
-static ZxValue draw_mesh(ZxRuntime *r, const LoveMesh *mesh, const ZxValue *args, size_t n) {
+static ZxValue draw_mesh(ZxRuntime *r, const LoveMesh *mesh, const ZxValue *args,
+                         size_t n) {
   LoveMatrix m = love_matrix_multiply(
       STATE.transform,
-      love_matrix_compose(love_optional(args, n, 1, 0, "draw"), love_optional(args, n, 2, 0, "draw"),
-                          love_optional(args, n, 3, 0, "draw"), love_optional(args, n, 4, 1, "draw"),
-                          love_optional(args, n, 5, love_optional(args, n, 4, 1, "draw"), "draw"),
-                          love_optional(args, n, 6, 0, "draw"), love_optional(args, n, 7, 0, "draw"),
-                          love_optional(args, n, 8, 0, "draw"), love_optional(args, n, 9, 0, "draw")));
+      love_matrix_compose(
+          love_optional(args, n, 1, 0, "draw"), love_optional(args, n, 2, 0, "draw"),
+          love_optional(args, n, 3, 0, "draw"), love_optional(args, n, 4, 1, "draw"),
+          love_optional(args, n, 5, love_optional(args, n, 4, 1, "draw"), "draw"),
+          love_optional(args, n, 6, 0, "draw"), love_optional(args, n, 7, 0, "draw"),
+          love_optional(args, n, 8, 0, "draw"), love_optional(args, n, 9, 0, "draw")));
   size_t triangles = mesh->mode == 2 ? mesh->count / 3 : mesh->count - 2;
-  float *xy = malloc(triangles * 6 * sizeof *xy), *uv = malloc(triangles * 6 * sizeof *uv);
+  float *xy = malloc(triangles * 6 * sizeof *xy),
+        *uv = malloc(triangles * 6 * sizeof *uv);
   LoveColor *colors = malloc(triangles * 3 * sizeof *colors);
   if (!xy || !uv || !colors) {
     zx_error("out of memory");
@@ -1116,7 +1122,8 @@ static ZxValue draw_mesh(ZxRuntime *r, const LoveMesh *mesh, const ZxValue *args
     mesh_corner(mesh, b, m, xy, uv, colors, t * 3 + 1);
     mesh_corner(mesh, c, m, xy, uv, colors, t * 3 + 2);
   }
-  const LoveTexture *texture = love_is_nil(mesh->texture) ? NULL : love_drawable_texture(mesh->texture);
+  const LoveTexture *texture =
+      love_is_nil(mesh->texture) ? NULL : love_drawable_texture(mesh->texture);
   love_graphics_colored_mesh(texture, xy, uv, colors, triangles * 3);
   free(xy);
   free(uv);
