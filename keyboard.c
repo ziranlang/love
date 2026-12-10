@@ -32,6 +32,10 @@ void love_key_set(const char *key, const char *scancode, int down) {
   }
 }
 
+void love_key_clear(void) {
+  memset(keys, 0, sizeof keys);
+}
+
 int love_key_down(const char *key) {
   for (int i = 0; i < KEY_SLOTS; i++) {
     if (keys[i].down && !strcmp(keys[i].key, key)) {

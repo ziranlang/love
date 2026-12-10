@@ -6,6 +6,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 LoveSettings love_settings;
 int love_booted;
 
@@ -164,10 +168,114 @@ static int frame(ZxRuntime *r) {
     love_graphics_present();
   }
   zx_safepoint(r);
+#ifndef __EMSCRIPTEN__
   struct timespec pause = {0, 1000000};
   nanosleep(&pause, NULL);
+#endif
   return 1;
 }
+
+#ifdef __EMSCRIPTEN__
+/* The registry roots the custom step and this guard after love.run returns.
+   Runtime disposal finalizes the guard, cancelling RAF before freeing ZX data. */
+typedef struct {
+  ZxRuntime *runtime;
+  int active;
+} BrowserLoop;
+
+static BrowserLoop *browser_loop;
+
+static void stop_browser_loop(BrowserLoop *loop) {
+  if (loop->active) {
+    loop->active = 0;
+    emscripten_cancel_main_loop();
+    love_window_close();
+  }
+  if (browser_loop == loop) {
+    browser_loop = NULL;
+  }
+}
+
+static void dispose_browser_loop(void *data) {
+  BrowserLoop *loop = data;
+  stop_browser_loop(loop);
+  free(loop);
+}
+
+static void dispose_browser_platform(void *data) {
+  ZxRuntime *runtime = data;
+  if (browser_loop && browser_loop->runtime == runtime) {
+    stop_browser_loop(browser_loop);
+  }
+  love_window_close();
+  love_graphics_stop();
+  love_font_stop();
+  love_window_dispose();
+}
+
+static const ZxClass browser_platform_class = {.name = "LoveBrowserPlatform",
+                                               .finalize = dispose_browser_platform};
+
+void love_browser_register(ZxRuntime *r) {
+  love_set_registry(r, "browser_platform",
+                    zx_userdata(r, &browser_platform_class, r, zx_void()));
+}
+
+static const ZxClass browser_loop_class = {.name = "LoveBrowserLoop",
+                                           .finalize = dispose_browser_loop};
+
+static ZxValue browser_frame(ZxRuntime *r, ZxValue self, const ZxValue *args,
+                             size_t count) {
+  (void)self;
+  (void)args;
+  (void)count;
+  ZxValue step = love_registry(r, "browser_step");
+  if (step.type == ZX_FUNCTION) {
+    ZxValue result = zx_lua_call(r, 0, step, NULL, 0);
+    zx_safepoint(r);
+    return zx_boolean(love_is_nil(result));
+  }
+  return zx_boolean(frame(r));
+}
+
+static void browser_tick(void *data) {
+  BrowserLoop *loop = data;
+  if (!loop->active || !love_window_is_open()) {
+    stop_browser_loop(loop);
+    return;
+  }
+  ZxRuntime *r = loop->runtime;
+  ZxValue result;
+  int ok = zx_protected_call(r, zx_native_closure(r, browser_frame, NULL, 0), NULL, 0,
+                             &result);
+  if (!ok) {
+    char *message = zx_to_utf8(r, zx_lua_tostring(r, result));
+    fprintf(stderr, "love: %s\n", message);
+    free(message);
+  }
+  if (!ok || !zx_lua_truth(result)) {
+    stop_browser_loop(loop);
+    love_set_registry(r, "browser_step", zx_void());
+  }
+}
+
+static void start_browser_loop(ZxRuntime *r, ZxValue step) {
+  if (browser_loop && browser_loop->active) {
+    zx_error("love.run is already running");
+  }
+  love_set_registry(r, "browser_step", step);
+  BrowserLoop *loop = calloc(1, sizeof *loop);
+  if (!loop) {
+    zx_error("out of memory");
+  }
+  loop->runtime = r;
+  loop->active = 1;
+  love_set_registry(r, "browser_loop",
+                    zx_userdata(r, &browser_loop_class, loop, zx_void()));
+  browser_loop = loop;
+  emscripten_set_main_loop_arg(browser_tick, loop, 0, 0);
+}
+#endif
 
 ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t n) {
   (void)self;
@@ -182,6 +290,10 @@ ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t 
   if (custom.type == ZX_FUNCTION) {
     ZxValue step = zx_lua_call(r, 0, custom, NULL, 0);
     if (step.type == ZX_FUNCTION) {
+#ifdef __EMSCRIPTEN__
+      start_browser_loop(r, step);
+      return zx_void();
+#else
       ZxRoots roots = {r->roots, &step, 1};
       r->roots = &roots;
       for (;;) {
@@ -192,6 +304,7 @@ ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t 
         zx_safepoint(r);
       }
       r->roots = roots.parent;
+#endif
     }
     love_window_close();
     return zx_void();
@@ -199,8 +312,12 @@ ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t 
   ZxValue arguments = zx_table(r, 0, 0);
   love_call(r, "load", &arguments, 1, NULL);
   love_timer_step();
+#ifdef __EMSCRIPTEN__
+  start_browser_loop(r, zx_void());
+#else
   while (frame(r)) {
   }
   love_window_close();
+#endif
   return zx_void();
 }

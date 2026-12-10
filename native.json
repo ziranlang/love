@@ -1,6 +1,8 @@
 {
   "register": "zx_love_register",
-  "dependencies": ["math"],
+  "dependencies": [
+    "math"
+  ],
   "lua": {
     "global": "love",
     "open": "love.open",
@@ -11,6 +13,7 @@
       "module.c",
       "run.c",
       "event.c",
+      "window.c",
       "window_x11.c",
       "clipboard_x11.c",
       "graphics.c",
@@ -78,5 +81,33 @@
         "ui_platform.c"
       ]
     }
+  },
+  "web": {
+    "sources": [
+      "module.c",
+      "run.c",
+      "event.c",
+      "window.c",
+      "graphics.c",
+      "shapes.c",
+      "image.c",
+      "font.c",
+      "keyboard.c",
+      "mouse.c",
+      "timer.c",
+      "filesystem.c",
+      "fused.c",
+      "math.c",
+      "system.c",
+      "audio.c",
+      "window_web.c"
+    ],
+    "packages": [],
+    "files": [
+      {
+        "source": "assets/fonts/Vera.ttf",
+        "path": "/ziran/love/Vera.ttf"
+      }
+    ]
   }
 }

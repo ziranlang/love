@@ -64,6 +64,9 @@ LOVE_NATIVE(is_down) {
 LOVE_NATIVE(set_visible) {
   (void)self;
   visible = love_boolean(args, n, 0, 1);
+#ifdef __EMSCRIPTEN__
+  love_window_cursor_visible(visible);
+#endif
   return love_nothing(r);
 }
 

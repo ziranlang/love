@@ -250,14 +250,19 @@ int love_default_nearest(void) {
 
 void love_graphics_start(int width, int height) {
   if (started) {
+    love_graphics_resize(width, height);
     return;
   }
   started = 1;
   surface_width = width;
   surface_height = height;
   program = glCreateProgram();
-  glAttachShader(program, compile(GL_VERTEX_SHADER, vertex_source));
-  glAttachShader(program, compile(GL_FRAGMENT_SHADER, fragment_source));
+  GLuint vertex_shader = compile(GL_VERTEX_SHADER, vertex_source);
+  GLuint fragment_shader = compile(GL_FRAGMENT_SHADER, fragment_source);
+  glAttachShader(program, vertex_shader);
+  glAttachShader(program, fragment_shader);
+  glDeleteShader(vertex_shader);
+  glDeleteShader(fragment_shader);
   glLinkProgram(program);
   GLint ok = 0;
   glGetProgramiv(program, GL_LINK_STATUS, &ok);
@@ -457,6 +462,29 @@ typedef struct {
 
 static Layer layers[16];
 static int layer_depth;
+
+void love_graphics_stop(void) {
+  vertex_count = 0;
+  if (started) {
+    for (size_t i = 0; i < sizeof layers / sizeof *layers; i++) {
+      glDeleteFramebuffers(1, &layers[i].framebuffer);
+      love_texture_destroy(&layers[i].texture);
+    }
+    love_texture_destroy(&white);
+    glDeleteBuffers(1, &vertex_buffer);
+    glDeleteVertexArrays(1, &vertex_array);
+    glDeleteProgram(program);
+  }
+  free(vertices);
+  vertices = NULL;
+  vertex_capacity = 0;
+  batch_texture = current_framebuffer = 0;
+  vertex_buffer = vertex_array = program = 0;
+  canvas_texture = NULL;
+  memset(layers, 0, sizeof layers);
+  layer_depth = 0;
+  started = 0;
+}
 
 void love_graphics_layer_begin(void) {
   if (layer_depth == (int)(sizeof layers / sizeof *layers)) {

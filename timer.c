@@ -2,6 +2,11 @@
 
 #include <time.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <math.h>
+#endif
+
 static double start_time, last_step, delta, fps_time, average;
 static int frames, fps;
 
@@ -76,8 +81,12 @@ LOVE_NATIVE(timer_sleep) {
   (void)self;
   double seconds = love_number(args, n, 0, "sleep");
   if (seconds > 0) {
+#ifdef __EMSCRIPTEN__
+    emscripten_sleep((unsigned)ceil(seconds * 1000));
+#else
     struct timespec t = {(time_t)seconds, (long)((seconds - (time_t)seconds) * 1e9)};
     nanosleep(&t, NULL);
+#endif
   }
   return love_nothing(r);
 }

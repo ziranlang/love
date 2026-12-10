@@ -72,6 +72,10 @@ extern int love_booted;
 
 int love_window_open(const LoveSettings *);
 void love_window_close(void);
+#ifdef __EMSCRIPTEN__
+void love_browser_register(ZxRuntime *);
+void love_window_dispose(void);
+#endif
 int love_window_is_open(void);
 void love_window_present(void);
 void love_window_size(int *width, int *height);
@@ -81,6 +85,10 @@ int love_window_has_focus(void);
 void love_window_set_size(int width, int height, const LoveSettings *);
 #ifndef __ANDROID__
 void love_window_set_cursor(int system);
+int love_window_set_fullscreen(int enabled);
+int love_window_fullscreen(void);
+void love_window_desktop_size(int *width, int *height);
+void love_window_message_box(const char *title, const char *message);
 #endif
 
 /* Events */
@@ -93,6 +101,10 @@ void love_event_clear(ZxRuntime *);
 
 void love_key_set(const char *key, const char *scancode, int down);
 int love_key_down(const char *key);
+void love_key_clear(void);
+#ifdef __EMSCRIPTEN__
+void love_window_cursor_visible(int visible);
+#endif
 /* Shows or hides the on-screen keyboard where the platform has one. */
 void love_window_text_input(int enabled);
 /* Clipboard text as allocated UTF-8 or NULL; writing takes ownership. */
@@ -118,6 +130,8 @@ typedef struct {
 } LoveTexture;
 
 void love_graphics_start(int width, int height);
+void love_graphics_stop(void);
+void love_font_stop(void);
 void love_graphics_begin_frame(void);
 void love_graphics_present(void);
 void love_graphics_flush(void);

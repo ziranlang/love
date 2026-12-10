@@ -33,6 +33,24 @@ end
 TypeScript programs import `love.ts`, assign callbacks on `open()` and call
 `run()`.
 
+## Browser host
+
+Build the same Lua entry with `./ziran build game/main.lua --target web`.
+The browser package executes its ZX image in the C/Wasm core. The C game loop
+uses animation frames; coroutine stacks and protected errors remain in that core.
+The WebGL2 window supports keyboard, mouse, Unicode text input, resize and
+close/reopen. Closing a window retains its graphics context for existing images
+and fonts; runtime disposal cancels the loop and releases the context.
+
+The provider bundles the original LÖVE 11.5 Bitstream Vera Sans font and its
+redistribution terms. Text uses the same C font metrics, rasterizer and atlas as
+the native host. WebP decoding and clipboard operations await browser APIs;
+clipboard permission or focus failures raise protected Lua errors.
+
+Browser game-file packaging, persistent saves, touch and the `love/ui` host are
+still pending. Browser save files currently live in memory for that instance.
+Fullscreen and clipboard access are subject to browser permissions and user gestures.
+
 ## Implemented
 
 | Module | Functions |

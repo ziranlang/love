@@ -1,8 +1,8 @@
 #include "love.h"
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 #include <fontconfig/fontconfig.h>
-#else
+#elif defined(__ANDROID__)
 #include <dirent.h>
 #endif
 #include <fcntl.h>
@@ -57,6 +57,9 @@ static void font_finalize(void *data) {
   }
   free(font->pages);
   free(font->glyphs);
+  for (int i = 0; i < font->fallback_count; i++) {
+    font_finalize(font->fallbacks[i]);
+  }
   free(font->fallbacks);
   if (!font->shared_file) {
     free(font->file);
@@ -66,7 +69,11 @@ static void font_finalize(void *data) {
 
 const ZxClass love_font_class = {.name = "Font", .finalize = font_finalize};
 
-#ifdef __ANDROID__
+#ifdef __EMSCRIPTEN__
+static char *default_font_path(void) {
+  return strdup("/ziran/love/Vera.ttf");
+}
+#elif defined(__ANDROID__)
 static char *default_font_path(void) {
   static const char *const candidates[] = {"/system/fonts/Roboto-Regular.ttf",
                                            "/system/fonts/DroidSans.ttf", NULL};
@@ -268,7 +275,7 @@ static void add_fallback(LoveFont *font, LoveFont *fallback) {
   font->fallbacks[font->fallback_count++] = fallback;
 }
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 static SystemFile *covering_file(uint32_t codepoint) {
   FcPattern *pattern = FcPatternCreate();
   FcCharSet *charset = FcCharSetCreate();
@@ -293,7 +300,7 @@ static SystemFile *covering_file(uint32_t codepoint) {
   FcPatternDestroy(pattern);
   return file && stbtt_FindGlyphIndex(&file->face, (int)codepoint) ? file : NULL;
 }
-#else
+#elif defined(__ANDROID__)
 static char **android_fonts;
 static size_t android_font_count;
 
@@ -353,6 +360,11 @@ static SystemFile *covering_file(uint32_t codepoint) {
     }
   }
   return NULL;
+}
+#else
+static SystemFile *covering_file(uint32_t codepoint) {
+  SystemFile *file = system_file("/ziran/love/Vera.ttf", 0);
+  return file && stbtt_FindGlyphIndex(&file->face, (int)codepoint) ? file : NULL;
 }
 #endif
 
@@ -685,7 +697,27 @@ typedef struct {
 static SystemFont *system_fonts;
 static size_t system_font_count, system_font_capacity;
 
-#ifndef __ANDROID__
+void love_font_stop(void) {
+  for (size_t i = 0; i < system_font_count; i++) {
+    font_finalize(system_fonts[i].font);
+    free(system_fonts[i].families);
+  }
+  free(system_fonts);
+  system_fonts = NULL;
+  system_font_count = system_font_capacity = 0;
+  for (size_t i = 0; i < system_file_count; i++) {
+    SystemFile *file = &system_files[i];
+    if (file->bytes) {
+      munmap(file->bytes, file->length);
+    }
+    free(file->path);
+  }
+  free(system_files);
+  system_files = NULL;
+  system_file_count = system_file_capacity = 0;
+}
+
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 static const char *generic_family(const char *name) {
   if (!strcmp(name, "system-ui") || !strcmp(name, "ui-sans-serif") ||
       !strcmp(name, "-apple-system") || !strcmp(name, "BlinkMacSystemFont")) {
@@ -749,7 +781,7 @@ static LoveFont *open_system_font(const char *families, int size, int weight,
   font->oblique = italic && slant == FC_SLANT_ROMAN;
   return font;
 }
-#else
+#elif defined(__ANDROID__)
 static LoveFont *open_system_font(const char *families, int size, int weight,
                                   int italic) {
   (void)families;
@@ -772,6 +804,44 @@ static LoveFont *open_system_font(const char *families, int size, int weight,
   LoveFont *font = system_font_from(file, size);
   font->embolden = bold && !exact;
   font->oblique = italic && !exact;
+  return font;
+}
+#else
+static LoveFont *open_system_font(const char *families, int size, int weight,
+                                  int italic) {
+  /* Browsers do not expose system font bytes to the C rasterizer. */
+  int available = !families || !*families;
+  char *list = strdup(families ? families : "");
+  if (!list) {
+    zx_error("out of memory");
+  }
+  char *next;
+  for (char *name = strtok_r(list, ",", &next); name;
+       name = strtok_r(NULL, ",", &next)) {
+    while (*name == ' ' || *name == '\"' || *name == '\'') {
+      name++;
+    }
+    char *end = name + strlen(name);
+    while (end > name && (end[-1] == ' ' || end[-1] == '\"' || end[-1] == '\'')) {
+      *--end = 0;
+    }
+    if (!strcmp(name, "sans-serif") || !strcmp(name, "system-ui") ||
+        !strcmp(name, "Bitstream Vera Sans")) {
+      available = 1;
+      break;
+    }
+  }
+  free(list);
+  if (!available) {
+    zx_error("love: browser font bytes are unavailable for %s", families);
+  }
+  SystemFile *file = system_file("/ziran/love/Vera.ttf", 0);
+  if (!file) {
+    zx_error("love: the bundled default font could not be loaded");
+  }
+  LoveFont *font = system_font_from(file, size);
+  font->embolden = weight >= 600;
+  font->oblique = italic;
   return font;
 }
 #endif

@@ -186,7 +186,13 @@ LOVE_NATIVE(love_open) {
     zx_table_set(r, love, love_text(r, "_version_major"), version[0]);
     zx_table_set(r, love, love_text(r, "_version_minor"), version[1]);
     zx_table_set(r, love, love_text(r, "_version_revision"), version[2]);
+#ifdef __EMSCRIPTEN__
+    zx_table_set(r, love, love_text(r, "_os"), love_text(r, "Web"));
+#elif defined(__ANDROID__)
+    zx_table_set(r, love, love_text(r, "_os"), love_text(r, "Android"));
+#else
     zx_table_set(r, love, love_text(r, "_os"), love_text(r, "Linux"));
+#endif
     zx_table_set(r, love, love_text(r, "_tao"), zx_boolean(1));
     zx_table_set(r, love, love_text(r, "getVersion"),
                  zx_native_closure(r, love_get_version, NULL, 0));
@@ -216,6 +222,9 @@ void love_ui_register(ZxRuntime *) __attribute__((weak));
 
 void zx_love_register(ZxRuntime *r, void *platform) {
   (void)platform;
+#ifdef __EMSCRIPTEN__
+  love_browser_register(r);
+#endif
   zx_register_native(r, "love.open", love_open);
   zx_register_native(r, "love.run", love_run_native);
   zx_register_native(r, "love.getVersion", love_get_version);

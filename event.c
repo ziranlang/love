@@ -1,5 +1,9 @@
 #include "love.h"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -113,6 +117,9 @@ LOVE_NATIVE(event_wait) {
     if (!love_window_is_open()) {
       return zx_void();
     }
+#ifdef __EMSCRIPTEN__
+    emscripten_sleep(0);
+#endif
   }
   return pack;
 }

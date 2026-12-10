@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "ziran/audio": "c91f09cde8300579bb9692525a5edacea2bf1b15",
+    "ziran/audio": "8a509b0c834bfffc4073244eaa82a5ad81ce54f4",
     "ziran/math": "34546cca1f4e427d110a51d319c9c14d30db6d35"
   },
   "hosts": {
@@ -24,7 +24,10 @@
       "love.h",
       "love_ui.h",
       "vendor/stb_image.h",
-      "vendor/stb_truetype.h"
+      "vendor/stb_truetype.h",
+      "assets/fonts/Vera.ttf",
+      "assets/fonts/LICENSE-Vera.txt",
+      "assets/fonts/README.md"
     ]
   }
 }

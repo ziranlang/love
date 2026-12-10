@@ -1,18 +1,44 @@
 #include "love.h"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#else
 #include <spawn.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifndef __EMSCRIPTEN__
 extern char **environ;
+#else
+EM_JS_DEPS(love_web_system_dependencies, "$stringToNewUTF8,$UTF8ToString");
+
+// clang-format off
+EM_JS(int, browser_processors, (), { return navigator.hardwareConcurrency || 1; });
+EM_JS(int, browser_open_url, (const char *url), {
+  const opened = window.open(UTF8ToString(url), '_blank');
+  if (opened) opened.opener = null;
+  return !!opened;
+});
+EM_JS(char *, browser_locale, (int index), {
+  const languages = navigator.languages;
+  return index < languages.length ? stringToNewUTF8(languages[index]) : 0;
+});
+EM_JS(void, browser_vibrate, (double seconds), {
+  if (navigator.vibrate) navigator.vibrate(Math.max(0, seconds * 1000));
+});
+// clang-format on
+#endif
 
 LOVE_NATIVE(get_os) {
   (void)self;
   (void)args;
   (void)n;
-#ifdef __ANDROID__
+#ifdef __EMSCRIPTEN__
+  return love_text(r, "Web");
+#elif defined(__ANDROID__)
   return love_text(r, "Android");
 #else
   return love_text(r, "Linux");
@@ -24,13 +50,22 @@ LOVE_NATIVE(get_processor_count) {
   (void)self;
   (void)args;
   (void)n;
+#ifdef __EMSCRIPTEN__
+  long count = browser_processors();
+#else
   long count = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
   return zx_number(count > 0 ? (double)count : 1);
 }
 
 LOVE_NATIVE(open_url) {
   (void)self;
-#ifdef __ANDROID__
+#ifdef __EMSCRIPTEN__
+  char *url = love_string(r, args, n, 0, NULL, "openURL");
+  int ok = browser_open_url(url);
+  free(url);
+  return zx_boolean(ok);
+#elif defined(__ANDROID__)
   char *url = love_string(r, args, n, 0, NULL, "openURL");
   int ok = love_android_open_url(url);
   free(url);
@@ -51,6 +86,16 @@ LOVE_NATIVE(get_preferred_locales) {
   (void)args;
   (void)n;
   ZxValue locales = zx_table(r, 1, 0);
+#ifdef __EMSCRIPTEN__
+  for (int i = 0;; i++) {
+    char *locale = browser_locale(i);
+    if (!locale) {
+      break;
+    }
+    zx_table_set(r, locales, zx_number(i + 1), love_text(r, locale));
+    free(locale);
+  }
+#else
   const char *lang = getenv("LC_ALL");
   if (!lang || !*lang) {
     lang = getenv("LC_MESSAGES");
@@ -69,6 +114,7 @@ LOVE_NATIVE(get_preferred_locales) {
     }
     zx_table_set(r, locales, zx_number(1), love_text(r, locale));
   }
+#endif
   return locales;
 }
 
@@ -82,8 +128,12 @@ LOVE_NATIVE(get_power_info) {
 
 LOVE_NATIVE(vibrate) {
   (void)self;
+#ifdef __EMSCRIPTEN__
+  browser_vibrate(love_optional(args, n, 0, 0.5, "vibrate"));
+#else
   (void)args;
   (void)n;
+#endif
   return love_nothing(r);
 }
 

@@ -61,7 +61,38 @@ const LoveTexture *love_drawable_texture(ZxValue value) {
   return love_canvas_texture(value);
 }
 
-#ifdef LOVE_WEBP
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+
+// clang-format off
+EM_ASYNC_JS(unsigned char *, decode_webp_browser,
+            (const unsigned char *bytes, size_t length, int *width, int *height), {
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(new Blob([HEAPU8.slice(bytes, bytes + length)], {type: 'image/webp'}));
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    const result = _malloc(pixels.length);
+    if (!result) return 0;
+    HEAPU8.set(pixels, result);
+    HEAP32[width / 4] = bitmap.width;
+    HEAP32[height / 4] = bitmap.height;
+    return result;
+  } catch (error) {
+    return 0;
+  } finally {
+    if (bitmap) bitmap.close();
+  }
+});
+// clang-format on
+
+static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int *width,
+                                  int *height) {
+  return decode_webp_browser(bytes, length, width, height);
+}
+#elif defined(LOVE_WEBP)
 static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int *width,
                                   int *height) {
   if (!WebPGetInfo(bytes, length, width, height)) {
@@ -80,7 +111,7 @@ static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int
 
 static unsigned char *decode_bytes(const unsigned char *bytes, size_t length,
                                    int *width, int *height, const char **reason) {
-#ifdef LOVE_WEBP
+#if defined(LOVE_WEBP) || defined(__EMSCRIPTEN__)
   if (length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4)) {
     *reason = "invalid WebP image";
     return decode_webp(bytes, length, width, height);

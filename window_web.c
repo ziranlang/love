@@ -1,0 +1,732 @@
+#include "love.h"
+
+#include <ctype.h>
+#include <emscripten.h>
+#include <emscripten/html5.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define LOVE_CANVAS "#ziran-love-canvas"
+
+typedef enum {
+  WEB_KEY,
+  WEB_MOUSE,
+  WEB_WHEEL,
+  WEB_FOCUS,
+  WEB_MOUSE_FOCUS,
+  WEB_RESIZE,
+  WEB_TEXT
+} WebEventType;
+
+typedef struct WebEvent WebEvent;
+
+struct WebEvent {
+  WebEvent *next;
+  WebEventType type;
+  double values[6];
+  char key[32], scancode[32];
+  char *text;
+};
+
+typedef struct {
+  char key[32], scancode[32];
+  int down;
+} WebKey;
+
+static WebEvent *first_event, *last_event;
+static WebKey keys[128];
+static EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context;
+static int open, focused, window_width, window_height;
+static unsigned mouse_buttons;
+static double pointer_x, pointer_y;
+
+/* DOM callbacks queue host data. Only love_window_pump creates ZX values,
+   inside the runtime's protected frame call. */
+static WebEvent *queue_event(WebEventType type) {
+  WebEvent *event = calloc(1, sizeof *event);
+  if (!event) {
+    abort();
+  }
+  event->type = type;
+  if (last_event) {
+    last_event->next = event;
+  } else {
+    first_event = event;
+  }
+  last_event = event;
+  return event;
+}
+
+EMSCRIPTEN_KEEPALIVE void love_web_text(const char *text) {
+  if (open && text && *text) {
+    queue_event(WEB_TEXT)->text = strdup(text);
+  }
+}
+
+EM_JS_DEPS(love_web_text_dependencies,
+           "$withStackSave,$stringToUTF8OnStack,$UTF8ToString");
+
+// clang-format off
+EM_JS(int, create_canvas, (int width, int height, const char *title), {
+  if (document.getElementById('ziran-love-canvas')) {
+    return 0;
+  }
+  // Keep the context and its textures across love.window.close/setMode.
+  const canvas = Module.zxLoveCanvas || document.createElement('canvas');
+  delete Module.zxLoveCanvas;
+  canvas.id = 'ziran-love-canvas';
+  canvas.width = width;
+  canvas.height = height;
+  canvas.tabIndex = 0;
+  canvas.style.cssText = 'display:block;max-width:100%;touch-action:none;outline:none';
+  canvas.style.width = width + 'px';
+  canvas.style.height = 'auto';
+  const input = document.createElement('textarea');
+  input.setAttribute('aria-label', 'Game text input');
+  input.setAttribute('autocapitalize', 'off');
+  input.setAttribute('autocomplete', 'off');
+  input.spellcheck = false;
+  input.style.cssText =
+      'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  const state = {
+    canvas,
+    input,
+    textInput : true,
+    cursorVisible : true,
+    cursor : 'default',
+    listeners : []
+  };
+  const listen = (target, name, handler) => {
+    target.addEventListener(name, handler);
+    state.listeners.push([ target, name, handler ]);
+  };
+  listen(
+      canvas, 'pointerdown',
+      () => { (state.textInput ? input : canvas).focus({preventScroll : true}); });
+  listen(canvas, 'contextmenu', event => event.preventDefault());
+  listen(
+      input, 'input', event => {
+        if (event.isComposing) {
+          return;
+        }
+        if (input.value) {
+          withStackSave(
+              () => { Module._love_web_text(stringToUTF8OnStack(input.value)); });
+          input.value = "";
+        }
+      });
+  document.body.append(canvas, input);
+  state.previousTitle = document.title;
+  document.title = UTF8ToString(title);
+  Module.zxLoveWindow = state;
+  return 1;
+});
+// clang-format on
+
+// clang-format off
+EM_JS(void, destroy_canvas, (), {
+  const state = Module.zxLoveWindow;
+  if (!state) {
+    return;
+  }
+  for (const[target, name, handler] of state.listeners) {
+    target.removeEventListener(name, handler);
+  }
+  state.canvas.remove();
+  Module.zxLoveCanvas = state.canvas;
+  state.input.remove();
+  document.title = state.previousTitle;
+  delete Module.zxLoveWindow;
+});
+// clang-format on
+
+// clang-format off
+EM_JS(int, input_focused, (), {
+  const state = Module.zxLoveWindow;
+  return !!state && document.hasFocus() &&
+         (document.activeElement === state.canvas ||
+                                      document.activeElement === state.input);
+});
+// clang-format on
+
+// clang-format off
+EM_JS(int, text_input_enabled, (), { return !!Module.zxLoveWindow ?.textInput; });
+// clang-format on
+
+// clang-format off
+EM_JS(void, point_in_canvas, (double x, double y, double *point), {
+  const canvas = Module.zxLoveWindow.canvas;
+  const rect = canvas.getBoundingClientRect();
+  HEAPF64[point / 8] = (x - rect.left) * canvas.width / rect.width;
+  HEAPF64[point / 8 + 1] = (y - rect.top) * canvas.height / rect.height;
+});
+// clang-format on
+
+static const char *scan_name(const char *code, char out[32]) {
+  if (!strncmp(code, "Key", 3) && strlen(code) == 4) {
+    out[0] = (char)tolower((unsigned char)code[3]);
+    out[1] = 0;
+    return out;
+  }
+  if (!strncmp(code, "Digit", 5) && strlen(code) == 6) {
+    out[0] = code[5];
+    out[1] = 0;
+    return out;
+  }
+
+  static const struct {
+    const char *code, *name;
+  } names[] = {{"ArrowUp", "up"},
+               {"ArrowDown", "down"},
+               {"ArrowLeft", "left"},
+               {"ArrowRight", "right"},
+               {"Enter", "return"},
+               {"Escape", "escape"},
+               {"Space", "space"},
+               {"Backspace", "backspace"},
+               {"Tab", "tab"},
+               {"Delete", "delete"},
+               {"Insert", "insert"},
+               {"Home", "home"},
+               {"End", "end"},
+               {"PageUp", "pageup"},
+               {"PageDown", "pagedown"},
+               {"ShiftLeft", "lshift"},
+               {"ShiftRight", "rshift"},
+               {"ControlLeft", "lctrl"},
+               {"ControlRight", "rctrl"},
+               {"AltLeft", "lalt"},
+               {"AltRight", "ralt"},
+               {"MetaLeft", "lgui"},
+               {"MetaRight", "rgui"},
+               {"CapsLock", "capslock"},
+               {"NumLock", "numlock"},
+               {"ScrollLock", "scrolllock"},
+               {"Pause", "pause"},
+               {"PrintScreen", "printscreen"},
+               {"ContextMenu", "application"},
+               {"Minus", "-"},
+               {"Equal", "="},
+               {"BracketLeft", "["},
+               {"BracketRight", "]"},
+               {"Backslash", "backslash"},
+               {"Semicolon", ";"},
+               {"Quote", "'"},
+               {"Backquote", "`"},
+               {"Comma", ","},
+               {"Period", "."},
+               {"Slash", "/"},
+               {"NumpadEnter", "kpenter"},
+               {"NumpadAdd", "kp+"},
+               {"NumpadSubtract", "kp-"},
+               {"NumpadMultiply", "kp*"},
+               {"NumpadDivide", "kp/"},
+               {"NumpadDecimal", "kp."}};
+
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+    if (!strcmp(code, names[i].code)) {
+      return names[i].name;
+    }
+  }
+  if (!strncmp(code, "Numpad", 6) && strlen(code) == 7 &&
+      isdigit((unsigned char)code[6])) {
+    snprintf(out, 32, "kp%c", code[6]);
+    return out;
+  }
+  if (code[0] == 'F' && atoi(code + 1) >= 1 && atoi(code + 1) <= 24) {
+    snprintf(out, 32, "f%d", atoi(code + 1));
+    return out;
+  }
+  return "unknown";
+}
+
+static void queue_key(const char *key, const char *scan, int down, int repeat) {
+  WebEvent *event = queue_event(WEB_KEY);
+  snprintf(event->key, sizeof event->key, "%s", key);
+  snprintf(event->scancode, sizeof event->scancode, "%s", scan);
+  event->values[0] = down;
+  event->values[1] = repeat;
+}
+
+static bool key_event(int type, const EmscriptenKeyboardEvent *event, void *unused) {
+  (void)unused;
+  int down = type == EMSCRIPTEN_EVENT_KEYDOWN;
+  WebKey *slot = NULL;
+  char scan_buffer[32], key_buffer[32];
+  const char *scan = scan_name(event->code, scan_buffer);
+  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+    if (keys[i].down && !strcmp(keys[i].scancode, scan)) {
+      slot = &keys[i];
+      break;
+    }
+  }
+  if (!input_focused() && !slot) {
+    return false;
+  }
+  if (!slot && down) {
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+      if (!keys[i].down) {
+        slot = &keys[i];
+        break;
+      }
+    }
+  }
+  const char *key = scan;
+  if (slot && slot->down) {
+    key = slot->key;
+  } else if (strlen(event->key) == 1 && strncmp(scan, "kp", 2)) {
+    key_buffer[0] = (char)tolower((unsigned char)event->key[0]);
+    key_buffer[1] = 0;
+    key = !strcmp(key_buffer, " ") ? "space" : key_buffer;
+  }
+  queue_key(key, scan, down, event->repeat);
+  if (slot) {
+    if (!slot->down) {
+      snprintf(slot->key, sizeof slot->key, "%s", key);
+      snprintf(slot->scancode, sizeof slot->scancode, "%s", scan);
+    }
+    slot->down = down;
+  }
+  /* The hidden textarea receives normal input and IME composition. */
+  return !text_input_enabled() && !event->ctrlKey && !event->metaKey;
+}
+
+static bool focus_event(int type, const EmscriptenFocusEvent *event, void *unused) {
+  (void)type;
+  (void)event;
+  (void)unused;
+  int active = input_focused();
+  if (focused != active) {
+    focused = active;
+    queue_event(WEB_FOCUS)->values[0] = focused;
+  }
+  if (!focused) {
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+      if (keys[i].down) {
+        queue_key(keys[i].key, keys[i].scancode, 0, 0);
+        keys[i].down = 0;
+      }
+    }
+    for (int i = 1; i <= 5; i++) {
+      if (mouse_buttons & (1u << i)) {
+        WebEvent *release = queue_event(WEB_MOUSE);
+        release->values[0] = pointer_x;
+        release->values[1] = pointer_y;
+        release->values[4] = i;
+      }
+    }
+    mouse_buttons = 0;
+  }
+  return false;
+}
+
+static bool mouse_event(int type, const EmscriptenMouseEvent *event, void *unused) {
+  (void)unused;
+  double point[2];
+  point_in_canvas(event->clientX, event->clientY, point);
+  if (type == EMSCRIPTEN_EVENT_MOUSEENTER || type == EMSCRIPTEN_EVENT_MOUSELEAVE) {
+    queue_event(WEB_MOUSE_FOCUS)->values[0] = type == EMSCRIPTEN_EVENT_MOUSEENTER;
+    return false;
+  }
+  int button = event->button == 1 ? 3 : event->button == 2 ? 2 : event->button + 1;
+  int down = type == EMSCRIPTEN_EVENT_MOUSEDOWN;
+  if (type == EMSCRIPTEN_EVENT_MOUSEUP && !(mouse_buttons & (1u << button))) {
+    return false;
+  }
+  WebEvent *queued = queue_event(WEB_MOUSE);
+  queued->values[0] = pointer_x = point[0];
+  queued->values[1] = pointer_y = point[1];
+  queued->values[4] = type == EMSCRIPTEN_EVENT_MOUSEMOVE ? 0 : button;
+  queued->values[5] = down;
+  if (down) {
+    mouse_buttons |= 1u << button;
+  } else if (type == EMSCRIPTEN_EVENT_MOUSEUP) {
+    mouse_buttons &= ~(1u << button);
+  }
+  return false;
+}
+
+static bool wheel_event(int type, const EmscriptenWheelEvent *event, void *unused) {
+  (void)type;
+  (void)unused;
+  double unit = event->deltaMode == DOM_DELTA_PIXEL  ? 100
+                : event->deltaMode == DOM_DELTA_LINE ? 3
+                                                     : 1;
+  WebEvent *queued = queue_event(WEB_WHEEL);
+  queued->values[0] = -event->deltaX / unit;
+  queued->values[1] = -event->deltaY / unit;
+  return true;
+}
+
+static void resize(int width, int height) {
+  if (width <= 0 || height <= 0 || (width == window_width && height == window_height)) {
+    return;
+  }
+  window_width = width;
+  window_height = height;
+  emscripten_set_canvas_element_size(LOVE_CANVAS, width, height);
+  // clang-format off
+  EM_ASM(
+      {
+        const canvas = Module.zxLoveWindow.canvas;
+        canvas.style.width = $0 + 'px';
+      },
+      width, height);
+  // clang-format on
+  WebEvent *event = queue_event(WEB_RESIZE);
+  event->values[0] = width;
+  event->values[1] = height;
+}
+
+// clang-format off
+EM_JS(int, viewport_width, (), { return innerWidth; });
+EM_JS(int, viewport_height, (), { return innerHeight; });
+// clang-format on
+
+static bool resize_event(int type, const EmscriptenUiEvent *event, void *unused) {
+  (void)type;
+  (void)event;
+  (void)unused;
+  if (love_settings.resizable || love_window_fullscreen()) {
+    resize(viewport_width(), viewport_height());
+  }
+  return false;
+}
+
+int love_window_set_fullscreen(int enabled) {
+  EMSCRIPTEN_RESULT result = enabled ? emscripten_request_fullscreen(LOVE_CANVAS, true)
+                                     : emscripten_exit_fullscreen();
+  return result == EMSCRIPTEN_RESULT_SUCCESS || result == EMSCRIPTEN_RESULT_DEFERRED;
+}
+
+int love_window_fullscreen(void) {
+  // clang-format off
+  return EM_ASM_INT(
+      { return document.fullscreenElement === Module.zxLoveWindow ?.canvas; });
+  // clang-format on
+}
+
+int love_window_open(const LoveSettings *settings) {
+  if (open) {
+    return 1;
+  }
+  window_width = settings->width > 0 ? settings->width : 800;
+  window_height = settings->height > 0 ? settings->height : 600;
+  if (!create_canvas(window_width, window_height, settings->title)) {
+    return 0;
+  }
+  EmscriptenWebGLContextAttributes attributes;
+  emscripten_webgl_init_context_attributes(&attributes);
+  attributes.majorVersion = 2;
+  attributes.alpha = false;
+  attributes.depth = false;
+  attributes.stencil = true;
+  attributes.antialias = settings->msaa > 0;
+  if (!context) {
+    context = emscripten_webgl_create_context(LOVE_CANVAS, &attributes);
+  }
+  if (context <= 0 ||
+      emscripten_webgl_make_context_current(context) != EMSCRIPTEN_RESULT_SUCCESS) {
+    if (context > 0) {
+      emscripten_webgl_destroy_context(context);
+    }
+    context = 0;
+    destroy_canvas();
+    return 0;
+  }
+  open = 1;
+  emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false,
+                                  key_event);
+  emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false,
+                                key_event);
+  emscripten_set_focusin_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false,
+                                  focus_event);
+  emscripten_set_focusout_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false,
+                                   focus_event);
+  emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false,
+                               focus_event);
+  emscripten_set_mousedown_callback(LOVE_CANVAS, NULL, false, mouse_event);
+  emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false,
+                                  mouse_event);
+  emscripten_set_mousemove_callback(LOVE_CANVAS, NULL, false, mouse_event);
+  emscripten_set_mouseenter_callback(LOVE_CANVAS, NULL, false, mouse_event);
+  emscripten_set_mouseleave_callback(LOVE_CANVAS, NULL, false, mouse_event);
+  emscripten_set_wheel_callback(LOVE_CANVAS, NULL, false, wheel_event);
+  emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false,
+                                 resize_event);
+  if (settings->fullscreen) {
+    love_window_set_fullscreen(1);
+  }
+  return 1;
+}
+
+void love_window_close(void) {
+  if (!open) {
+    return;
+  }
+  open = 0;
+  emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
+  emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
+  emscripten_set_focusin_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
+  emscripten_set_focusout_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
+  emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false, NULL);
+  emscripten_set_mousedown_callback(LOVE_CANVAS, NULL, false, NULL);
+  emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false, NULL);
+  emscripten_set_mousemove_callback(LOVE_CANVAS, NULL, false, NULL);
+  emscripten_set_mouseenter_callback(LOVE_CANVAS, NULL, false, NULL);
+  emscripten_set_mouseleave_callback(LOVE_CANVAS, NULL, false, NULL);
+  emscripten_set_wheel_callback(LOVE_CANVAS, NULL, false, NULL);
+  emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false, NULL);
+  if (love_window_fullscreen()) {
+    emscripten_exit_fullscreen();
+  }
+  destroy_canvas();
+  while (first_event) {
+    WebEvent *event = first_event;
+    first_event = event->next;
+    free(event->text);
+    free(event);
+  }
+  last_event = NULL;
+  love_key_clear();
+  memset(keys, 0, sizeof keys);
+  for (int i = 1; i <= 5; i++) {
+    love_mouse_set_button(i, 0);
+  }
+  mouse_buttons = 0;
+  focused = 0;
+  love_booted = 0;
+}
+
+/* The runtime guard owns final destruction, including a closed window. */
+void love_window_dispose(void) {
+  love_window_close();
+  if (context) {
+    emscripten_webgl_destroy_context(context);
+    context = 0;
+  }
+  // clang-format off
+  EM_ASM({ delete Module.zxLoveCanvas; });
+  // clang-format on
+}
+
+int love_window_is_open(void) {
+  return open;
+}
+
+int love_window_has_focus(void) {
+  return focused;
+}
+
+void love_window_present(void) { /* The browser presents after the RAF callback. */
+}
+
+void love_window_size(int *width, int *height) {
+  *width = window_width;
+  *height = window_height;
+}
+
+void love_window_set_title(const char *title) {
+  // clang-format off
+  EM_ASM(
+      {
+        if (Module.zxLoveWindow) {
+          document.title = UTF8ToString($0);
+        }
+      },
+      title);
+  // clang-format on
+}
+
+void love_window_set_size(int width, int height, const LoveSettings *settings) {
+  resize(width, height);
+  if (settings->fullscreen != love_window_fullscreen()) {
+    love_window_set_fullscreen(settings->fullscreen);
+  }
+}
+
+void love_window_desktop_size(int *width, int *height) {
+  // clang-format off
+  *width = EM_ASM_INT({ return screen.width; });
+  // clang-format on
+  // clang-format off
+  *height = EM_ASM_INT({ return screen.height; });
+  // clang-format on
+}
+
+void love_window_message_box(const char *title, const char *message) {
+  // clang-format off
+  EM_ASM({ alert(UTF8ToString($0) + '\n\n' + UTF8ToString($1)); }, title, message);
+  // clang-format on
+}
+
+void love_window_text_input(int enabled) {
+  // clang-format off
+  EM_ASM(
+      {
+        const state = Module.zxLoveWindow;
+        if (!state) {
+          return;
+        }
+        state.textInput = !!$0;
+        if (document.activeElement === state.canvas ||
+                                        document.activeElement === state.input) {
+          (state.textInput ? state.input : state.canvas).focus({preventScroll : true});
+        }
+      },
+      enabled);
+  // clang-format on
+}
+
+void love_window_set_cursor(int system) {
+  static const char *const cursors[] = {"default",     "text",        "wait",
+                                        "crosshair",   "progress",    "nwse-resize",
+                                        "nesw-resize", "ew-resize",   "ns-resize",
+                                        "move",        "not-allowed", "pointer"};
+  const char *cursor = system >= 0 && system < (int)(sizeof cursors / sizeof *cursors)
+                           ? cursors[system]
+                           : "default";
+  // clang-format off
+  EM_ASM(
+      {
+        const state = Module.zxLoveWindow;
+        if (!state) {
+          return;
+        }
+        state.cursor = UTF8ToString($0);
+        state.canvas.style.cursor = state.cursorVisible ? state.cursor : 'none';
+      },
+      cursor);
+  // clang-format on
+}
+
+void love_window_cursor_visible(int visible) {
+  // clang-format off
+  EM_ASM(
+      {
+        const state = Module.zxLoveWindow;
+        if (!state) {
+          return;
+        }
+        state.cursorVisible = !!$0;
+        state.canvas.style.cursor = state.cursorVisible ? state.cursor : 'none';
+      },
+      visible);
+  // clang-format on
+}
+
+void love_window_pump(ZxRuntime *r) {
+  while (first_event) {
+    WebEvent *event = first_event;
+    first_event = event->next;
+    if (!first_event) {
+      last_event = NULL;
+    }
+    ZxValue values[6];
+    const char *name = NULL;
+    size_t count = 0;
+    switch (event->type) {
+    case WEB_KEY:
+      love_key_set(event->key, event->scancode, (int)event->values[0]);
+      values[0] = love_text(r, event->key);
+      values[1] = love_text(r, event->scancode);
+      values[2] = zx_boolean(event->values[1]);
+      name = event->values[0] ? "keypressed" : "keyreleased";
+      count = event->values[0] ? 3 : 2;
+      break;
+    case WEB_MOUSE:
+      values[0] = zx_number(event->values[0]);
+      values[1] = zx_number(event->values[1]);
+      if (event->values[4]) {
+        love_mouse_set_button((int)event->values[4], (int)event->values[5]);
+        values[2] = zx_number(event->values[4]);
+        values[3] = zx_boolean(0);
+        values[4] = zx_number(1);
+        name = event->values[5] ? "mousepressed" : "mousereleased";
+        count = 5;
+      } else {
+        values[2] = zx_number(event->values[0] - love_mouse_x());
+        values[3] = zx_number(event->values[1] - love_mouse_y());
+        values[4] = zx_boolean(0);
+        name = "mousemoved";
+        count = 5;
+      }
+      love_mouse_set_position(event->values[0], event->values[1]);
+      break;
+    case WEB_WHEEL:
+      values[0] = zx_number(event->values[0]);
+      values[1] = zx_number(event->values[1]);
+      name = "wheelmoved";
+      count = 2;
+      break;
+    case WEB_FOCUS:
+    case WEB_MOUSE_FOCUS:
+      values[0] = zx_boolean(event->values[0]);
+      name = event->type == WEB_FOCUS ? "focus" : "mousefocus";
+      count = 1;
+      break;
+    case WEB_RESIZE:
+      love_graphics_resize((int)event->values[0], (int)event->values[1]);
+      values[0] = zx_number(event->values[0]);
+      values[1] = zx_number(event->values[1]);
+      name = "resize";
+      count = 2;
+      break;
+    case WEB_TEXT:
+      values[0] = love_text(r, event->text);
+      name = "textinput";
+      count = 1;
+      break;
+    }
+    if (name) {
+      love_event_push(r, name, values, count);
+    }
+    free(event->text);
+    free(event);
+  }
+}
+
+EM_JS_DEPS(love_web_clipboard_dependencies, "$stringToNewUTF8");
+
+/* Clipboard promises suspend the C caller; errors remain protected ZX errors. */
+// clang-format off
+EM_ASYNC_JS(int, browser_clipboard, (int write, const char *text, char **result), {
+  try {
+    if (!navigator.clipboard) throw Error('clipboard API is unavailable');
+    if (write) {
+      await navigator.clipboard.writeText(UTF8ToString(text));
+    } else {
+      HEAPU32[result / 4] = stringToNewUTF8(await navigator.clipboard.readText());
+    }
+    return 1;
+  } catch (error) {
+    HEAPU32[result / 4] = stringToNewUTF8(error instanceof Error ? error.message : String(error));
+    return 0;
+  }
+});
+// clang-format on
+
+static void clipboard_error(char *error) {
+  char message[1024];
+  snprintf(message, sizeof message, "%s", error ? error : "clipboard operation failed");
+  free(error);
+  zx_error("love: %s", message);
+}
+
+void love_clipboard_write(char *text) {
+  char *error = NULL;
+  int ok = browser_clipboard(1, text, &error);
+  free(text);
+  if (!ok) {
+    clipboard_error(error);
+  }
+}
+
+char *love_clipboard_read(void) {
+  char *text = NULL;
+  if (!browser_clipboard(0, NULL, &text)) {
+    clipboard_error(text);
+  }
+  return text;
+}
