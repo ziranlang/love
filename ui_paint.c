@@ -1,4 +1,5 @@
 #include "love_ui.h"
+#include "ui/masks.h"
 #include "ui/text_input.h"
 #include "ui/text_layout.h"
 
@@ -59,50 +60,6 @@ static void fill(int x, int y, int w, int h, LoveColor color) {
   if (w > 0 && h > 0 && color.a > 0) {
     quad(NULL, (float)(origin_x + x), (float)(origin_y + y), (float)w, (float)h, 0, 0,
          0, 0, color);
-  }
-}
-
-/* Coverage of a rounded rectangle at a point, from four by four samples. */
-static float rounded_coverage(float x, float y, float w, float h, float r) {
-  if (r > w / 2) {
-    r = w / 2;
-  }
-  if (r > h / 2) {
-    r = h / 2;
-  }
-  int inside = 0;
-  for (int sy = 0; sy < 4; sy++) {
-    for (int sx = 0; sx < 4; sx++) {
-      float px = x + (sx + 0.5f) / 4, py = y + (sy + 0.5f) / 4;
-      if (px < 0 || py < 0 || px >= w || py >= h) {
-        continue;
-      }
-      float dx = px < r ? r - px : px > w - r ? px - (w - r) : 0;
-      float dy = py < r ? r - py : py > h - r ? py - (h - r) : 0;
-      inside += dx * dx + dy * dy <= r * r;
-    }
-  }
-  return (float)inside / 16.0f;
-}
-
-static void blur_axis(const unsigned char *in, unsigned char *out, int w, int h,
-                      int radius, int vertical) {
-  int rows = vertical ? w : h, columns = vertical ? h : w;
-  int step = vertical ? w : 1, row_step = vertical ? 1 : w, diameter = 2 * radius + 1;
-  for (int row = 0; row < rows; row++) {
-    int base = row * row_step, sum = 0;
-    for (int x = 0; x <= radius && x < columns; x++) {
-      sum += in[base + x * step];
-    }
-    for (int x = 0; x < columns; x++) {
-      out[base + x * step] = (unsigned char)((sum + diameter / 2) / diameter);
-      if (x - radius >= 0) {
-        sum -= in[base + (x - radius) * step];
-      }
-      if (x + radius + 1 < columns) {
-        sum += in[base + (x + radius + 1) * step];
-      }
-    }
   }
 }
 
@@ -179,25 +136,13 @@ static Mask *shape_mask(int w, int h, int radius, int line) {
   }
   float dpi = love_graphics_dpi();
   int pw = (int)lroundf((float)w * dpi), ph = (int)lroundf((float)h * dpi);
-  float pr = (float)radius * dpi, pl = (float)line * dpi;
   if (pw <= 0 || ph <= 0 || (size_t)pw * (size_t)ph > 4096u * 4096u) {
     zx_error("love.ui: a rounded shape exceeds 4096 by 4096 pixels");
   }
-  unsigned char *alpha = malloc((size_t)pw * (size_t)ph);
+  unsigned char *alpha =
+      ui_mask_shape_scaled(w, h, radius, line, dpi, UI_MASK_SAMPLES_16);
   if (!alpha) {
     zx_error("out of memory");
-  }
-  float inner_radius = pr - pl > 0 ? pr - pl : 0;
-  for (int y = 0; y < ph; y++) {
-    for (int x = 0; x < pw; x++) {
-      float cover = rounded_coverage((float)x, (float)y, (float)pw, (float)ph, pr);
-      if (line) {
-        cover -= rounded_coverage((float)x - pl, (float)y - pl, (float)pw - 2 * pl,
-                                  (float)ph - 2 * pl, inner_radius);
-        cover = cover < 0 ? 0 : cover;
-      }
-      alpha[(size_t)y * (size_t)pw + (size_t)x] = (unsigned char)(cover * 255 + 0.5f);
-    }
   }
   Mask *made = mask_texture(key, alpha, pw, ph);
   free(alpha);
@@ -241,47 +186,16 @@ static Mask *shadow_mask(int w, int h, int radius, const BoxShadow *s) {
     return found;
   }
   float dpi = love_graphics_dpi();
-  int pw = (int)lroundf((float)w * dpi), ph = (int)lroundf((float)h * dpi);
-  float pr = (float)radius * dpi, spread = (float)s->spread * dpi;
-  int dx = (int)lroundf((float)s->x * dpi), dy = (int)lroundf((float)s->y * dpi);
-  int box_radius = (int)ceilf((float)s->blur * dpi * .5f);
-  int pad = 3 * box_radius + (int)ceilf(fabsf(spread)) + 2;
-  int mw = pw + 2 * pad, mh = ph + 2 * pad;
+  int pw = (int)lroundf((float)w * dpi), mw, mh;
+  unsigned char *alpha =
+      ui_mask_shadow_scaled(w, h, radius, s, dpi, UI_MASK_SAMPLES_16, &mw, &mh);
   if (mw <= 0 || mh <= 0 || (size_t)mw * (size_t)mh > 8u * 1024u * 1024u) {
     zx_error("love.ui: a shadow mask exceeds 8 MiB");
   }
-  size_t size = (size_t)mw * (size_t)mh;
-  unsigned char *alpha = calloc(size, 1), *scratch = malloc(size);
-  if (!alpha || !scratch) {
+  if (!alpha) {
     zx_error("out of memory");
   }
-  float outer = fmaxf(0, pr + spread);
-  for (int y = 0; y < mh; y++) {
-    for (int x = 0; x < mw; x++) {
-      float cover =
-          rounded_coverage((float)(x - pad) + spread, (float)(y - pad) + spread,
-                           (float)pw + 2 * spread, (float)ph + 2 * spread, outer);
-      alpha[(size_t)y * (size_t)mw + (size_t)x] = (unsigned char)(cover * 255 + 0.5f);
-    }
-  }
-  if (box_radius) {
-    for (int i = 0; i < 3; i++) {
-      blur_axis(alpha, scratch, mw, mh, box_radius, 0);
-      blur_axis(scratch, alpha, mw, mh, box_radius, 1);
-    }
-  }
-  for (int y = 0; y < ph; y++) {
-    for (int x = 0; x < pw; x++) {
-      float cover = rounded_coverage((float)x, (float)y, (float)pw, (float)ph, pr);
-      int px = x + pad - dx, py = y + pad - dy;
-      if (px >= 0 && py >= 0 && px < mw && py < mh) {
-        unsigned char *at = &alpha[(size_t)py * (size_t)mw + (size_t)px];
-        *at = (unsigned char)((float)*at * (1 - cover) + 0.5f);
-      }
-    }
-  }
-  free(scratch);
-  key.pad = pad;
+  key.pad = (mw - pw) / 2;
   Mask *made = mask_texture(key, alpha, mw, mh);
   free(alpha);
   return made;
