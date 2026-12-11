@@ -247,6 +247,8 @@ const char *love_source_directory(void);
 
 /* Android host hooks, implemented by window_android.c. */
 #ifdef __ANDROID__
+unsigned char *love_android_decode_webp(const unsigned char *bytes, size_t length,
+                                        int *width, int *height);
 unsigned char *love_android_asset_read(const char *path, size_t *length);
 int love_android_asset_info(const char *path, size_t *length);
 char **love_android_asset_items(const char *path, size_t *count);

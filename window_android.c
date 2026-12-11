@@ -5,10 +5,12 @@
 
 #include <EGL/egl.h>
 #include <android/asset_manager.h>
+#include <android/bitmap.h>
 #include <android/configuration.h>
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <jni.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -105,6 +107,91 @@ static char *activity_data_path(void) {
   return path && *path ? strdup(path) : NULL;
 }
 
+/* BitmapFactory supports WebP on every Android version supported by this host. */
+unsigned char *love_android_decode_webp(const unsigned char *bytes, size_t length,
+                                        int *width, int *height) {
+  if (!host || length > INT_MAX) {
+    return NULL;
+  }
+  JNIEnv *env = attached_env();
+  if ((*env)->PushLocalFrame(env, 5) < 0) {
+    (*env)->ExceptionClear(env);
+    return NULL;
+  }
+  unsigned char *pixels = NULL;
+  jclass factory = (*env)->FindClass(env, "android/graphics/BitmapFactory");
+  if (!factory) {
+    goto done;
+  }
+  jclass options_class =
+      (*env)->FindClass(env, "android/graphics/BitmapFactory$Options");
+  if (!options_class) {
+    goto done;
+  }
+  jmethodID decode = (*env)->GetStaticMethodID(
+      env, factory, "decodeByteArray",
+      "([BIILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;");
+  if (!decode) {
+    goto done;
+  }
+  jmethodID constructor = (*env)->GetMethodID(env, options_class, "<init>", "()V");
+  if (!constructor) {
+    goto done;
+  }
+  jfieldID premultiplied =
+      (*env)->GetFieldID(env, options_class, "inPremultiplied", "Z");
+  if (!premultiplied) {
+    goto done;
+  }
+  jobject options = (*env)->NewObject(env, options_class, constructor);
+  if (!options) {
+    goto done;
+  }
+  (*env)->SetBooleanField(env, options, premultiplied, JNI_FALSE);
+  jbyteArray encoded = (*env)->NewByteArray(env, (jsize)length);
+  if (!encoded) {
+    goto done;
+  }
+  (*env)->SetByteArrayRegion(env, encoded, 0, (jsize)length, (const jbyte *)bytes);
+  if ((*env)->ExceptionCheck(env)) {
+    goto done;
+  }
+  jobject bitmap = (*env)->CallStaticObjectMethod(env, factory, decode, encoded,
+                                                  (jint)0, (jint)length, options);
+  AndroidBitmapInfo info;
+  if ((*env)->ExceptionCheck(env) || !bitmap ||
+      AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+      info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || !info.width || !info.height ||
+      info.width > 16383 || info.height > 16383) {
+    goto done;
+  }
+  size_t row_bytes = (size_t)info.width * 4;
+  if (info.stride < row_bytes) {
+    goto done;
+  }
+  void *locked;
+  if (AndroidBitmap_lockPixels(env, bitmap, &locked) != ANDROID_BITMAP_RESULT_SUCCESS) {
+    goto done;
+  }
+  pixels = malloc(row_bytes * info.height);
+  if (pixels) {
+    const unsigned char *source = locked;
+    for (size_t row = 0; row < info.height; row++) {
+      memcpy(pixels + row * row_bytes, source + row * info.stride, row_bytes);
+    }
+    *width = (int)info.width;
+    *height = (int)info.height;
+  }
+  AndroidBitmap_unlockPixels(env, bitmap);
+
+done:
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+  }
+  (*env)->PopLocalFrame(env, NULL);
+  return pixels;
+}
+
 /* ACTION_VIEW shows a URL in the system browser. */
 int love_android_open_url(const char *url) {
   JNIEnv *env = attached_env();
@@ -165,9 +252,13 @@ JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeIncomingUrl(
     JNIEnv *env, jclass owner, jbyteArray utf8) {
   (void)owner;
   jsize length = (*env)->GetArrayLength(env, utf8);
-  if (!length) return;
+  if (!length) {
+    return;
+  }
   char *url = malloc((size_t)length);
-  if (!url) return;
+  if (!url) {
+    return;
+  }
   (*env)->GetByteArrayRegion(env, utf8, 0, length, (jbyte *)url);
   if ((*env)->ExceptionCheck(env)) {
     free(url);
@@ -186,7 +277,9 @@ static void deliver_incoming_url(ZxRuntime *r) {
   size_t length = incoming_url_length;
   incoming_url = NULL;
   pthread_mutex_unlock(&incoming_url_lock);
-  if (!url) return;
+  if (!url) {
+    return;
+  }
   ZxValue value = zx_lua_string(r, url, length);
   free(url);
   love_event_push(r, "urlopened", &value, 1);

@@ -105,6 +105,7 @@
       "system.c",
       "audio.c"
     ],
+    "libraries": ["jnigraphics"],
     "packages": [],
     "load": {
       "when": [

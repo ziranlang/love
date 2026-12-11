@@ -94,6 +94,8 @@ static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int
                                   int *height) {
   return decode_webp_browser(bytes, length, width, height);
 }
+#elif defined(__ANDROID__)
+#define decode_webp love_android_decode_webp
 #elif defined(LOVE_WEBP)
 static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int *width,
                                   int *height) {
@@ -113,7 +115,7 @@ static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int
 
 static unsigned char *decode_bytes(const unsigned char *bytes, size_t length,
                                    int *width, int *height, const char **reason) {
-#if defined(LOVE_WEBP) || defined(__EMSCRIPTEN__)
+#if defined(LOVE_WEBP) || defined(__EMSCRIPTEN__) || defined(__ANDROID__)
   if (length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4)) {
     *reason = "invalid WebP image";
     return decode_webp(bytes, length, width, height);
