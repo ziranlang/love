@@ -40,6 +40,42 @@ static EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context;
 static int open, focused, window_width, window_height;
 static unsigned mouse_buttons;
 static double pointer_x, pointer_y;
+static int pointer_grabbed, pointer_relative;
+
+// clang-format off
+EM_JS(void, browser_pointer_lock, (), {
+  const canvas = document.getElementById('ziran-love-canvas');
+  if (canvas && document.pointerLockElement !== canvas) {
+    const request = canvas.requestPointerLock();
+    if (request && request.catch) request.catch(() => {});
+  }
+});
+EM_JS(void, browser_pointer_exit, (), {
+  if (document.pointerLockElement) document.exitPointerLock();
+});
+EM_JS(int, browser_pointer_locked, (), {
+  return document.pointerLockElement ===
+         document.getElementById('ziran-love-canvas')
+             ? 1
+             : 0;
+});
+// clang-format on
+
+/* The browser confines the pointer with pointer lock; relative movement
+   then comes from movementX/movementY deltas. Lock requests outside a
+   user gesture stay pending until the browser accepts one. */
+void love_window_mouse_constraint(int grabbed, int relative) {
+  pointer_grabbed = grabbed;
+  pointer_relative = relative;
+  if (!open) {
+    return;
+  }
+  if (grabbed || relative) {
+    browser_pointer_lock();
+  } else {
+    browser_pointer_exit();
+  }
+}
 
 /* DOM callbacks queue host data. Only love_window_pump creates ZX values,
    inside the runtime's protected frame call. */
@@ -324,7 +360,17 @@ static bool focus_event(int type, const EmscriptenFocusEvent *event, void *unuse
 static bool mouse_event(int type, const EmscriptenMouseEvent *event, void *unused) {
   (void)unused;
   double point[2];
-  point_in_canvas(event->clientX, event->clientY, point);
+  int locked = browser_pointer_locked() && (pointer_grabbed || pointer_relative);
+  if (locked && type == EMSCRIPTEN_EVENT_MOUSEMOVE) {
+    pointer_x += event->movementX;
+    pointer_y += event->movementY;
+  }
+  if (locked) {
+    point[0] = pointer_x;
+    point[1] = pointer_y;
+  } else {
+    point_in_canvas(event->clientX, event->clientY, point);
+  }
   if (type == EMSCRIPTEN_EVENT_MOUSEENTER || type == EMSCRIPTEN_EVENT_MOUSELEAVE) {
     queue_event(WEB_MOUSE_FOCUS)->values[0] = type == EMSCRIPTEN_EVENT_MOUSEENTER;
     return false;
@@ -724,9 +770,12 @@ void love_clipboard_write(char *text) {
 }
 
 char *love_clipboard_read(void) {
-  char *text = NULL;
-  if (!browser_clipboard(0, NULL, &text)) {
-    clipboard_error(text);
+  char *error = NULL;
+  /* Reads fail benignly on unfocused or blocked pages: return NULL the way
+     native backends do, so boolean queries stay boolean. */
+  if (!browser_clipboard(0, NULL, &error)) {
+    free(error);
+    return NULL;
   }
-  return text;
+  return error;
 }

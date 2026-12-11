@@ -58,6 +58,16 @@ LOVE_NATIVE(get_processor_count) {
   return zx_number(count > 0 ? (double)count : 1);
 }
 
+LOVE_NATIVE(has_clipboard_text) {
+  (void)self;
+  (void)args;
+  (void)n;
+  char *text = love_clipboard_read();
+  int has = text && *text;
+  free(text);
+  return zx_boolean(has);
+}
+
 LOVE_NATIVE(open_url) {
   (void)self;
 #ifdef __EMSCRIPTEN__
@@ -161,6 +171,7 @@ const LoveFunction love_system_functions[] = {
     {"system", "getPreferredLocales", get_preferred_locales},
     {"system", "setClipboardText", set_clipboard_text},
     {"system", "getClipboardText", get_clipboard_text},
+    {"system", "hasClipboardText", has_clipboard_text},
     {"system", "getPowerInfo", get_power_info},
     {"system", "vibrate", vibrate},
     {NULL, NULL, NULL}};

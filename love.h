@@ -30,6 +30,7 @@ extern const LoveFunction love_graphics_functions[], love_shape_functions[],
     love_event_functions[], love_keyboard_functions[], love_mouse_functions[],
     love_timer_functions[], love_filesystem_functions[], love_math_functions[],
     love_system_functions[], love_audio_functions[], love_touch_functions[];
+extern const ZxClass love_random_class;
 
 /* Values */
 
@@ -113,6 +114,9 @@ void love_clipboard_write(char *text);
 void love_mouse_set_position(double x, double y);
 void love_mouse_set_button(int button, int down);
 double love_mouse_x(void), love_mouse_y(void);
+/* Confines the pointer when GRABBED, and keeps it recentered for delta
+   reporting when RELATIVE; platforms without pointer support ignore it. */
+void love_window_mouse_constraint(int grabbed, int relative);
 
 /* Graphics */
 

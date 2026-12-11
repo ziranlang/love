@@ -60,12 +60,12 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 | `image` | `newImageData` with `getPixel`, `setPixel` |
 | `window` | `setTitle`, `setMode`, `getMode`, `setFullscreen`, `getDimensions`, `getDesktopDimensions`, `hasFocus`, `close`, `getSafeArea` (the area the Android keyboard and system bars leave visible) |
 | `event` | `push`, `quit`, `poll`, `pump`, `wait`, `clear` |
-| `keyboard`, `mouse` | `isDown`, `isScancodeDown`, `getPosition`, `getX`, `getY`, `setVisible`, Linux system cursors through `isCursorSupported`, `getSystemCursor`, `setCursor`, and `getCursor` |
+| `keyboard`, `mouse` | `isDown`, `isScancodeDown`, `getPosition`, `getX`, `getY`, `setVisible`, Linux system cursors through `isCursorSupported`, `getSystemCursor`, `setCursor`, and `getCursor`; `hasScreenKeyboard`, `showScreenKeyboard`, `hideScreenKeyboard` on Android and the browser; `setGrabbed`, `getGrabbed`, `isGrabSupported`, `setRelativeMode`, `getRelativeMode`, `isRelativeSupported` (the desktop keeps the pointer recentered, the browser uses pointer lock) |
 | `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
-| `filesystem` | `read`, `write`, `append`, `getInfo`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory`, `isFused` |
-| `math` | `random`, `randomNormal`, `setRandomSeed`, `noise`, `colorFromBytes`, `colorToBytes` |
+| `filesystem` | `read`, `write`, `append`, `getInfo`, `exists`, `isDirectory`, `isFile`, `getRealDirectory`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory`, `isFused` |
+| `math` | `random`, `randomNormal`, `setRandomSeed`, `noise`, `colorFromBytes`, `colorToBytes`, `isConvex`, `triangulate` (flattened triangle components), `gammaToLinear`, `linearToGamma` (with an optional base), `newRandom` returning a `Random` object with `random`, `randomNormal`, `setSeed`, `getSeed`, `getState` and `setState` |
 | `audio` | `newSource` (WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
-| `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText` and `getClipboardText` (X11) |
+| `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText`, `getClipboardText` and `hasClipboardText` (X11; the browser answers reads and queries with empty text or `false` when clipboard access is blocked) |
 
 Files are read from the save directory (`~/.local/share/love/<identity>`)
 first and then from the game's folder; writes go to the save directory.
@@ -108,7 +108,10 @@ SVG images and 3D scenes are not painted in games yet.
 
 Linux opens an X11 window with an OpenGL ES 3.0 context through EGL. Android
 runs the game in a NativeActivity with an OpenGL ES 3.0 surface, touch,
-the on-screen keyboard and the clipboard. The browser is not implemented yet.
+the on-screen keyboard and the clipboard. The browser runs the same C core
+compiled to WebAssembly against a WebGL 2 canvas: the ZX image and module
+hosts are fetched once, pointer grab and relative mode use pointer lock
+(after a user gesture), and the save directory persists in IndexedDB.
 
 As in LÖVE's high-DPI mode, games draw in density-independent units.
 `love.graphics.getDPIScale()` is the display density on Android (160 dpi per

@@ -26,6 +26,13 @@ export interface Quad {
   setViewport: (x: number, y: number, width: number, height: number) => void;
 }
 
+export interface Random {
+  random: (low?: number, high?: number) => number;
+  setSeed: (low: number, high?: number) => void;
+  getState: () => string;
+  setState: (state: string) => void;
+}
+
 export interface Love {
   load?: () => void;
   update?: (dt: number) => void;
@@ -122,7 +129,10 @@ export const timer = {
 };
 
 export const keyboard = {
-  isDown: native("love.keyboard.isDown") as (key: string) => boolean
+  isDown: native("love.keyboard.isDown") as (key: string) => boolean,
+  hasScreenKeyboard: native("love.keyboard.hasScreenKeyboard") as () => boolean,
+  showScreenKeyboard: native("love.keyboard.showScreenKeyboard") as () => void,
+  hideScreenKeyboard: native("love.keyboard.hideScreenKeyboard") as () => void
 };
 
 export const mouse = {
@@ -132,7 +142,18 @@ export const mouse = {
   isCursorSupported: native("love.mouse.isCursorSupported") as () => boolean,
   getSystemCursor: native("love.mouse.getSystemCursor") as (type: string) => Cursor,
   setCursor: native("love.mouse.setCursor") as (cursor?: Cursor) => void,
-  getCursor: native("love.mouse.getCursor") as () => Cursor | undefined
+  getCursor: native("love.mouse.getCursor") as () => Cursor | undefined,
+  setGrabbed: native("love.mouse.setGrabbed") as (grabbed: boolean) => void,
+  getGrabbed: native("love.mouse.getGrabbed") as () => boolean,
+  isGrabSupported: native("love.mouse.isGrabSupported") as () => boolean,
+  setRelativeMode: native("love.mouse.setRelativeMode") as (relative: boolean) => void,
+  getRelativeMode: native("love.mouse.getRelativeMode") as () => boolean,
+  isRelativeSupported: native("love.mouse.isRelativeSupported") as () => boolean
+};
+
+export const math = {
+  isConvex: native("love.math.isConvex") as (...points: number[]) => boolean,
+  newRandom: native("love.math.newRandom") as (seed?: number) => Random
 };
 
 export const event = {

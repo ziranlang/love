@@ -213,6 +213,13 @@ void love_window_text_input(int enabled) {
   }
 }
 
+/* Android manages pointer confinement itself; the mouse module reports
+   grab and relative mode as unsupported here. */
+void love_window_mouse_constraint(int grabbed, int relative) {
+  (void)grabbed;
+  (void)relative;
+}
+
 char *love_clipboard_read(void) {
   if (!host_activity) {
     return NULL;

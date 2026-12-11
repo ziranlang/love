@@ -430,6 +430,59 @@ LOVE_NATIVE(exists) {
   return zx_boolean(found);
 }
 
+LOVE_NATIVE(is_directory) {
+  (void)self;
+  char *name = love_string(r, args, n, 0, NULL, "isDirectory");
+  char full[4096];
+  struct stat status;
+  int found = locate(name, full, sizeof full, &status) && S_ISDIR(status.st_mode);
+  free(name);
+  return zx_boolean(found);
+}
+
+LOVE_NATIVE(is_file) {
+  (void)self;
+  char *name = love_string(r, args, n, 0, NULL, "isFile");
+  char full[4096];
+  struct stat status;
+  int found = locate(name, full, sizeof full, &status) && S_ISREG(status.st_mode);
+  free(name);
+  return zx_boolean(found);
+}
+
+/* getRealDirectory reports where the search found the path. Bundle reads
+   keep their fused/asset prefix so callers can tell them apart. */
+LOVE_NATIVE(get_real_directory) {
+  (void)self;
+  char *name = love_string(r, args, n, 0, NULL, "getRealDirectory");
+  char full[4096];
+  struct stat status;
+  int found = locate(name, full, sizeof full, &status);
+  free(name);
+  if (!found) {
+    zx_error("could not find the real directory");
+  }
+  if (!strncmp(full, "fused:", 6) || !strncmp(full, "asset:", 6)) {
+    /* Bundle entries live inside the executable or APK, not on disk. */
+    char *colon = strchr(full, ':');
+    char *slash = strrchr(colon, '/');
+    if (slash && slash > colon) {
+      *slash = 0;
+    } else {
+      colon[1] = 0;
+    }
+    return love_text(r, full);
+  }
+  char *slash = strrchr(full, '/');
+  if (slash == full) {
+    return love_text(r, "/");
+  }
+  if (slash) {
+    *slash = 0;
+  }
+  return love_text(r, full);
+}
+
 LOVE_NATIVE(create_directory) {
   (void)self;
   char *name = love_string(r, args, n, 0, NULL, "createDirectory");
@@ -717,6 +770,9 @@ const LoveFunction love_filesystem_functions[] = {
     {"filesystem", "append", append},
     {"filesystem", "getInfo", get_info},
     {"filesystem", "exists", exists},
+    {"filesystem", "isDirectory", is_directory},
+    {"filesystem", "isFile", is_file},
+    {"filesystem", "getRealDirectory", get_real_directory},
     {"filesystem", "createDirectory", create_directory},
     {"filesystem", "remove", remove_file},
     {"filesystem", "getDirectoryItems", get_directory_items},

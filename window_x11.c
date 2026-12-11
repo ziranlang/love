@@ -21,6 +21,28 @@ static EGLDisplay egl_display = EGL_NO_DISPLAY;
 static EGLSurface egl_surface = EGL_NO_SURFACE;
 static EGLContext egl_context = EGL_NO_CONTEXT;
 static int window_width, window_height, focused = 1, open;
+static int pointer_grabbed, pointer_relative, pointer_warping;
+
+void love_window_mouse_constraint(int grabbed, int relative) {
+  pointer_grabbed = grabbed;
+  pointer_relative = relative;
+  if (!open) {
+    return;
+  }
+  if (grabbed || relative) {
+    XGrabPointer(display, window, True,
+                 PointerMotionMask | ButtonPressMask | ButtonReleaseMask, GrabModeAsync,
+                 GrabModeAsync, window, None, CurrentTime);
+    if (relative) {
+      pointer_warping = 1;
+      XWarpPointer(display, None, window, 0, 0, 0, 0, window_width / 2,
+                   window_height / 2);
+    }
+  } else {
+    XUngrabPointer(display, CurrentTime);
+  }
+  XFlush(display);
+}
 
 // X11's core cursor glyphs in the LÖVE system cursor order.
 static const unsigned cursor_shapes[] = {
@@ -450,14 +472,33 @@ void love_window_pump(ZxRuntime *r) {
       }
       int button = love_button(b);
       int down = event.type == ButtonPress;
-      love_mouse_set_position(event.xbutton.x, event.xbutton.y);
+      if (!pointer_relative) {
+        love_mouse_set_position(event.xbutton.x, event.xbutton.y);
+      }
       love_mouse_set_button(button, down);
-      ZxValue args[] = {zx_number(event.xbutton.x), zx_number(event.xbutton.y),
+      ZxValue args[] = {zx_number(pointer_relative ? love_mouse_x() : event.xbutton.x),
+                        zx_number(pointer_relative ? love_mouse_y() : event.xbutton.y),
                         zx_number(button), zx_boolean(0), zx_number(1)};
       love_event_push(r, down ? "mousepressed" : "mousereleased", args, 5);
       break;
     }
     case MotionNotify: {
+      if (pointer_relative) {
+        if (pointer_warping) {
+          pointer_warping = 0;
+          break;
+        }
+        double center_x = window_width / 2, center_y = window_height / 2;
+        double dx = event.xmotion.x - center_x, dy = event.xmotion.y - center_y;
+        double x = love_mouse_x() + dx, y = love_mouse_y() + dy;
+        pointer_warping = 1;
+        XWarpPointer(display, None, window, 0, 0, 0, 0, (int)center_x, (int)center_y);
+        love_mouse_set_position(x, y);
+        ZxValue args[] = {zx_number(x), zx_number(y), zx_number(dx), zx_number(dy),
+                          zx_boolean(0)};
+        love_event_push(r, "mousemoved", args, 5);
+        break;
+      }
       double dx = event.xmotion.x - love_mouse_x(),
              dy = event.xmotion.y - love_mouse_y();
       love_mouse_set_position(event.xmotion.x, event.xmotion.y);

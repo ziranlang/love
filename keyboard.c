@@ -116,6 +116,40 @@ LOVE_NATIVE(get_key_from_scancode) {
                                                      : love_text(r, "unknown");
 }
 
+/* The on-screen keyboard exists on Android and in the browser. */
+LOVE_NATIVE(has_screen_keyboard) {
+  (void)r;
+  (void)self;
+  (void)args;
+  (void)n;
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+  return zx_boolean(1);
+#else
+  return zx_boolean(0);
+#endif
+}
+
+LOVE_NATIVE(show_screen_keyboard) {
+  (void)self;
+  (void)args;
+  (void)n;
+  text_input = 1;
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+  love_window_text_input(1);
+#endif
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(hide_screen_keyboard) {
+  (void)self;
+  (void)args;
+  (void)n;
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+  love_window_text_input(0);
+#endif
+  return love_nothing(r);
+}
+
 const LoveFunction love_keyboard_functions[] = {
     {"keyboard", "isDown", is_down},
     {"keyboard", "isScancodeDown", is_scancode_down},
@@ -125,4 +159,7 @@ const LoveFunction love_keyboard_functions[] = {
     {"keyboard", "hasTextInput", has_text_input},
     {"keyboard", "getKeyFromScancode", get_key_from_scancode},
     {"keyboard", "getScancodeFromKey", get_key_from_scancode},
+    {"keyboard", "hasScreenKeyboard", has_screen_keyboard},
+    {"keyboard", "showScreenKeyboard", show_screen_keyboard},
+    {"keyboard", "hideScreenKeyboard", hide_screen_keyboard},
     {NULL, NULL, NULL}};

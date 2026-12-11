@@ -5,6 +5,7 @@
 
 static double mouse_x, mouse_y;
 static int buttons[16], visible = 1;
+static int grabbed, relative;
 
 void love_mouse_set_position(double x, double y) {
   mouse_x = x;
@@ -78,11 +79,62 @@ LOVE_NATIVE(is_visible) {
   return zx_boolean(visible);
 }
 
-LOVE_NATIVE(ignore) {
+/* The desktop confines the pointer to the window; the browser uses pointer
+   lock for the same guarantee. */
+LOVE_NATIVE(set_grabbed) {
+  (void)self;
+  grabbed = love_boolean(args, n, 0, 0);
+  love_window_mouse_constraint(grabbed, relative);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(get_grabbed) {
+  (void)r;
   (void)self;
   (void)args;
   (void)n;
+  return zx_boolean(grabbed);
+}
+
+LOVE_NATIVE(is_grab_supported) {
+  (void)r;
+  (void)self;
+  (void)args;
+  (void)n;
+#ifdef __ANDROID__
+  return zx_boolean(0);
+#else
+  return zx_boolean(1);
+#endif
+}
+
+/* Relative mode reports unbounded deltas: the desktop keeps the cursor
+   recentered, the browser locks it and reads movement deltas. */
+LOVE_NATIVE(set_relative_mode) {
+  (void)self;
+  relative = love_boolean(args, n, 0, 0);
+  love_window_mouse_constraint(grabbed, relative);
   return love_nothing(r);
+}
+
+LOVE_NATIVE(get_relative_mode) {
+  (void)r;
+  (void)self;
+  (void)args;
+  (void)n;
+  return zx_boolean(relative);
+}
+
+LOVE_NATIVE(is_relative_supported) {
+  (void)r;
+  (void)self;
+  (void)args;
+  (void)n;
+#ifdef __ANDROID__
+  return zx_boolean(0);
+#else
+  return zx_boolean(1);
+#endif
 }
 
 LOVE_NATIVE(is_cursor_supported) {
@@ -171,8 +223,12 @@ const LoveFunction love_mouse_functions[] = {
     {"mouse", "isDown", is_down},
     {"mouse", "setVisible", set_visible},
     {"mouse", "isVisible", is_visible},
-    {"mouse", "setGrabbed", ignore},
-    {"mouse", "setRelativeMode", ignore},
+    {"mouse", "setGrabbed", set_grabbed},
+    {"mouse", "getGrabbed", get_grabbed},
+    {"mouse", "isGrabSupported", is_grab_supported},
+    {"mouse", "setRelativeMode", set_relative_mode},
+    {"mouse", "getRelativeMode", get_relative_mode},
+    {"mouse", "isRelativeSupported", is_relative_supported},
     {"mouse", "isCursorSupported", is_cursor_supported},
 #ifndef __ANDROID__
     {"mouse", "getSystemCursor", get_system_cursor},
