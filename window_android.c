@@ -9,10 +9,12 @@
 #include <android/configuration.h>
 #include <android/log.h>
 #include <android/native_activity.h>
+#include <errno.h>
 #include <jni.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,25 +48,34 @@ static void log_fail(const char *message) {
 /* stderr reaches logcat, where adb users can read it. */
 
 static void *log_pipe(void *state) {
-  (void)state;
+  int reader = (int)(intptr_t)state;
   char line[512];
   size_t filled = 0;
   for (;;) {
     char buffer[512];
-    ssize_t got = read(STDERR_FILENO, buffer, sizeof buffer);
+    ssize_t got = read(reader, buffer, sizeof buffer);
+    if (got < 0 && errno == EINTR) {
+      continue;
+    }
     if (got <= 0) {
       break;
     }
     for (ssize_t i = 0; i < got; i++) {
+      if (buffer[i] != '\n') {
+        line[filled++] = buffer[i];
+      }
       if (buffer[i] == '\n' || filled == sizeof line - 1) {
         line[filled] = 0;
         __android_log_write(ANDROID_LOG_INFO, "love", line);
         filled = 0;
-      } else {
-        line[filled++] = buffer[i];
       }
     }
   }
+  if (filled) {
+    line[filled] = 0;
+    __android_log_write(ANDROID_LOG_INFO, "love", line);
+  }
+  close(reader);
   return NULL;
 }
 
@@ -73,18 +84,15 @@ static void log_stderr(void) {
   if (pipe(fds)) {
     return;
   }
-  if (dup2(fds[1], STDERR_FILENO) < 0) {
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, log_pipe, (void *)(intptr_t)fds[0]) != 0) {
     close(fds[0]);
     close(fds[1]);
     return;
   }
+  pthread_detach(thread);
+  dup2(fds[1], STDERR_FILENO);
   close(fds[1]);
-  pthread_t thread;
-  if (pthread_create(&thread, NULL, log_pipe, NULL) == 0) {
-    pthread_detach(thread);
-  } else {
-    close(fds[0]);
-  }
 }
 
 /* ---- JNI helpers for the activity ---- */
