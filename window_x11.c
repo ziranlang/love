@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static Display *display;
 static Window window;
@@ -136,6 +137,15 @@ int love_window_open(const LoveSettings *s) {
       XCreateWindow(display, RootWindow(display, screen), x, y, (unsigned)window_width,
                     (unsigned)window_height, 0, CopyFromParent, InputOutput,
                     CopyFromParent, CWEventMask | CWBackPixel, &attributes);
+  unsigned long pid = (unsigned long)getpid();
+  XChangeProperty(display, window, XInternAtom(display, "_NET_WM_PID", False),
+                  XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&pid, 1);
+  char hostname[256];
+  if (gethostname(hostname, sizeof hostname - 1) == 0) {
+    hostname[sizeof hostname - 1] = 0;
+    XChangeProperty(display, window, XA_WM_CLIENT_MACHINE, XA_STRING, 8,
+                    PropModeReplace, (unsigned char *)hostname, (int)strlen(hostname));
+  }
   delete_atom = XInternAtom(display, "WM_DELETE_WINDOW", False);
   XSetWMProtocols(display, window, &delete_atom, 1);
   size_hints(s, window_width, window_height);
