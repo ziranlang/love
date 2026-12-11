@@ -206,6 +206,96 @@ LOVE_NATIVE(love_open) {
   return love;
 }
 
+/* What love's love-draw grant gives an embedded guest: drawing, the clock
+   and sounds. Input reaches it through its host; it has no window, events,
+   files or system access, and loads pictures, fonts and sounds only from its
+   own folder (love_read_for). */
+static const char *const guest_functions[] = {"graphics.setColor",
+                                              "graphics.getColor",
+                                              "graphics.rectangle",
+                                              "graphics.circle",
+                                              "graphics.ellipse",
+                                              "graphics.arc",
+                                              "graphics.line",
+                                              "graphics.polygon",
+                                              "graphics.points",
+                                              "graphics.print",
+                                              "graphics.printf",
+                                              "graphics.draw",
+                                              "graphics.newImage",
+                                              "graphics.newQuad",
+                                              "graphics.newMesh",
+                                              "graphics.newFont",
+                                              "graphics.setFont",
+                                              "graphics.getFont",
+                                              "graphics.setLineWidth",
+                                              "graphics.getLineWidth",
+                                              "graphics.push",
+                                              "graphics.pop",
+                                              "graphics.translate",
+                                              "graphics.scale",
+                                              "graphics.rotate",
+                                              "graphics.origin",
+                                              "graphics.setScissor",
+                                              "graphics.intersectScissor",
+                                              "graphics.getScissor",
+                                              "graphics.setBlendMode",
+                                              "graphics.getWidth",
+                                              "graphics.getHeight",
+                                              "graphics.getDimensions",
+                                              "timer.getTime",
+                                              "audio.newSource",
+                                              "audio.play",
+                                              "audio.stop",
+                                              NULL};
+
+int love_guest(ZxRuntime *r) {
+  return zx_lua_truth(love_registry(r, "guest"));
+}
+
+static int guest_function(const LoveFunction *f) {
+  char name[128];
+  snprintf(name, sizeof name, "%s.%s", f->module, f->name);
+  for (int i = 0; guest_functions[i]; i++) {
+    if (!strcmp(guest_functions[i], name)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* love.open for a guest: the `love` table with only guest_functions. */
+LOVE_NATIVE(love_open_guest) {
+  (void)self;
+  ZxValue love = love_table(r);
+  if (love.type != ZX_TABLE) {
+    love = zx_table(r, 0, 8);
+    love_set_registry(r, "love", love);
+    love_set_registry(r, "guest", zx_boolean(1));
+    ZxRoots roots = {r->roots, &love, 1};
+    r->roots = &roots;
+    for (int group = 0; all_functions[group]; group++) {
+      for (const LoveFunction *f = all_functions[group]; f->name; f++) {
+        if (guest_function(f)) {
+          zx_table_set(r, module_table(r, love, f->module), love_text(r, f->name),
+                       zx_native_closure(r, f->function, NULL, 0));
+        }
+      }
+    }
+    zx_table_set(r, love, love_text(r, "_tao"), zx_boolean(1));
+    r->roots = roots.parent;
+  }
+  ZxValue globals = love_argument(args, n, 0);
+  if (globals.type != ZX_TABLE) {
+    globals = zx_lua_globals(r);
+  }
+  zx_table_set(r, globals, love_text(r, "love"), love);
+  return love;
+}
+
+static const ZxGuestBinding guest_love[] = {{"love.open", love_open_guest},
+                                            {NULL, NULL}};
+
 LOVE_NATIVE(love_get_version) {
   (void)self;
   (void)args;
@@ -228,6 +318,7 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   zx_register_native(r, "love.open", love_open);
   zx_register_native(r, "love.run", love_run_native);
   zx_register_native(r, "love.getVersion", love_get_version);
+  zx_register_guest_grant(r, "love-draw", guest_love);
   for (int group = 0; all_functions[group]; group++) {
     love_register_functions(r, all_functions[group]);
   }

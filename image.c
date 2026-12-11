@@ -134,11 +134,11 @@ unsigned char *love_image_decode(const unsigned char *bytes, size_t length, int 
 }
 
 /* Decodes the file PATH names and frees PATH, also when it fails. */
-static unsigned char *decode(char *path, int *width, int *height) {
+static unsigned char *decode(ZxRuntime *r, char *path, int *width, int *height) {
   char shown[256];
   snprintf(shown, sizeof shown, "%s", path);
   size_t length;
-  unsigned char *bytes = love_read_file(path, &length);
+  unsigned char *bytes = love_read_for(r, path, &length);
   free(path);
   if (!bytes) {
     zx_error("Could not open file %s. Does not exist.", shown);
@@ -270,7 +270,7 @@ LOVE_NATIVE(new_image) {
       zx_error("Could not decode image resource: %s", reason);
     }
   } else {
-    pixels = decode(love_string(r, args, n, 0, NULL, "newImage"), &width, &height);
+    pixels = decode(r, love_string(r, args, n, 0, NULL, "newImage"), &width, &height);
   }
   LoveImage *image = calloc(1, sizeof *image);
   if (!image) {
@@ -420,7 +420,7 @@ LOVE_NATIVE(new_image_data) {
     pixels = calloc((size_t)width * (size_t)height, 4);
   } else {
     unsigned char *decoded =
-        decode(love_string(r, args, n, 0, NULL, "newImageData"), &width, &height);
+        decode(r, love_string(r, args, n, 0, NULL, "newImageData"), &width, &height);
     pixels = malloc((size_t)width * (size_t)height * 4);
     if (pixels) {
       memcpy(pixels, decoded, (size_t)width * (size_t)height * 4);

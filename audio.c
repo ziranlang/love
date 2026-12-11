@@ -207,7 +207,7 @@ LOVE_NATIVE(new_source) {
   snprintf(shown, sizeof shown, "%s", path);
   const char *mime = mime_for(path);
   size_t length;
-  unsigned char *bytes = mime ? love_read_file(path, &length) : NULL;
+  unsigned char *bytes = mime ? love_read_for(r, path, &length) : NULL;
   free(path);
   if (!mime) {
     zx_error("Could not decode file '%s': only WAV and Ogg Opus sounds are supported",

@@ -922,30 +922,52 @@ LOVE_NATIVE(get_scissor) {
   return zx_lua_pack(r, values, 4);
 }
 
+/* The drawing area: a canvas while one is set; for a guest, the area its
+   host gave it; otherwise the window. */
+static void area(ZxRuntime *r, double *width, double *height) {
+  love_boot(r);
+  if (canvas_texture) {
+    *width = floorf(target_width);
+    *height = floorf(target_height);
+  } else if (love_guest(r)) {
+    ZxValue given = r->viewport ? r->viewport(r) : zx_void();
+    ZxValue w =
+        given.type == ZX_OBJECT ? zx_get(r, given, zx_utf8(r, "width")) : zx_void();
+    ZxValue h =
+        given.type == ZX_OBJECT ? zx_get(r, given, zx_utf8(r, "height")) : zx_void();
+    *width = w.type == ZX_NUMBER ? w.number : 0;
+    *height = h.type == ZX_NUMBER ? h.number : 0;
+  } else {
+    *width = window_width;
+    *height = window_height;
+  }
+}
+
 LOVE_NATIVE(get_width) {
   (void)self;
   (void)args;
   (void)n;
-  love_boot(r);
-  return zx_number(canvas_texture ? floorf(target_width) : window_width);
+  double width, height;
+  area(r, &width, &height);
+  return zx_number(width);
 }
 
 LOVE_NATIVE(get_height) {
   (void)self;
   (void)args;
   (void)n;
-  love_boot(r);
-  return zx_number(canvas_texture ? floorf(target_height) : window_height);
+  double width, height;
+  area(r, &width, &height);
+  return zx_number(height);
 }
 
 LOVE_NATIVE(get_dimensions) {
   (void)self;
   (void)args;
   (void)n;
-  love_boot(r);
-  ZxValue values[] = {
-      zx_number(canvas_texture ? floorf(target_width) : window_width),
-      zx_number(canvas_texture ? floorf(target_height) : window_height)};
+  double width, height;
+  area(r, &width, &height);
+  ZxValue values[] = {zx_number(width), zx_number(height)};
   return zx_lua_pack(r, values, 2);
 }
 

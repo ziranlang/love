@@ -1067,7 +1067,7 @@ static LoveFont *load_font(ZxRuntime *r, const ZxValue *args, size_t n,
   char shown[256];
   snprintf(shown, sizeof shown, "%s", name);
   size_t length;
-  unsigned char *file = love_read_file(name, &length);
+  unsigned char *file = love_read_for(r, name, &length);
   free(name);
   if (!file) {
     zx_error("Could not open file %s. Does not exist.", shown);

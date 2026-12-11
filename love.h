@@ -216,6 +216,10 @@ void love_font_metrics(LoveFont *, int *ascent, int *descent);
 /* Filesystem */
 
 unsigned char *love_read_file(const char *path, size_t *length);
+/* Whether R is an embedded guest opened with love's love-draw grant. */
+int love_guest(ZxRuntime *r);
+/* The file loaders' read: a guest reads only below its image's folder. */
+unsigned char *love_read_for(ZxRuntime *r, const char *path, size_t *length);
 const char *love_source_directory(void);
 
 /* Android host hooks, implemented by window_android.c. */

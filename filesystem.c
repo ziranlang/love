@@ -6,6 +6,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,6 +65,94 @@ static int safe(const char *path) {
     return 0;
   }
   return 1;
+}
+
+enum { GUEST_FILE_LIMIT = 64 * 1024 * 1024 };
+
+/* Opens PATH beneath the folder descriptor FOLDER one name at a time,
+   following no links, so nothing outside FOLDER can be reached. */
+static int guest_open(int folder, const char *path) {
+  char name[PATH_MAX];
+  int at = folder;
+  const char *part = path;
+  for (;;) {
+    const char *slash = strchr(part, '/');
+    size_t length = slash ? (size_t)(slash - part) : strlen(part);
+    if (length >= sizeof name) {
+      break;
+    }
+    memcpy(name, part, length);
+    name[length] = 0;
+    if (!slash) {
+      struct stat entry;
+      int fd = length && !fstatat(at, name, &entry, AT_SYMLINK_NOFOLLOW) &&
+                       S_ISREG(entry.st_mode)
+                   ? openat(at, name,
+                            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)
+                   : -1;
+      if (at != folder) {
+        close(at);
+      }
+      return fd;
+    }
+    if (length && strcmp(name, ".") && strcmp(name, "..")) {
+      int next = openat(at, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (at != folder) {
+        close(at);
+      }
+      if (next < 0) {
+        return -1;
+      }
+      at = next;
+    }
+    part = slash + 1;
+  }
+  if (at != folder) {
+    close(at);
+  }
+  return -1;
+}
+
+/* A guest reads regular files beneath the folder its image came from, at
+   most GUEST_FILE_LIMIT bytes, checked and read through one descriptor. */
+static unsigned char *guest_read(ZxRuntime *r, const char *path, size_t *length) {
+  if (!r->guest_folder || !safe(path)) {
+    return NULL;
+  }
+  int fd = guest_open(*r->guest_folder, path);
+  if (fd < 0) {
+    return NULL;
+  }
+  struct stat status;
+  if (fstat(fd, &status) || !S_ISREG(status.st_mode) ||
+      status.st_size > GUEST_FILE_LIMIT) {
+    close(fd);
+    return NULL;
+  }
+  size_t size = (size_t)status.st_size, used = 0;
+  unsigned char *bytes = malloc(size + 1);
+  while (bytes) {
+    ssize_t count = read(fd, bytes + used, size + 1 - used);
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    if (count <= 0 || (used += (size_t)count) > size) {
+      break;
+    }
+  }
+  close(fd);
+  if (!bytes || used != size) {
+    free(bytes);
+    return NULL;
+  }
+  if (length) {
+    *length = size;
+  }
+  return bytes;
+}
+
+unsigned char *love_read_for(ZxRuntime *r, const char *path, size_t *length) {
+  return love_guest(r) ? guest_read(r, path, length) : love_read_file(path, length);
 }
 
 static const char *save_root(void) {
