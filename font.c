@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -810,7 +811,7 @@ static LoveFont *open_system_font(const char *families, int size, int weight,
 static LoveFont *open_system_font(const char *families, int size, int weight,
                                   int italic) {
   /* Browsers do not expose system font bytes to the C rasterizer. */
-  int available = !families || !*families;
+  const char *path = !families || !*families ? "/ziran/love/Vera.ttf" : NULL;
   char *list = strdup(families ? families : "");
   if (!list) {
     zx_error("out of memory");
@@ -825,19 +826,24 @@ static LoveFont *open_system_font(const char *families, int size, int weight,
     while (end > name && (end[-1] == ' ' || end[-1] == '\"' || end[-1] == '\'')) {
       *--end = 0;
     }
-    if (!strcmp(name, "sans-serif") || !strcmp(name, "system-ui") ||
-        !strcmp(name, "Bitstream Vera Sans")) {
-      available = 1;
+    if (!strcasecmp(name, "sans-serif") || !strcasecmp(name, "system-ui") ||
+        !strcasecmp(name, "Bitstream Vera Sans")) {
+      path = "/ziran/love/Vera.ttf";
+      break;
+    }
+    if (!strcasecmp(name, "monospace") || !strcasecmp(name, "ui-monospace") ||
+        !strcasecmp(name, "Bitstream Vera Sans Mono")) {
+      path = "/ziran/love/VeraMono.ttf";
       break;
     }
   }
   free(list);
-  if (!available) {
+  if (!path) {
     zx_error("love: browser font bytes are unavailable for %s", families);
   }
-  SystemFile *file = system_file("/ziran/love/Vera.ttf", 0);
+  SystemFile *file = system_file(path, 0);
   if (!file) {
-    zx_error("love: the bundled default font could not be loaded");
+    zx_error("love: the bundled browser font %s could not be loaded", path);
   }
   LoveFont *font = system_font_from(file, size);
   font->embolden = weight >= 600;

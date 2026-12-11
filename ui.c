@@ -218,10 +218,15 @@ LOVE_NATIVE(ui_mousereleased) {
   double x = love_number(args, n, 0, "mousereleased");
   double y = love_number(args, n, 1, "mousereleased");
   int touch = love_boolean(args, n, 3, 0);
+  int cancelled = love_optional(args, n, 4, 1, "mousereleased") == 0;
   int lx = local_x(x), ly = local_y(y);
   if (touch && touching) {
     touching = 0;
-    if (captured) {
+    if (cancelled) {
+      zx_ui_pointer_up(lx, ly, 1);
+      zx_ui_pointer_leave();
+      velocity = 0;
+    } else if (captured) {
       zx_ui_pointer_up(lx, ly, 0);
     } else if (!dragging) {
       zx_ui_pointer_up(lx, ly, 0);
@@ -357,9 +362,9 @@ const LoveFunction love_ui_functions[] = {{"ui", "open", ui_open},
                                           {"ui", "back", ui_back},
                                           {NULL, NULL, NULL}};
 
-/* The Android host prepares document data for every program. */
+/* The native Linux UI uses the POSIX document store. */
 void love_ui_register(ZxRuntime *r) {
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
   zx_data_prepare(r);
 #endif
   love_register_functions(r, love_ui_functions);

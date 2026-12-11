@@ -29,7 +29,8 @@ export const mousereleased: (
   x: number,
   y: number,
   button: number,
-  istouch?: boolean
+  istouch?: boolean,
+  presses?: number
 ) => boolean = native("love.ui.mousereleased");
 export const wheelmoved: (x: number, y: number) => boolean =
   native("love.ui.wheelmoved");

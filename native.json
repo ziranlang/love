@@ -57,6 +57,7 @@
       "run.c",
       "event.c",
       "window_android.c",
+      "touch.c",
       "graphics.c",
       "shapes.c",
       "image.c",
@@ -100,13 +101,29 @@
       "math.c",
       "system.c",
       "audio.c",
+      "touch.c",
       "window_web.c"
     ],
     "packages": [],
+    "load": {
+      "when": [
+        "love.ui.open"
+      ],
+      "ui": true,
+      "sources": [
+        "ui.c",
+        "ui_paint.c",
+        "ui_platform.c"
+      ]
+    },
     "files": [
       {
         "source": "assets/fonts/Vera.ttf",
         "path": "/ziran/love/Vera.ttf"
+      },
+      {
+        "source": "assets/fonts/VeraMono.ttf",
+        "path": "/ziran/love/VeraMono.ttf"
       }
     ]
   }

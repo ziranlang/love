@@ -114,6 +114,21 @@ void love_clipboard_write(char *text);
 void love_mouse_set_position(double x, double y);
 void love_mouse_set_button(int button, int down);
 double love_mouse_x(void), love_mouse_y(void);
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+enum { LOVE_TOUCH_SLOTS = 16 };
+
+typedef struct {
+  int32_t id;
+  int used;
+  double x, y;
+} LoveTouch;
+
+extern LoveTouch love_touches[LOVE_TOUCH_SLOTS];
+LoveTouch *love_touch_find(int32_t id);
+LoveTouch *love_touch_begin(int32_t id, double x, double y);
+void love_touch_event(ZxRuntime *, const char *name, int32_t id, double x, double y,
+                      double dx, double dy, double pressure);
+#endif
 /* Confines the pointer when GRABBED, and keeps it recentered for delta
    reporting when RELATIVE; platforms without pointer support ignore it. */
 void love_window_mouse_constraint(int grabbed, int relative);

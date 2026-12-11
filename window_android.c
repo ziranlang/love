@@ -34,16 +34,6 @@ static EGLSurface egl_surface = EGL_NO_SURFACE;
 static EGLContext egl_context = EGL_NO_CONTEXT;
 static int window_width, window_height, surface_ready, open, focused = 1;
 
-enum { TOUCH_SLOTS = 16 };
-
-/* Android numbers fingers from 0, so a slot is free when it is not used. */
-typedef struct {
-  int32_t id;
-  int used;
-  float x, y;
-} Touch;
-
-static Touch touches[TOUCH_SLOTS];
 static ZxRuntime *events;
 static int quit_pushed;
 
@@ -599,57 +589,6 @@ static const char *key_name(int32_t code) {
   }
 }
 
-/* ---- touch: one tracked slot per active pointer ---- */
-
-static Touch *touch_slot(int32_t id) {
-  for (int i = 0; i < TOUCH_SLOTS; i++) {
-    if (touches[i].used && touches[i].id == id) {
-      return &touches[i];
-    }
-  }
-  return NULL;
-}
-
-static Touch *touch_begin(int32_t id, float x, float y) {
-  Touch *slot = touch_slot(id);
-  if (!slot) {
-    for (int i = 0; i < TOUCH_SLOTS; i++) {
-      if (!touches[i].used) {
-        slot = &touches[i];
-        break;
-      }
-    }
-  }
-  if (!slot) {
-    return NULL;
-  }
-  slot->id = id;
-  slot->used = 1;
-  slot->x = x;
-  slot->y = y;
-  return slot;
-}
-
-static void touch_end(int32_t id) {
-  Touch *slot = touch_slot(id);
-  if (slot) {
-    slot->used = 0;
-  }
-}
-
-static void touch_event(ZxRuntime *r, const char *name, int32_t id, float x, float y,
-                        float dx, float dy, float pressure) {
-  if (!events) {
-    return;
-  }
-  ZxValue args[] = {love_text(r, ""), zx_number(x),  zx_number(y),
-                    zx_number(dx),    zx_number(dy), zx_number(pressure)};
-  char id_text[24];
-  snprintf(id_text, sizeof id_text, "%d", (int)id);
-  args[0] = love_text(r, id_text);
-  love_event_push(r, name, args, 6);
-}
-
 /* The part of the window that the on-screen keyboard and system bars leave
    visible, and the system bars' own insets, reported by LoveActivity in
    window pixels. The game draws between the bars. */
@@ -741,9 +680,9 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
     int32_t id = AMotionEvent_getPointerId(event, (size_t)index);
     float x = unit_x(AMotionEvent_getX(event, (size_t)index));
     float y = unit_y(AMotionEvent_getY(event, (size_t)index));
-    if (touch_begin(id, x, y)) {
-      touch_event(r, "touchpressed", id, x, y, 0, 0,
-                  AMotionEvent_getPressure(event, (size_t)index));
+    if (love_touch_begin(id, x, y)) {
+      love_touch_event(r, "touchpressed", id, x, y, 0, 0,
+                       AMotionEvent_getPressure(event, (size_t)index));
       if (mouse_finger < 0) {
         mouse_finger = id;
         mouse_event(r, "mousepressed", x, y, 0, 0);
@@ -754,14 +693,14 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
   if (base == AMOTION_EVENT_ACTION_MOVE) {
     for (size_t i = 0; i < pointers; i++) {
       int32_t id = AMotionEvent_getPointerId(event, i);
-      Touch *slot = touch_slot(id);
+      LoveTouch *slot = love_touch_find(id);
       if (!slot) {
         continue;
       }
       float x = unit_x(AMotionEvent_getX(event, i));
       float y = unit_y(AMotionEvent_getY(event, i));
-      touch_event(r, "touchmoved", id, x, y, x - slot->x, y - slot->y,
-                  AMotionEvent_getPressure(event, i));
+      love_touch_event(r, "touchmoved", id, x, y, x - slot->x, y - slot->y,
+                       AMotionEvent_getPressure(event, i));
       if (id == mouse_finger) {
         mouse_event(r, "mousemoved", x, y, x - slot->x, y - slot->y);
       }
@@ -771,32 +710,34 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
     return;
   }
   if (base == AMOTION_EVENT_ACTION_UP) {
-    for (int i = 0; i < TOUCH_SLOTS; i++) {
-      if (touches[i].used) {
-        touch_event(r, "touchreleased", touches[i].id, touches[i].x, touches[i].y, 0, 0,
-                    0);
-        if (touches[i].id == mouse_finger) {
-          mouse_event(r, "mousereleased", touches[i].x, touches[i].y, 0, 0);
+    for (int i = 0; i < LOVE_TOUCH_SLOTS; i++) {
+      if (love_touches[i].used) {
+        love_touch_event(r, "touchreleased", love_touches[i].id, love_touches[i].x,
+                         love_touches[i].y, 0, 0, 0);
+        if (love_touches[i].id == mouse_finger) {
+          mouse_event(r, "mousereleased", love_touches[i].x, love_touches[i].y, 0, 0);
           mouse_finger = -1;
         }
-        touches[i].used = 0;
+        love_touches[i].used = 0;
       }
     }
     return;
   }
   if (base == AMOTION_EVENT_ACTION_POINTER_UP || base == AMOTION_EVENT_ACTION_CANCEL) {
     int32_t id = AMotionEvent_getPointerId(event, (size_t)index);
-    Touch *slot = touch_slot(id);
+    LoveTouch *slot = love_touch_find(id);
     float x = unit_x(AMotionEvent_getX(event, (size_t)index));
     float y = unit_y(AMotionEvent_getY(event, (size_t)index));
     if (slot) {
-      touch_event(r, "touchreleased", id, x, y, x - slot->x, y - slot->y, 0);
+      love_touch_event(r, "touchreleased", id, x, y, x - slot->x, y - slot->y, 0);
     }
     if (id == mouse_finger) {
       mouse_event(r, "mousereleased", x, y, 0, 0);
       mouse_finger = -1;
     }
-    touch_end(id);
+    if (slot) {
+      slot->used = 0;
+    }
   }
 }
 
@@ -1150,74 +1091,6 @@ LOVE_NATIVE(window_show_message_box) {
   free(message);
   return zx_boolean(1);
 }
-
-/* ---- love.touch ---- */
-
-static ZxValue touch_ids(ZxRuntime *r) {
-  ZxValue list = zx_table(r, TOUCH_SLOTS, 0);
-  ZxRoots roots = {r->roots, &list, 1};
-  r->roots = &roots;
-  double at = 1;
-  for (int i = 0; i < TOUCH_SLOTS; i++) {
-    if (touches[i].used) {
-      char id_text[24];
-      snprintf(id_text, sizeof id_text, "%d", (int)touches[i].id);
-      zx_table_set(r, list, zx_number(at++), love_text(r, id_text));
-    }
-  }
-  r->roots = roots.parent;
-  return list;
-}
-
-LOVE_NATIVE(touch_get_position) {
-  (void)self;
-  size_t length;
-  char *id = love_string(r, args, n, 0, &length, "getPosition");
-  int found = 0;
-  double x = 0, y = 0;
-  if (length < 10) {
-    int value = atoi(id);
-    for (int i = 0; i < TOUCH_SLOTS && !found; i++) {
-      if (touches[i].used && touches[i].id == value) {
-        x = touches[i].x;
-        y = touches[i].y;
-        found = 1;
-      }
-    }
-  }
-  free(id);
-  if (!found) {
-    return love_nothing(r);
-  }
-  ZxValue values[] = {zx_number(x), zx_number(y)};
-  return zx_lua_pack(r, values, 2);
-}
-
-LOVE_NATIVE(touch_get_touches) {
-  (void)self;
-  (void)args;
-  (void)n;
-  return touch_ids(r);
-}
-
-LOVE_NATIVE(touch_is_down) {
-  (void)self;
-  size_t length;
-  char *id = love_string(r, args, n, 0, &length, "isDown");
-  int down = 0;
-  if (length < 10) {
-    int value = atoi(id);
-    down = touch_slot(value) != NULL;
-  }
-  free(id);
-  return zx_boolean(down);
-}
-
-const LoveFunction love_touch_functions[] = {
-    {"touch", "getPosition", touch_get_position},
-    {"touch", "getTouches", touch_get_touches},
-    {"touch", "isDown", touch_is_down},
-    {NULL, NULL, NULL}};
 
 const LoveFunction love_window_functions[] = {
     {"window", "setTitle", window_set_title},

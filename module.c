@@ -138,7 +138,7 @@ static const LoveFunction *const all_functions[] = {love_graphics_functions,
                                                     love_math_functions,
                                                     love_audio_functions,
                                                     love_system_functions,
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
                                                     love_touch_functions,
 #endif
                                                     NULL};

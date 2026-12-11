@@ -16,8 +16,12 @@ typedef enum {
   WEB_FOCUS,
   WEB_MOUSE_FOCUS,
   WEB_RESIZE,
-  WEB_TEXT
+  WEB_TEXT,
+  WEB_TOUCH,
+  WEB_CANCEL_TOUCHES
 } WebEventType;
+
+enum { TOUCH_PRESS, TOUCH_MOVE, TOUCH_RELEASE, TOUCH_CANCEL };
 
 typedef struct WebEvent WebEvent;
 
@@ -41,6 +45,8 @@ static int open, focused, window_width, window_height;
 static unsigned mouse_buttons;
 static double pointer_x, pointer_y;
 static int pointer_grabbed, pointer_relative;
+static int32_t mouse_finger = -1;
+static unsigned pumped_mouse_buttons;
 
 // clang-format off
 EM_JS(void, browser_pointer_lock, (), {
@@ -100,6 +106,18 @@ EMSCRIPTEN_KEEPALIVE void love_web_text(const char *text) {
   }
 }
 
+EMSCRIPTEN_KEEPALIVE void love_web_touch(int phase, int32_t id, double x, double y,
+                                         double pressure) {
+  if (open) {
+    WebEvent *event = queue_event(WEB_TOUCH);
+    event->values[0] = phase;
+    event->values[1] = id;
+    event->values[2] = x;
+    event->values[3] = y;
+    event->values[4] = pressure;
+  }
+}
+
 EM_JS_DEPS(love_web_text_dependencies,
            "$withStackSave,$stringToUTF8OnStack,$UTF8ToString");
 
@@ -137,9 +155,40 @@ EM_JS(int, create_canvas, (int width, int height, const char *title), {
     target.addEventListener(name, handler);
     state.listeners.push([ target, name, handler ]);
   };
-  listen(
-      canvas, 'pointerdown',
-      () => { (state.textInput ? input : canvas).focus({preventScroll : true}); });
+  const isWindowInput = target => target === canvas || target === input;
+  const touch = (event, phase) => {
+    if (event.pointerType !== 'touch') return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    Module._love_web_touch(phase, event.pointerId,
+                          (event.clientX - rect.left) * canvas.width / rect.width,
+                          (event.clientY - rect.top) * canvas.height / rect.height,
+                          event.pressure);
+  };
+  listen(canvas, 'pointerdown', event => {
+    if (event.pointerType === 'touch') {
+      event.preventDefault();
+      canvas.setPointerCapture(event.pointerId);
+      touch(event, 0);
+    }
+    (state.textInput ? input : canvas).focus({preventScroll : true});
+  });
+  listen(canvas, 'pointermove', event => touch(event, 1));
+  listen(canvas, 'pointerup', event => touch(event, 2));
+  listen(canvas, 'pointercancel', event => touch(event, 3));
+  listen(canvas, 'lostpointercapture', event => touch(event, 3));
+  listen(document, 'focusin', event => {
+    if (isWindowInput(event.target)) Module._love_web_focus(1);
+  });
+  listen(document, 'focusout', event => {
+    if (isWindowInput(event.target) && !isWindowInput(event.relatedTarget)) {
+      Module._love_web_focus(0);
+    }
+  });
+  listen(window, 'blur', () => Module._love_web_focus(0));
+  listen(window, 'focus', () => {
+    if (isWindowInput(document.activeElement)) Module._love_web_focus(1);
+  });
   listen(canvas, 'contextmenu', event => event.preventDefault());
   listen(
       input, 'input', event => {
@@ -328,15 +377,15 @@ static bool key_event(int type, const EmscriptenKeyboardEvent *event, void *unus
   return !text_input_enabled() && !event->ctrlKey && !event->metaKey;
 }
 
-static bool focus_event(int type, const EmscriptenFocusEvent *event, void *unused) {
-  (void)type;
-  (void)event;
-  (void)unused;
-  int active = input_focused();
-  if (focused != active) {
-    focused = active;
-    queue_event(WEB_FOCUS)->values[0] = focused;
+EMSCRIPTEN_KEEPALIVE void love_web_focus(int active) {
+  if (!open || focused == active) {
+    return;
   }
+  focused = active;
+  if (!focused) {
+    queue_event(WEB_CANCEL_TOUCHES);
+  }
+  queue_event(WEB_FOCUS)->values[0] = focused;
   if (!focused) {
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
       if (keys[i].down) {
@@ -354,7 +403,6 @@ static bool focus_event(int type, const EmscriptenFocusEvent *event, void *unuse
     }
     mouse_buttons = 0;
   }
-  return false;
 }
 
 static bool mouse_event(int type, const EmscriptenMouseEvent *event, void *unused) {
@@ -486,12 +534,6 @@ int love_window_open(const LoveSettings *settings) {
                                   key_event);
   emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false,
                                 key_event);
-  emscripten_set_focusin_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false,
-                                  focus_event);
-  emscripten_set_focusout_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false,
-                                   focus_event);
-  emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false,
-                               focus_event);
   emscripten_set_mousedown_callback(LOVE_CANVAS, NULL, false, mouse_event);
   emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false,
                                   mouse_event);
@@ -514,9 +556,6 @@ void love_window_close(void) {
   open = 0;
   emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
   emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
-  emscripten_set_focusin_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
-  emscripten_set_focusout_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
-  emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false, NULL);
   emscripten_set_mousedown_callback(LOVE_CANVAS, NULL, false, NULL);
   emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, false, NULL);
   emscripten_set_mousemove_callback(LOVE_CANVAS, NULL, false, NULL);
@@ -541,6 +580,9 @@ void love_window_close(void) {
     love_mouse_set_button(i, 0);
   }
   mouse_buttons = 0;
+  pumped_mouse_buttons = 0;
+  mouse_finger = -1;
+  memset(love_touches, 0, sizeof love_touches);
   focused = 0;
   love_booted = 0;
 }
@@ -662,6 +704,64 @@ void love_window_cursor_visible(int visible) {
   // clang-format on
 }
 
+static void touch_mouse_event(ZxRuntime *r, int phase, double x, double y, double dx,
+                              double dy) {
+  ZxValue values[] = {zx_number(x), zx_number(y), zx_number(1), zx_boolean(1),
+                      zx_number(phase != TOUCH_CANCEL)};
+  const char *name = "mousereleased";
+  if (phase == TOUCH_MOVE) {
+    values[2] = zx_number(dx);
+    values[3] = zx_number(dy);
+    values[4] = zx_boolean(1);
+    name = "mousemoved";
+  } else {
+    int down = phase == TOUCH_PRESS;
+    love_mouse_set_button(1, down || (pumped_mouse_buttons & (1u << 1)));
+    if (down) {
+      name = "mousepressed";
+    }
+  }
+  love_mouse_set_position(x, y);
+  love_event_push(r, name, values, 5);
+}
+
+static void touch_event(ZxRuntime *r, int phase, int32_t id, double x, double y,
+                        double pressure) {
+  if (phase == TOUCH_PRESS) {
+    if (love_touch_begin(id, x, y)) {
+      love_touch_event(r, "touchpressed", id, x, y, 0, 0, pressure);
+      if (mouse_finger < 0) {
+        mouse_finger = id;
+        touch_mouse_event(r, phase, x, y, 0, 0);
+      }
+    }
+    return;
+  }
+  LoveTouch *touch = love_touch_find(id);
+  if (!touch) {
+    return;
+  }
+  if (phase == TOUCH_CANCEL) {
+    x = touch->x;
+    y = touch->y;
+  }
+  double dx = x - touch->x, dy = y - touch->y;
+  if (phase == TOUCH_MOVE) {
+    touch->x = x;
+    touch->y = y;
+    love_touch_event(r, "touchmoved", id, x, y, dx, dy, pressure);
+  } else {
+    touch->used = 0;
+    love_touch_event(r, "touchreleased", id, x, y, dx, dy, 0);
+  }
+  if (id == mouse_finger) {
+    touch_mouse_event(r, phase, x, y, dx, dy);
+    if (phase != TOUCH_MOVE) {
+      mouse_finger = -1;
+    }
+  }
+}
+
 void love_window_pump(ZxRuntime *r) {
   while (first_event) {
     WebEvent *event = first_event;
@@ -685,7 +785,13 @@ void love_window_pump(ZxRuntime *r) {
       values[0] = zx_number(event->values[0]);
       values[1] = zx_number(event->values[1]);
       if (event->values[4]) {
-        love_mouse_set_button((int)event->values[4], (int)event->values[5]);
+        int button = (int)event->values[4], down = (int)event->values[5];
+        if (down) {
+          pumped_mouse_buttons |= 1u << button;
+        } else {
+          pumped_mouse_buttons &= ~(1u << button);
+        }
+        love_mouse_set_button(button, down || (button == 1 && mouse_finger >= 0));
         values[2] = zx_number(event->values[4]);
         values[3] = zx_boolean(0);
         values[4] = zx_number(1);
@@ -723,6 +829,17 @@ void love_window_pump(ZxRuntime *r) {
       values[0] = love_text(r, event->text);
       name = "textinput";
       count = 1;
+      break;
+    case WEB_TOUCH:
+      touch_event(r, (int)event->values[0], (int32_t)event->values[1], event->values[2],
+                  event->values[3], event->values[4]);
+      break;
+    case WEB_CANCEL_TOUCHES:
+      for (int i = 0; i < LOVE_TOUCH_SLOTS; i++) {
+        if (love_touches[i].used) {
+          touch_event(r, TOUCH_CANCEL, love_touches[i].id, 0, 0, 0);
+        }
+      }
       break;
     }
     if (name) {
