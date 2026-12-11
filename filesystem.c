@@ -577,7 +577,8 @@ static int sync_tree(const char *path, int depth) {
       continue;
     }
     char full[4096];
-    if ((size_t)snprintf(full, sizeof full, "%s/%s", path, entry->d_name) >= sizeof full) {
+    if ((size_t)snprintf(full, sizeof full, "%s/%s", path, entry->d_name) >=
+        sizeof full) {
       ok = 0;
       break;
     }
