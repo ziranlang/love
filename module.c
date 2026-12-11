@@ -183,6 +183,7 @@ LOVE_NATIVE(love_open) {
                      zx_native_closure(r, f->function, NULL, 0));
       }
     }
+    love_install_callbacks(r, love);
     ZxValue version[] = {zx_number(11), zx_number(5), zx_number(0),
                          love_text(r, "Mysterious Mysteries")};
     zx_table_set(r, love, love_text(r, "_version"), love_text(r, "11.5"));

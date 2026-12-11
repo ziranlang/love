@@ -66,6 +66,7 @@ typedef struct {
 } LoveSettings;
 
 void love_boot(ZxRuntime *);
+void love_install_callbacks(ZxRuntime *, ZxValue love);
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 int love_lock_save_directory(void);
 #endif

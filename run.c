@@ -1,4 +1,5 @@
 #include "love.h"
+#include "zx/lua_ops.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -122,26 +123,92 @@ static int quit_confirmed(ZxRuntime *r) {
   return !(called && zx_lua_truth(result));
 }
 
-static void dispatch(ZxRuntime *r, ZxValue event) {
-  const ZxValue *items;
-  size_t count = zx_lua_unpack(event, &items);
-  if (!count || items[0].type != ZX_STRING) {
-    return;
+/* LÖVE 11.5's public handlers have fixed signatures, including nil arguments.
+   Resolve the callback on each invocation so games can replace it at runtime. */
+static const struct {
+  const char *name;
+  size_t arguments;
+} callbacks[] = {{"keypressed", 3},
+                 {"keyreleased", 2},
+                 {"textinput", 1},
+                 {"textedited", 3},
+                 {"mousemoved", 5},
+                 {"mousepressed", 5},
+                 {"mousereleased", 5},
+                 {"wheelmoved", 2},
+                 {"touchpressed", 6},
+                 {"touchreleased", 6},
+                 {"touchmoved", 6},
+                 {"joystickpressed", 2},
+                 {"joystickreleased", 2},
+                 {"joystickaxis", 3},
+                 {"joystickhat", 3},
+                 {"gamepadpressed", 2},
+                 {"gamepadreleased", 2},
+                 {"gamepadaxis", 3},
+                 {"joystickadded", 1},
+                 {"joystickremoved", 1},
+                 {"focus", 1},
+                 {"mousefocus", 1},
+                 {"visible", 1},
+                 {"quit", 0},
+                 {"threaderror", 2},
+                 {"resize", 2},
+                 {"filedropped", 1},
+                 {"directorydropped", 1},
+                 {"lowmemory", 0},
+                 {"displayrotated", 2},
+                 /* Ziran's Android host also delivers application URLs. */
+                 {"urlopened", 1}};
+
+LOVE_NATIVE(event_handler) {
+  size_t index = (size_t)self.heap->items[0].number;
+  const char *name = callbacks[index].name;
+  if (!strcmp(name, "quit")) {
+    /* The loop asks love.quit for permission before dispatching the event. */
+    return love_nothing(r);
   }
-  size_t length;
-  char *name = zx_to_utf8_bytes(r, items[0], &length);
-  ZxValue handlers = love_field(r, love_table(r), "handlers");
-  ZxValue handler = love_field(r, handlers, name);
-  if (handler.type == ZX_FUNCTION) {
-    zx_lua_call(r, 0, handler, items + 1, count - 1);
-  } else {
-    love_call(r, name, items + 1, count - 1, NULL);
+  ZxValue fn = love_field(r, love_table(r), name);
+  if (zx_lua_truth(fn)) {
+    ZxValue values[6];
+    for (size_t i = 0; i < callbacks[index].arguments; i++) {
+      values[i] = love_argument(args, n, i);
+    }
+    ZxValue result =
+        zx_lua_call(r, ZX_LUA_KEEP, fn, values, callbacks[index].arguments);
+    if (strcmp(name, "lowmemory")) {
+      return result;
+    }
   }
-  free(name);
+  if (!strcmp(name, "lowmemory")) {
+    zx_collect(r);
+    zx_collect(r);
+  }
+  return love_nothing(r);
 }
 
-/* One iteration of LÖVE 11's default love.run. Returns 0 to stop. */
-static int frame(ZxRuntime *r) {
+LOVE_NATIVE(unknown_event) {
+  ZxValue parts[] = {love_text(r, "Unknown event: "), love_argument(args, n, 1)};
+  zx_throw(r, zx_lua_concat(r, parts, 2));
+}
+
+LOVE_NATIVE(create_handlers) {
+  ZxValue handlers = zx_table(r, 0, 32);
+  zx_table_set(r, love_table(r), love_text(r, "handlers"), handlers);
+  ZxValue meta = zx_table(r, 0, 1);
+  zx_table_set_metatable(handlers, meta);
+  zx_table_set(r, meta, love_text(r, "__index"),
+               zx_native_closure(r, unknown_event, NULL, 0));
+  for (size_t i = 0; i < sizeof callbacks / sizeof callbacks[0]; i++) {
+    ZxValue capture = zx_number((double)i);
+    zx_table_set(r, handlers, love_text(r, callbacks[i].name),
+                 zx_native_closure(r, event_handler, &capture, 1));
+  }
+  return love_nothing(r);
+}
+
+/* One iteration returns no values until a non-vetoed quit supplies a status. */
+LOVE_NATIVE(default_frame) {
   love_window_pump(r);
   ZxValue event;
   while (love_event_take(r, &event)) {
@@ -149,20 +216,21 @@ static int frame(ZxRuntime *r) {
     r->roots = &roots;
     const ZxValue *items;
     size_t count = zx_lua_unpack(event, &items);
-    int quit = 0;
-    if (count && items[0].type == ZX_STRING) {
-      char *name = zx_to_utf8(r, items[0]);
-      quit = !strcmp(name, "quit");
-      free(name);
-    }
-    if (quit) {
+    if (count && zx_lua_raw_equal(items[0], love_text(r, "quit")) &&
+        quit_confirmed(r)) {
+      ZxValue status = love_argument(items, count, 1);
       r->roots = roots.parent;
-      if (quit_confirmed(r)) {
-        return 0;
-      }
-      continue;
+      return zx_lua_truth(status) ? status : zx_number(0);
     }
-    dispatch(r, event);
+    if (count) {
+      ZxValue handlers = love_field(r, love_table(r), "handlers");
+      ZxValue handler = zx_lua_index(r, handlers, items[0]);
+      ZxValue values[6];
+      for (size_t i = 0; i < 6; i++) {
+        values[i] = love_argument(items, count, i + 1);
+      }
+      zx_lua_call(r, 0, handler, values, 6);
+    }
     r->roots = roots.parent;
   }
   double dt = love_timer_step();
@@ -173,12 +241,34 @@ static int frame(ZxRuntime *r) {
     love_call(r, "draw", NULL, 0, NULL);
     love_graphics_present();
   }
-  zx_safepoint(r);
 #ifndef __EMSCRIPTEN__
   struct timespec pause = {0, 1000000};
   nanosleep(&pause, NULL);
 #endif
-  return 1;
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(default_run) {
+  love_boot(r);
+  ZxValue raw = love_field(r, zx_lua_globals(r), "arg");
+  ZxValue arguments[] = {zx_table(r, 0, 0), raw};
+  if (raw.type == ZX_TABLE) {
+    for (size_t i = 1; i <= zx_table_length(raw); i++) {
+      ZxValue key = zx_number((double)i);
+      zx_table_set(r, arguments[0], key, zx_table_get(raw, key));
+    }
+  }
+  love_call(r, "load", arguments, 2, NULL);
+  love_timer_step();
+  return zx_native_closure(r, default_frame, NULL, 0);
+}
+
+void love_install_callbacks(ZxRuntime *r, ZxValue love) {
+  zx_table_set(r, love, love_text(r, "createhandlers"),
+               zx_native_closure(r, create_handlers, NULL, 0));
+  create_handlers(r, zx_void(), NULL, 0);
+  zx_table_set(r, love, love_text(r, "run"),
+               zx_native_closure(r, default_run, NULL, 0));
 }
 
 #ifdef __EMSCRIPTEN__
@@ -236,12 +326,9 @@ static ZxValue browser_frame(ZxRuntime *r, ZxValue self, const ZxValue *args,
   (void)args;
   (void)count;
   ZxValue step = love_registry(r, "browser_step");
-  if (step.type == ZX_FUNCTION) {
-    ZxValue result = zx_lua_call(r, 0, step, NULL, 0);
-    zx_safepoint(r);
-    return zx_boolean(love_is_nil(result));
-  }
-  return zx_boolean(frame(r));
+  ZxValue result = zx_lua_call(r, 0, step, NULL, 0);
+  zx_safepoint(r);
+  return zx_boolean(love_is_nil(result));
 }
 
 static void browser_tick(void *data) {
@@ -292,38 +379,25 @@ ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t 
     return zx_void();
   }
   love_boot(r);
-  ZxValue custom = love_field(r, love, "run");
-  if (custom.type == ZX_FUNCTION) {
-    ZxValue step = zx_lua_call(r, 0, custom, NULL, 0);
-    if (step.type == ZX_FUNCTION) {
+  ZxValue run = love_field(r, love, "run");
+  ZxValue step = zx_lua_call(r, 0, run, NULL, 0);
+  if (step.type == ZX_FUNCTION) {
 #ifdef __EMSCRIPTEN__
-      start_browser_loop(r, step);
-      return zx_void();
-#else
-      ZxRoots roots = {r->roots, &step, 1};
-      r->roots = &roots;
-      for (;;) {
-        ZxValue result = zx_lua_call(r, 0, step, NULL, 0);
-        if (!love_is_nil(result)) {
-          break;
-        }
-        zx_safepoint(r);
-      }
-      r->roots = roots.parent;
-#endif
-    }
-    love_window_close();
+    start_browser_loop(r, step);
     return zx_void();
-  }
-  ZxValue arguments = zx_table(r, 0, 0);
-  love_call(r, "load", &arguments, 1, NULL);
-  love_timer_step();
-#ifdef __EMSCRIPTEN__
-  start_browser_loop(r, zx_void());
 #else
-  while (frame(r)) {
+    ZxRoots roots = {r->roots, &step, 1};
+    r->roots = &roots;
+    for (;;) {
+      ZxValue result = zx_lua_call(r, 0, step, NULL, 0);
+      if (!love_is_nil(result)) {
+        break;
+      }
+      zx_safepoint(r);
+    }
+    r->roots = roots.parent;
+#endif
   }
   love_window_close();
-#endif
   return zx_void();
 }
