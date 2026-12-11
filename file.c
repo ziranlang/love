@@ -24,6 +24,15 @@ static void free_file_data(void *opaque) {
 
 static const ZxClass file_data_class = {.name = "FileData", .finalize = free_file_data};
 
+const unsigned char *love_file_data_bytes(ZxValue value, size_t *length) {
+  FileData *file = zx_userdata_data(value, &file_data_class);
+  if (!file) {
+    return NULL;
+  }
+  *length = file->size;
+  return file->bytes;
+}
+
 LOVE_NATIVE(data_filename) {
   FileData *data = love_check(args, n, 0, &file_data_class, "getFilename");
   return love_text(r, data->name);

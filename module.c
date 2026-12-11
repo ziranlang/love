@@ -136,6 +136,7 @@ extern const LoveFunction love_math_object_functions[];
 static const LoveFunction *const all_functions[] = {love_graphics_functions,
                                                     love_shape_functions,
                                                     love_image_functions,
+                                                    love_compressed_functions,
                                                     love_font_functions,
                                                     love_window_functions,
                                                     love_event_functions,

@@ -1,4 +1,5 @@
 #include "love.h"
+#include "compressed.h"
 #include "stroke.h"
 
 #ifdef _WIN32
@@ -25,6 +26,7 @@
   X(PFNGLBLENDEQUATIONPROC, glBlendEquation)                                           \
   X(PFNGLBLENDFUNCSEPARATEPROC, glBlendFuncSeparate)                                   \
   X(PFNGLBUFFERDATAPROC, glBufferData)                                                 \
+  X(PFNGLCOMPRESSEDTEXIMAGE2DPROC, glCompressedTexImage2D)                             \
   X(PFNGLCOMPILESHADERPROC, glCompileShader)                                           \
   X(PFNGLCREATEPROGRAMPROC, glCreateProgram)                                           \
   X(PFNGLCREATESHADERPROC, glCreateShader)                                             \
@@ -322,16 +324,16 @@ static void apply_scissor(void) {
             right - x, bottom - top);
 }
 
-LoveTexture love_texture_create(int width, int height, const unsigned char *rgba,
-                                int nearest) {
+static LoveTexture begin_texture(int width, int height, int nearest) {
   love_graphics_flush();
-  LoveTexture t = {
-      .width = width, .height = height, .min_nearest = nearest, .mag_nearest = nearest};
+  LoveTexture t = {.levels = 1,
+                   .width = width,
+                   .height = height,
+                   .min_nearest = nearest,
+                   .mag_nearest = nearest};
   glGenTextures(1, &t.id);
   glBindTexture(GL_TEXTURE_2D, t.id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-               rgba);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
                   nearest ? GL_NEAREST : GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
@@ -339,6 +341,100 @@ LoveTexture love_texture_create(int width, int height, const unsigned char *rgba
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   batch_texture = 0;
+  return t;
+}
+
+LoveTexture love_texture_create(int width, int height, const unsigned char *rgba,
+                                int nearest) {
+  LoveTexture t = begin_texture(width, height, nearest);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+               rgba);
+  return t;
+}
+
+/* The active context decides which compressed images can be uploaded. The
+   container reader can still inspect data for a different device. */
+static GLint *compressed_formats(GLint *count) {
+  *count = 0;
+  glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, count);
+  if (*count <= 0) {
+    return NULL;
+  }
+  GLint *codes = calloc((size_t)*count, sizeof *codes);
+  if (!codes) {
+    zx_error("out of memory");
+  }
+  glGetIntegerv(GL_COMPRESSED_TEXTURE_FORMATS, codes);
+  return codes;
+}
+
+static int supports_format(const GLint *codes, GLint count, unsigned code) {
+  for (GLint i = 0; i < count; i++) {
+    if ((unsigned)codes[i] == code) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+LOVE_NATIVE(get_image_formats) {
+  love_boot(r);
+  ZxValue result = love_argument(args, n, 0);
+  if (result.type != ZX_TABLE) {
+    result = zx_table(r, 0, 64);
+  }
+  ZxRoots roots = {r->roots, &result, 1};
+  r->roots = &roots;
+  static const char *const raw[] = {"r8",      "rg8",      "rgba8", "r16",     "rg16",
+                                    "rgba16",  "r16f",     "rg16f", "rgba16f", "r32f",
+                                    "rg32f",   "rgba32f",  "rgba4", "rgb5a1",  "rgb565",
+                                    "rgb10a2", "rg11b10f", NULL};
+  for (int i = 0; raw[i]; i++) {
+    zx_table_set(r, result, love_text(r, raw[i]), zx_boolean(!strcmp(raw[i], "rgba8")));
+  }
+  GLint count;
+  GLint *codes = compressed_formats(&count);
+  for (const LoveBlockFormat *format = love_block_formats; format->name; format++) {
+    int supported = supports_format(codes, count, format->linear);
+    /* DXT1 has both an RGB and a one-bit alpha representation. */
+    while (format[1].name && !strcmp(format->name, format[1].name)) {
+      format++;
+      supported |= supports_format(codes, count, format->linear);
+    }
+    zx_table_set(r, result, love_text(r, format->name), zx_boolean(supported));
+  }
+  free(codes);
+  r->roots = roots.parent;
+  return result;
+}
+
+LoveTexture love_texture_compressed(const LoveCompressedImage *data, int nearest) {
+  GLint count, limit = 0;
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+  const LoveMipLevel *base = data->mip;
+  const LoveMipLevel *last = &data->mip[data->levels - 1];
+  if (base->width > limit || base->height > limit ||
+      (data->levels > 1 && (last->width != 1 || last->height != 1))) {
+    return (LoveTexture){0};
+  }
+  GLint *codes = compressed_formats(&count);
+  int supported = supports_format(codes, count, data->format->linear);
+  free(codes);
+  if (!supported) {
+    return (LoveTexture){0};
+  }
+  LoveTexture t = begin_texture(base->width, base->height, nearest);
+  t.compressed_format = data->format->name;
+  t.levels = data->levels;
+  for (int i = 0; i < t.levels; i++) {
+    const LoveMipLevel *mip = &data->mip[i];
+    glCompressedTexImage2D(GL_TEXTURE_2D, i, data->format->linear, mip->width,
+                           mip->height, 0, mip->size, data->bytes + mip->offset);
+    if (glGetError() != GL_NO_ERROR) {
+      love_texture_destroy(&t);
+      return (LoveTexture){0};
+    }
+  }
   return t;
 }
 
@@ -1476,29 +1572,42 @@ static LoveTexture *check_texture(const ZxValue *args, size_t n, int check_level
   if (!t) {
     zx_error("Texture expected");
   }
-  if (check_level && love_optional(args, n, 1, 1, "Texture") != 1) {
-    zx_error("Invalid mipmap index");
+  if (check_level) {
+    double level = love_optional(args, n, 1, 1, "Texture");
+    if (!(level >= 1 && level <= t->levels && level == floor(level))) {
+      zx_error("Invalid mipmap index");
+    }
   }
   return t;
 }
 
+static int mip_dimension(int value, const ZxValue *args, size_t n) {
+  int index = (int)love_optional(args, n, 1, 1, "Texture") - 1;
+  return (value >> index) ? value >> index : 1;
+}
+
 LOVE_NATIVE(texture_width) {
-  return zx_number(check_texture(args, n, 1)->width);
+  return zx_number(mip_dimension(check_texture(args, n, 1)->width, args, n));
 }
 
 LOVE_NATIVE(texture_height) {
-  return zx_number(check_texture(args, n, 1)->height);
+  return zx_number(mip_dimension(check_texture(args, n, 1)->height, args, n));
 }
 
 LOVE_NATIVE(texture_dimensions) {
   LoveTexture *t = check_texture(args, n, 1);
-  ZxValue result[] = {zx_number(t->width), zx_number(t->height)};
+  ZxValue result[] = {zx_number(mip_dimension(t->width, args, n)),
+                      zx_number(mip_dimension(t->height, args, n))};
   return zx_lua_pack(r, result, 2);
 }
 
 LOVE_NATIVE(texture_format) {
-  check_texture(args, n, 0);
-  return love_text(r, "rgba8");
+  LoveTexture *t = check_texture(args, n, 0);
+  return love_text(r, t->compressed_format ? t->compressed_format : "rgba8");
+}
+
+LOVE_NATIVE(texture_level_count) {
+  return zx_number(check_texture(args, n, 0)->levels);
 }
 
 LOVE_NATIVE(texture_type) {
@@ -1599,7 +1708,7 @@ const LoveFunction love_texture_methods[] = {
     {"Texture", "getDepth", texture_depth},
     {"Texture", "getLayerCount", texture_unit},
     {"Texture", "getDPIScale", texture_unit},
-    {"Texture", "getMipmapCount", texture_unit},
+    {"Texture", "getMipmapCount", texture_level_count},
     {"Texture", "setFilter", texture_set_filter},
     {"Texture", "getFilter", texture_get_filter},
     {"Texture", "setWrap", texture_set_wrap},
@@ -1761,6 +1870,7 @@ LoveTexture *love_canvas_texture(ZxValue value) {
 }
 
 const LoveFunction love_graphics_functions[] = {
+    {"graphics", "getImageFormats", get_image_formats},
     {"graphics", "setColor", set_color},
     {"graphics", "getColor", get_color},
     {"graphics", "setBackgroundColor", set_background_color},

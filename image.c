@@ -1,4 +1,6 @@
 #include "love.h"
+#include "compressed.h"
+#include "file.h"
 #include "zx/lua_ops.h"
 
 #include <limits.h>
@@ -174,6 +176,9 @@ static const ZxResource *image_resource(ZxRuntime *r, ZxValue value) {
 LOVE_NATIVE(image_replace_pixels) {
   LoveImage *image = love_check(args, n, 0, &love_image_class, "replacePixels");
   LoveImageData *data = love_check(args, n, 1, &love_image_data_class, "replacePixels");
+  if (image->texture.compressed_format) {
+    zx_error("Pixel formats must match");
+  }
   if (love_optional(args, n, 3, 1, "replacePixels") != 1) {
     zx_error("Invalid mipmap index for replacePixels");
   }
@@ -219,7 +224,13 @@ LOVE_NATIVE(object_release) {
   return zx_boolean(1);
 }
 
+LOVE_NATIVE(image_is_compressed) {
+  LoveImage *image = love_check(args, n, 0, &love_image_class, "isCompressed");
+  return zx_boolean(image->texture.compressed_format != NULL);
+}
+
 static const LoveFunction image_methods[] = {
+    {"Image", "isCompressed", image_is_compressed},
     {"Image", "replacePixels", image_replace_pixels},
     {"Image", "type", object_type},
     {"Image", "typeOf", object_type_of},
@@ -231,29 +242,67 @@ LOVE_NATIVE(new_image) {
   love_boot(r);
   ZxValue source = love_argument(args, n, 0);
   LoveImageData *data = zx_userdata_data(source, &love_image_data_class);
-  const ZxResource *resource = image_resource(r, source);
-  int width, height;
+  LoveCompressedImage *compressed =
+      zx_userdata_data(source, &love_compressed_image_class);
+  LoveCompressedImage *parsed = NULL;
+  int width = 0, height = 0;
   unsigned char *pixels = NULL;
   if (data) {
     width = data->width;
     height = data->height;
-  } else if (resource) {
-    const char *reason;
-    pixels = decode_bytes(resource->bytes, resource->length, &width, &height, &reason);
-    if (!pixels) {
-      zx_error("Could not decode image resource: %s", reason);
+  } else if (!compressed) {
+    const ZxResource *resource = image_resource(r, source);
+    size_t length = 0;
+    const unsigned char *bytes = love_file_data_bytes(source, &length);
+    unsigned char *owned = NULL;
+    if (resource) {
+      bytes = resource->bytes;
+      length = resource->length;
+    } else if (!bytes) {
+      char *path = love_string(r, args, n, 0, NULL, "newImage");
+      owned = love_read_for(r, path, &length);
+      if (!owned) {
+        char shown[256];
+        snprintf(shown, sizeof shown, "%s", path);
+        free(path);
+        zx_error("Could not open file %s. Does not exist.", shown);
+      }
+      free(path);
+      bytes = owned;
     }
-  } else {
-    pixels = decode(r, love_string(r, args, n, 0, NULL, "newImage"), &width, &height);
+    if (love_ktx_header(bytes, length)) {
+      compressed = parsed = love_parse_ktx(bytes, length);
+      free(owned);
+      if (!compressed) {
+        zx_error("Invalid or unsupported compressed KTX image");
+      }
+    } else {
+      const char *reason;
+      pixels = decode_bytes(bytes, length, &width, &height, &reason);
+      free(owned);
+      if (!pixels) {
+        zx_error("Could not decode image: %s", reason);
+      }
+    }
   }
   LoveImage *image = calloc(1, sizeof *image);
   if (!image) {
     stbi_image_free(pixels);
+    free(parsed);
     zx_error("out of memory");
   }
-  image->texture = love_texture_create(width, height, data ? data->pixels : pixels,
-                                       love_default_nearest());
-  stbi_image_free(pixels);
+  if (compressed) {
+    image->texture = love_texture_compressed(compressed, love_default_nearest());
+    free(parsed);
+    if (!image->texture.id) {
+      free(image);
+      zx_error("Unsupported compressed texture or incomplete mipmap chain");
+    }
+  } else {
+    image->texture = love_texture_create(width, height, data ? data->pixels : pixels,
+                                         love_default_nearest());
+    stbi_image_free(pixels);
+  }
   return love_object(r, &love_image_class, image, "Image", image_methods);
 }
 

@@ -7,9 +7,28 @@ import type { Resource } from "ziran";
  * and call run(). Both call the same C natives.
  */
 
+export interface CompressedImageData {
+  getWidth: (level?: number) => number;
+  getHeight: (level?: number) => number;
+  getFormat: () => string;
+  getMipmapCount: () => number;
+  getSize: () => number;
+  clone: () => CompressedImageData;
+}
+
+export const image = {
+  isCompressed: native("love.image.isCompressed") as (path: string) => boolean,
+  newCompressedData: native("love.image.newCompressedData") as (
+    path: string
+  ) => CompressedImageData
+};
+
 export interface Image {
-  getWidth: () => number;
-  getHeight: () => number;
+  isCompressed: () => boolean;
+  getFormat: () => string;
+  getMipmapCount: () => number;
+  getWidth: (level?: number) => number;
+  getHeight: (level?: number) => number;
   setFilter: (filter: string) => void;
 }
 
@@ -96,7 +115,9 @@ export const graphics = {
     limit: number,
     align?: string
   ) => void,
-  newImage: native("love.graphics.newImage") as (source: string | Resource) => Image,
+  newImage: native("love.graphics.newImage") as (
+    source: string | Resource | CompressedImageData
+  ) => Image,
   newQuad: native("love.graphics.newQuad") as (
     x: number,
     y: number,

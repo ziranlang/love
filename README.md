@@ -80,6 +80,15 @@ path, including files in subdirectories.
 
 `mountFullPath` and `unmountFullPath` accept absolute directory paths for
 read-only mounts. These functions use the LÖVE 12 API.
+
+`love.image.isCompressed` recognizes KTX 1.1 headers. `newCompressedData`
+reads single-face 2D KTX files or FileData, validates the block sizes and exposes
+individual mip dimensions and the concatenated compressed bytes. To draw, pass a
+filename, FileData or CompressedImageData to `love.graphics.newImage`. Supply a
+single level or a complete mip chain. `love.graphics.getImageFormats()` reports
+which formats the renderer accepts on the current device. The renderer uses
+linear OpenGL formats with gamma correction disabled.
+
 Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF) and libwebp (WebP).
 `love.graphics.newImage` also accepts an image resource imported by a Ziran
 module. `love.graphics.newFont(resource, size)` reads an imported TrueType or

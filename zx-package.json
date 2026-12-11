@@ -20,6 +20,8 @@
     "native": "native.json",
     "include": [
       "clipboard_x11.h",
+      "compressed.h",
+      "file.h",
       "fused.h",
       "love.h",
       "keyboard_state.h",
