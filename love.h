@@ -104,7 +104,7 @@ void love_event_clear(ZxRuntime *);
 void love_key_set(const char *key, const char *scancode, int down);
 int love_key_down(const char *key);
 void love_key_clear(void);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(_WIN32)
 void love_window_cursor_visible(int visible);
 #endif
 /* Shows or hides the on-screen keyboard where the platform has one. */

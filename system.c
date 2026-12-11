@@ -2,17 +2,20 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#elif defined(_WIN32)
+#include "platform/windows/host.h"
+#include <shellapi.h>
 #else
 #include <spawn.h>
+#include <sys/wait.h>
 #endif
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
 extern char **environ;
-#else
+#elif defined(__EMSCRIPTEN__)
 EM_JS_DEPS(love_web_system_dependencies, "$stringToNewUTF8,$UTF8ToString");
 
 // clang-format off
@@ -44,6 +47,8 @@ LOVE_NATIVE(get_os) {
   return love_text(r, "Web");
 #elif defined(__ANDROID__)
   return love_text(r, "Android");
+#elif defined(_WIN32)
+  return love_text(r, "Windows");
 #else
   return love_text(r, "Linux");
 #endif
@@ -56,6 +61,8 @@ LOVE_NATIVE(get_processor_count) {
   (void)n;
 #ifdef __EMSCRIPTEN__
   long count = browser_processors();
+#elif defined(_WIN32)
+  DWORD count = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
 #else
   long count = sysconf(_SC_NPROCESSORS_ONLN);
 #endif
@@ -84,6 +91,14 @@ LOVE_NATIVE(open_url) {
   int ok = love_android_open_url(url);
   free(url);
   return zx_boolean(ok);
+#elif defined(_WIN32)
+  char *url = love_string(r, args, n, 0, NULL, "openURL");
+  WCHAR *wide = zx_windows_wide(url);
+  int ok = wide &&
+           (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) > 32;
+  free(wide);
+  free(url);
+  return zx_boolean(ok);
 #else
   char *url = love_string(r, args, n, 0, NULL, "openURL");
   char *argv[] = {"xdg-open", url, NULL};
@@ -108,6 +123,23 @@ LOVE_NATIVE(get_preferred_locales) {
     }
     zx_table_set(r, locales, zx_number(i + 1), love_text(r, locale));
     free(locale);
+  }
+#elif defined(_WIN32)
+  ULONG count, size = 0;
+  if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, NULL, &size) && size) {
+    WCHAR *languages = malloc((size_t)size * sizeof *languages);
+    if (languages &&
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, languages, &size)) {
+      WCHAR *at = languages;
+      for (ULONG i = 0; i < count && *at; i++, at += wcslen(at) + 1) {
+        char *locale = zx_windows_utf8(at);
+        if (locale) {
+          zx_table_set(r, locales, zx_number(i + 1), love_text(r, locale));
+          free(locale);
+        }
+      }
+    }
+    free(languages);
   }
 #else
   const char *lang = getenv("LC_ALL");

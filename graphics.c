@@ -1,10 +1,80 @@
 #include "love.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <GL/gl.h>
+#include <GL/glext.h>
+#else
 #include <GLES3/gl3.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+/* The Windows OpenGL library exports 1.1. Resolve newer operations in the
+   current driver's context, where their pixel format and dispatch are known. */
+#define LOVE_GL_FUNCTIONS(X)                                                           \
+  X(PFNGLACTIVETEXTUREPROC, glActiveTexture)                                           \
+  X(PFNGLATTACHSHADERPROC, glAttachShader)                                             \
+  X(PFNGLBINDBUFFERPROC, glBindBuffer)                                                 \
+  X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer)                                       \
+  X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray)                                       \
+  X(PFNGLBLENDEQUATIONPROC, glBlendEquation)                                           \
+  X(PFNGLBLENDFUNCSEPARATEPROC, glBlendFuncSeparate)                                   \
+  X(PFNGLBUFFERDATAPROC, glBufferData)                                                 \
+  X(PFNGLCOMPILESHADERPROC, glCompileShader)                                           \
+  X(PFNGLCREATEPROGRAMPROC, glCreateProgram)                                           \
+  X(PFNGLCREATESHADERPROC, glCreateShader)                                             \
+  X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers)                                           \
+  X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers)                                 \
+  X(PFNGLDELETEPROGRAMPROC, glDeleteProgram)                                           \
+  X(PFNGLDELETESHADERPROC, glDeleteShader)                                             \
+  X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays)                                 \
+  X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray)                       \
+  X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D)                             \
+  X(PFNGLGENBUFFERSPROC, glGenBuffers)                                                 \
+  X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers)                                       \
+  X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays)                                       \
+  X(PFNGLGETPROGRAMIVPROC, glGetProgramiv)                                             \
+  X(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog)                                     \
+  X(PFNGLGETSHADERIVPROC, glGetShaderiv)                                               \
+  X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation)                                 \
+  X(PFNGLLINKPROGRAMPROC, glLinkProgram)                                               \
+  X(PFNGLSHADERSOURCEPROC, glShaderSource)                                             \
+  X(PFNGLUNIFORM1IPROC, glUniform1i)                                                   \
+  X(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv)                                     \
+  X(PFNGLUSEPROGRAMPROC, glUseProgram)                                                 \
+  X(PFNGLBINDRENDERBUFFERPROC, glBindRenderbuffer)                                     \
+  X(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer)                                       \
+  X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus)                         \
+  X(PFNGLDELETERENDERBUFFERSPROC, glDeleteRenderbuffers)                               \
+  X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, glFramebufferRenderbuffer)                       \
+  X(PFNGLGENRENDERBUFFERSPROC, glGenRenderbuffers)                                     \
+  X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, glRenderbufferStorageMultisample)         \
+  X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer)
+
+#define DECLARE_GL(type, name) static type name;
+LOVE_GL_FUNCTIONS(DECLARE_GL)
+#undef DECLARE_GL
+
+static void load_gl(void) {
+#define LOAD_GL(type, name)                                                            \
+  name = (type)(void (*)(void))wglGetProcAddress(#name);                               \
+  if (!name) {                                                                         \
+    zx_error("love: missing OpenGL function %s", #name);                               \
+  }
+  LOVE_GL_FUNCTIONS(LOAD_GL)
+#undef LOAD_GL
+}
+
+#define LOVE_GLSL_VERSION "#version 330 core\n"
+#define LOVE_GLSL_PRECISION ""
+#else
+#define LOVE_GLSL_VERSION "#version 300 es\n"
+#define LOVE_GLSL_PRECISION "precision mediump float;\n"
+#endif
 
 /* A batched 2D renderer: one shader, vertices with position, texture
    coordinate and color, flushed when the texture or render state changes. */
@@ -57,6 +127,66 @@ static int depth;
 static GLuint current_framebuffer;
 static LoveTexture *canvas_texture;
 
+#ifdef _WIN32
+/* Render the window into a multisample target and resolve onto the swap
+   chain. WGL's default window formats do not always expose multisampling. */
+static GLuint window_framebuffer, window_buffers[2];
+static int window_buffer_width, window_buffer_height, window_buffer_samples;
+
+static void release_window_framebuffer(void) {
+  if (window_framebuffer) {
+    glDeleteFramebuffers(1, &window_framebuffer);
+    glDeleteRenderbuffers(2, window_buffers);
+    window_framebuffer = 0;
+  }
+  window_buffer_width = window_buffer_height = window_buffer_samples = 0;
+}
+
+static void bind_window_framebuffer(void) {
+  int samples = love_settings.msaa;
+  if (surface_width > 0 && surface_height > 0 &&
+      (window_buffer_width != surface_width || window_buffer_height != surface_height ||
+       window_buffer_samples != samples)) {
+    release_window_framebuffer();
+    if (samples > 0) {
+      GLint maximum;
+      glGetIntegerv(GL_MAX_SAMPLES, &maximum);
+      if (samples > maximum) {
+        zx_error("love: OpenGL supports at most %d samples, requested %d", maximum,
+                 samples);
+      }
+      glGenFramebuffers(1, &window_framebuffer);
+      glBindFramebuffer(GL_FRAMEBUFFER, window_framebuffer);
+      glGenRenderbuffers(2, window_buffers);
+      glBindRenderbuffer(GL_RENDERBUFFER, window_buffers[0]);
+      glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8,
+                                       surface_width, surface_height);
+      glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                window_buffers[0]);
+      glBindRenderbuffer(GL_RENDERBUFFER, window_buffers[1]);
+      glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH24_STENCIL8,
+                                       surface_width, surface_height);
+      glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+                                GL_RENDERBUFFER, window_buffers[1]);
+      glBindRenderbuffer(GL_RENDERBUFFER, 0);
+      if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        zx_error("love: could not allocate the multisample window framebuffer");
+      }
+    }
+    window_buffer_width = surface_width;
+    window_buffer_height = surface_height;
+    window_buffer_samples = samples;
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, window_framebuffer);
+  current_framebuffer = window_framebuffer;
+}
+#else
+static void bind_window_framebuffer(void) {
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  current_framebuffer = 0;
+}
+#endif
+
 #define STATE (states[depth])
 
 static GLuint compile(GLenum type, const char *source) {
@@ -74,28 +204,26 @@ static GLuint compile(GLenum type, const char *source) {
 }
 
 static const char *vertex_source =
-    "#version 300 es\n"
-    "uniform mat4 projection;\n"
-    "layout(location = 0) in vec2 position;\n"
-    "layout(location = 1) in vec2 texcoord;\n"
-    "layout(location = 2) in vec4 color;\n"
-    "out vec2 uv;\n"
-    "out vec4 tint;\n"
-    "void main() {\n"
-    "  uv = texcoord;\n"
-    "  tint = color;\n"
-    "  gl_Position = projection * vec4(position, 0.0, 1.0);\n"
-    "}\n";
+    LOVE_GLSL_VERSION "uniform mat4 projection;\n"
+                      "layout(location = 0) in vec2 position;\n"
+                      "layout(location = 1) in vec2 texcoord;\n"
+                      "layout(location = 2) in vec4 color;\n"
+                      "out vec2 uv;\n"
+                      "out vec4 tint;\n"
+                      "void main() {\n"
+                      "  uv = texcoord;\n"
+                      "  tint = color;\n"
+                      "  gl_Position = projection * vec4(position, 0.0, 1.0);\n"
+                      "}\n";
 
-static const char *fragment_source = "#version 300 es\n"
-                                     "precision mediump float;\n"
-                                     "uniform sampler2D image;\n"
-                                     "in vec2 uv;\n"
-                                     "in vec4 tint;\n"
-                                     "out vec4 fragment;\n"
-                                     "void main() {\n"
-                                     "  fragment = texture(image, uv) * tint;\n"
-                                     "}\n";
+static const char *fragment_source =
+    LOVE_GLSL_VERSION LOVE_GLSL_PRECISION "uniform sampler2D image;\n"
+                                          "in vec2 uv;\n"
+                                          "in vec4 tint;\n"
+                                          "out vec4 fragment;\n"
+                                          "void main() {\n"
+                                          "  fragment = texture(image, uv) * tint;\n"
+                                          "}\n";
 
 /* Maps WIDTH by HEIGHT units onto the target's pixels at X, Y (GL origin). */
 static void projection(float width, float height, int flip, int x, int y, int pixels_w,
@@ -253,6 +381,9 @@ void love_graphics_start(int width, int height) {
     love_graphics_resize(width, height);
     return;
   }
+#ifdef _WIN32
+  load_gl();
+#endif
   started = 1;
   surface_width = width;
   surface_height = height;
@@ -286,6 +417,9 @@ void love_graphics_start(int width, int height) {
                         (void *)offsetof(Vertex, r));
   unsigned char pixel[] = {255, 255, 255, 255};
   white = love_texture_create(1, 1, pixel, 1);
+#ifdef _WIN32
+  bind_window_framebuffer();
+#endif
   love_graphics_reset();
   window_projection();
 }
@@ -466,6 +600,9 @@ static int layer_depth;
 void love_graphics_stop(void) {
   vertex_count = 0;
   if (started) {
+#ifdef _WIN32
+    release_window_framebuffer();
+#endif
     for (size_t i = 0; i < sizeof layers / sizeof *layers; i++) {
       glDeleteFramebuffers(1, &layers[i].framebuffer);
       love_texture_destroy(&layers[i].texture);
@@ -580,6 +717,11 @@ LoveMatrix love_matrix_compose(double x, double y, double angle, double sx, doub
 
 void love_graphics_begin_frame(void) {
   love_graphics_flush();
+#ifdef _WIN32
+  if (!canvas_texture && !layer_depth) {
+    bind_window_framebuffer();
+  }
+#endif
   STATE.transform = (LoveMatrix){1, 0, 0, 1, 0, 0};
   glDisable(GL_SCISSOR_TEST);
   if (inset_top || inset_bottom) {
@@ -595,6 +737,17 @@ void love_graphics_begin_frame(void) {
 
 void love_graphics_present(void) {
   love_graphics_flush();
+#ifdef _WIN32
+  if (window_framebuffer && surface_width > 0 && surface_height > 0) {
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, window_framebuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, surface_width, surface_height, 0, 0, surface_width,
+                      surface_height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
+    apply_scissor();
+  }
+#endif
   love_window_present();
 }
 
@@ -1286,9 +1439,8 @@ static void set_target(LoveCanvas *canvas) {
     projection((float)canvas->texture.width, (float)canvas->texture.height, 1, 0, 0,
                canvas->texture.width, canvas->texture.height);
   } else {
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     canvas_texture = NULL;
-    current_framebuffer = 0;
+    bind_window_framebuffer();
     window_projection();
   }
   apply_scissor();

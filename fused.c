@@ -4,7 +4,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include "platform/windows/host.h"
+#else
 #include <sys/mman.h>
+#endif
 #include <unistd.h>
 
 /* A .love file is a ZIP appended to the executable. Packaged game assets
@@ -36,12 +40,25 @@ int love_fused(void) {
     return archive != NULL;
   }
   opened = 1;
+  size_t footer = END_SIZE + sizeof comment - 1, length;
+#ifdef _WIN32
+  char executable[4096];
+  const unsigned char *map = zx_windows_executable(executable, sizeof executable)
+                                 ? zx_windows_map_file(executable, &length)
+                                 : NULL;
+  if (!map) {
+    return 0;
+  }
+  if (length < footer) {
+    UnmapViewOfFile(map);
+    return 0;
+  }
+#else
   int file = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
   if (file == -1) {
     return 0;
   }
   struct stat status;
-  size_t footer = END_SIZE + sizeof comment - 1;
   const unsigned char *map = MAP_FAILED;
   if (!fstat(file, &status) && status.st_size >= (off_t)footer &&
       (uintmax_t)status.st_size <= SIZE_MAX) {
@@ -51,7 +68,9 @@ int love_fused(void) {
   if (map == MAP_FAILED) {
     return 0;
   }
-  const unsigned char *end = map + status.st_size - footer;
+  length = (size_t)status.st_size;
+#endif
+  const unsigned char *end = map + length - footer;
   size_t size = dword(end + 12), offset = dword(end + 16);
   if (dword(end) == 0x06054b50 && dword(end + 4) == 0 &&
       word(end + 8) == word(end + 10) && word(end + 20) == sizeof comment - 1 &&
@@ -69,7 +88,11 @@ int love_fused(void) {
       return 1;
     }
   }
-  munmap((void *)map, status.st_size);
+#ifdef _WIN32
+  UnmapViewOfFile(map);
+#else
+  munmap((void *)map, length);
+#endif
   return 0;
 }
 

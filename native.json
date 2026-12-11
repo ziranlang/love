@@ -51,6 +51,35 @@
   "services": [
     "audio"
   ],
+  "windows": {
+    "sources": [
+      "module.c",
+      "run.c",
+      "event.c",
+      "window.c",
+      "window_windows.c",
+      "graphics.c",
+      "shapes.c",
+      "image.c",
+      "font.c",
+      "keyboard.c",
+      "mouse.c",
+      "timer.c",
+      "filesystem.c",
+      "fused.c",
+      "math.c",
+      "system.c",
+      "audio.c"
+    ],
+    "packages": ["fontconfig", "libwebp"],
+    "libraries": ["opengl32", "gdi32", "user32", "imm32", "shell32"],
+    "load": {
+      "when": ["love.ui.open"],
+      "ui": true,
+      "sources": ["ui.c", "ui_paint.c", "ui_platform.c"],
+      "packages": ["sqlite3"]
+    }
+  },
   "android": {
     "sources": [
       "module.c",

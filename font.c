@@ -11,7 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef _WIN32
+#include "platform/windows/host.h"
+#else
 #include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -114,7 +118,11 @@ static char *default_font_path(void) {
 #endif
 
 static unsigned char *read_system_file(const char *path, size_t *length) {
+#ifdef _WIN32
+  FILE *file = zx_windows_open_regular(path);
+#else
   FILE *file = fopen(path, "rb");
+#endif
   if (!file) {
     return NULL;
   }
@@ -225,6 +233,15 @@ typedef struct {
 static SystemFile *system_files;
 static size_t system_file_count, system_file_capacity;
 
+static void release_system_file(unsigned char *bytes, size_t length) {
+#ifdef _WIN32
+  (void)length;
+  UnmapViewOfFile(bytes);
+#else
+  munmap(bytes, length);
+#endif
+}
+
 static SystemFile *system_file(const char *path, int index) {
   for (size_t i = 0; i < system_file_count; i++) {
     if (system_files[i].index == index && !strcmp(system_files[i].path, path)) {
@@ -243,25 +260,33 @@ static SystemFile *system_file(const char *path, int index) {
   if (!file->path) {
     zx_error("out of memory");
   }
+  size_t length = 0;
+#ifdef _WIN32
+  unsigned char *mapped = (unsigned char *)zx_windows_map_file(path, &length);
+#else
   int descriptor = open(path, O_RDONLY | O_CLOEXEC);
   struct stat status;
   if (descriptor < 0) {
     return NULL;
   }
+  unsigned char *mapped = NULL;
   if (!fstat(descriptor, &status) && status.st_size >= 12) {
-    void *mapped =
-        mmap(NULL, (size_t)status.st_size, PROT_READ, MAP_PRIVATE, descriptor, 0);
-    if (mapped != MAP_FAILED) {
-      int offset = stbtt_GetFontOffsetForIndex(mapped, index);
-      if (offset >= 0 && stbtt_InitFont(&file->face, mapped, offset)) {
-        file->bytes = mapped;
-        file->length = (size_t)status.st_size;
-      } else {
-        munmap(mapped, (size_t)status.st_size);
-      }
-    }
+    length = (size_t)status.st_size;
+    void *view = mmap(NULL, length, PROT_READ, MAP_PRIVATE, descriptor, 0);
+    mapped = view == MAP_FAILED ? NULL : view;
   }
   close(descriptor);
+#endif
+  if (mapped) {
+    int offset = length >= 12 ? stbtt_GetFontOffsetForIndex(mapped, index) : -1;
+    if (offset >= 0 && (size_t)offset < length &&
+        stbtt_InitFont(&file->face, mapped, offset)) {
+      file->bytes = mapped;
+      file->length = length;
+    } else {
+      release_system_file(mapped, length);
+    }
+  }
   return file->bytes ? file : NULL;
 }
 
@@ -714,7 +739,7 @@ void love_font_stop(void) {
   for (size_t i = 0; i < system_file_count; i++) {
     SystemFile *file = &system_files[i];
     if (file->bytes) {
-      munmap(file->bytes, file->length);
+      release_system_file(file->bytes, file->length);
     }
     free(file->path);
   }

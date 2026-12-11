@@ -3,7 +3,12 @@
 #include "zx/ui/internal.h"
 
 #include <math.h>
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+#else
 #include <poll.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -89,6 +94,18 @@ int platform_poll(int timeout_ms, int *x, int *y, unsigned long *keysym, char *t
   (void)keysym;
   (void)text;
   (void)textcap;
+#ifdef _WIN32
+  HANDLE watches[WAKE_SLOTS];
+  for (int i = 0; i < wake_count; i++) {
+    watches[i] = (HANDLE)_get_osfhandle(wake_descriptors[i]);
+  }
+  DWORD ready = MsgWaitForMultipleObjectsEx(
+      wake_count, watches, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms, QS_ALLINPUT,
+      MWMO_INPUTAVAILABLE);
+  if (ready < WAIT_OBJECT_0 + (DWORD)wake_count) {
+    return PlatformWake;
+  }
+#else
   struct pollfd watches[WAKE_SLOTS];
   for (int i = 0; i < wake_count; i++) {
     watches[i] = (struct pollfd){wake_descriptors[i], POLLIN, 0};
@@ -100,6 +117,7 @@ int platform_poll(int timeout_ms, int *x, int *y, unsigned long *keysym, char *t
       }
     }
   }
+#endif
   return 0;
 }
 
