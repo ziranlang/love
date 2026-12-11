@@ -295,7 +295,7 @@ static const char *scan_name(const char *code, char out[32]) {
                {"Equal", "="},
                {"BracketLeft", "["},
                {"BracketRight", "]"},
-               {"Backslash", "backslash"},
+               {"Backslash", "\\"},
                {"Semicolon", ";"},
                {"Quote", "'"},
                {"Backquote", "`"},

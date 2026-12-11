@@ -131,8 +131,24 @@ export const timer = {
   getFPS: native("love.timer.getFPS") as () => number
 };
 
+export type KeyboardQuery = (
+  key?: string | string[],
+  ...otherKeys: string[]
+) => boolean;
+
 export const keyboard = {
-  isDown: native("love.keyboard.isDown") as (key: string) => boolean,
+  isDown: native("love.keyboard.isDown") as KeyboardQuery,
+  isScancodeDown: native("love.keyboard.isScancodeDown") as KeyboardQuery,
+  setKeyRepeat: native("love.keyboard.setKeyRepeat") as (enabled: boolean) => void,
+  hasKeyRepeat: native("love.keyboard.hasKeyRepeat") as () => boolean,
+  setTextInput: native("love.keyboard.setTextInput") as (
+    enabled: boolean,
+    x?: number,
+    y?: number,
+    width?: number,
+    height?: number
+  ) => void,
+  hasTextInput: native("love.keyboard.hasTextInput") as () => boolean,
   hasScreenKeyboard: native("love.keyboard.hasScreenKeyboard") as () => boolean,
   showScreenKeyboard: native("love.keyboard.showScreenKeyboard") as () => void,
   hideScreenKeyboard: native("love.keyboard.hideScreenKeyboard") as () => void
