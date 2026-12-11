@@ -239,7 +239,11 @@ LOVE_NATIVE(arc) {
     char *type = love_string(r, args, n, 1, NULL, "arc");
     pie = !strcmp(type, "pie");
     open = !strcmp(type, "open");
+    int valid = pie || open || !strcmp(type, "closed");
     free(type);
+    if (!valid) {
+      zx_error("Invalid arc type");
+    }
     at = 2;
   }
   double x = love_number(args, n, at, "arc"), y = love_number(args, n, at + 1, "arc");
@@ -311,10 +315,7 @@ LOVE_NATIVE(points) {
   love_boot(r);
   Points p = {0};
   collect(r, args, n, 0, &p, "points");
-  float size = 1;
-  ZxValue get = zx_void();
-  (void)get;
-  float half = size / 2;
+  float half = love_point_size() / 2;
   for (size_t i = 0; i + 1 < p.count; i += 2) {
     float x = p.data[i], y = p.data[i + 1];
     float quad[] = {x - half, y - half, x + half, y - half, x + half, y + half,

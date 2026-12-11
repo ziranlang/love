@@ -150,7 +150,8 @@ typedef struct {
 
 typedef struct {
   unsigned id;
-  int width, height, nearest, repeat;
+  int width, height, min_nearest, mag_nearest;
+  int wrap_s, wrap_t, wrap_r;
 } LoveTexture;
 
 void love_graphics_start(int width, int height);
@@ -204,6 +205,12 @@ LoveMatrix love_matrix_compose(double x, double y, double angle, double sx, doub
                                double ox, double oy, double kx, double ky);
 LoveMatrix love_matrix_multiply(LoveMatrix a, LoveMatrix b);
 float love_line_width(void);
+float love_point_size(void);
+extern const LoveFunction love_texture_methods[];
+int love_image_integer(const ZxValue *args, size_t n, size_t index,
+                       const char *function);
+/* Takes ownership of a malloc-allocated, tightly packed RGBA8 pixel array. */
+ZxValue love_image_data(ZxRuntime *r, int width, int height, unsigned char *pixels);
 
 /* Images and quads, used by draw */
 
@@ -213,8 +220,8 @@ typedef struct {
 
 extern const ZxClass love_image_class, love_quad_class, love_canvas_class,
     love_font_class, love_image_data_class;
-const LoveTexture *love_drawable_texture(ZxValue value);
-const LoveTexture *love_canvas_texture(ZxValue value);
+LoveTexture *love_drawable_texture(ZxValue value);
+LoveTexture *love_canvas_texture(ZxValue value);
 /* Decodes PNG, JPEG, BMP, TGA, GIF or WebP bytes into allocated RGBA pixels. */
 unsigned char *love_image_decode(const unsigned char *bytes, size_t length, int *width,
                                  int *height);

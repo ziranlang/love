@@ -89,7 +89,7 @@ typedef struct {
   LoveMatrix transform;
   LoveColor color;
   float line_width, point_size;
-  int blend, scissor, scissor_rect[4], pushed_all, rough_line;
+  int blend, premultiplied, scissor, scissor_rect[4], pushed_all, rough_line;
 } State;
 
 enum {
@@ -121,7 +121,7 @@ static float target_width, target_height;
 static float dpi_scale = 1;
 static int surface_width, surface_height, inset_top, inset_bottom;
 static int view_x, view_y, view_width, view_height, view_flipped;
-static int started, default_nearest, premultiplied_draw;
+static int started, default_nearest;
 static LoveColor background = {0, 0, 0, 1};
 static State states[64];
 static int depth;
@@ -270,25 +270,27 @@ void love_graphics_size(int *width, int *height) {
 
 static void apply_blend(int blend) {
   glEnable(GL_BLEND);
+  GLenum source = STATE.premultiplied ? GL_ONE : GL_SRC_ALPHA;
   switch (blend) {
   case BLEND_ADD:
     glBlendEquation(GL_FUNC_ADD);
-    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
+    glBlendFuncSeparate(source, GL_ONE, GL_ZERO, GL_ONE);
     break;
   case BLEND_SUBTRACT:
     glBlendEquation(GL_FUNC_REVERSE_SUBTRACT);
-    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
+    glBlendFuncSeparate(source, GL_ONE, GL_ZERO, GL_ONE);
     break;
   case BLEND_MULTIPLY:
     glBlendEquation(GL_FUNC_ADD);
     glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_DST_COLOR, GL_ZERO);
     break;
   case BLEND_REPLACE:
-    glDisable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFuncSeparate(source, GL_ZERO, GL_ONE, GL_ZERO);
     break;
   case BLEND_SCREEN:
     glBlendEquation(GL_FUNC_ADD);
-    glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_COLOR);
+    glBlendFuncSeparate(source, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_COLOR);
     break;
   case BLEND_LIGHTEN:
     glBlendEquation(GL_MAX);
@@ -298,13 +300,7 @@ static void apply_blend(int blend) {
     break;
   default:
     glBlendEquation(GL_FUNC_ADD);
-    if (premultiplied_draw) {
-      glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
-                          GL_ONE_MINUS_SRC_ALPHA);
-    } else {
-      glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
-                          GL_ONE_MINUS_SRC_ALPHA);
-    }
+    glBlendFuncSeparate(source, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     break;
   }
 }
@@ -328,7 +324,9 @@ static void apply_scissor(void) {
 
 LoveTexture love_texture_create(int width, int height, const unsigned char *rgba,
                                 int nearest) {
-  LoveTexture t = {0, width, height, nearest, 0};
+  love_graphics_flush();
+  LoveTexture t = {
+      .width = width, .height = height, .min_nearest = nearest, .mag_nearest = nearest};
   glGenTextures(1, &t.id);
   glBindTexture(GL_TEXTURE_2D, t.id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -354,15 +352,20 @@ void love_texture_update(LoveTexture *t, int x, int y, int width, int height,
   batch_texture = 0;
 }
 
-void love_texture_filter(LoveTexture *t, int nearest) {
+static void texture_filters(LoveTexture *t, int min_nearest, int mag_nearest) {
   love_graphics_flush();
-  t->nearest = nearest;
   glBindTexture(GL_TEXTURE_2D, t->id);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                  nearest ? GL_NEAREST : GL_LINEAR);
+                  min_nearest ? GL_NEAREST : GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-                  nearest ? GL_NEAREST : GL_LINEAR);
+                  mag_nearest ? GL_NEAREST : GL_LINEAR);
+  t->min_nearest = min_nearest;
+  t->mag_nearest = mag_nearest;
   batch_texture = 0;
+}
+
+void love_texture_filter(LoveTexture *t, int nearest) {
+  texture_filters(t, nearest, nearest);
 }
 
 void love_texture_destroy(LoveTexture *t) {
@@ -451,6 +454,7 @@ void love_graphics_reset(void) {
   STATE.rough_line = 0;
   STATE.point_size = 1;
   STATE.blend = BLEND_ALPHA;
+  STATE.premultiplied = 0;
   STATE.scissor = 0;
   STATE.pushed_all = 0;
   background = (LoveColor){0, 0, 0, 1};
@@ -675,13 +679,13 @@ void love_graphics_layer_end(float alpha) {
   float w = layer->units_w, h = layer->units_h;
   float xy[] = {0, 0, w, 0, w, h, 0, 0, w, h, 0, h};
   float uv[] = {0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0};
-  int previous_premultiplied = premultiplied_draw;
-  premultiplied_draw = 1;
+  int previous_premultiplied = STATE.premultiplied;
+  STATE.premultiplied = 1;
   apply_blend(BLEND_ALPHA);
   love_graphics_mesh(&layer->texture, xy, uv, 6,
                      (LoveColor){alpha, alpha, alpha, alpha});
   love_graphics_flush();
-  premultiplied_draw = previous_premultiplied;
+  STATE.premultiplied = previous_premultiplied;
   apply_blend(STATE.blend);
 }
 
@@ -887,7 +891,11 @@ LOVE_NATIVE(push) {
   if (!love_is_nil(love_argument(args, n, 0))) {
     char *kind = love_string(r, args, n, 0, NULL, "push");
     all = !strcmp(kind, "all");
+    int valid = all || !strcmp(kind, "transform");
     free(kind);
+    if (!valid) {
+      zx_error("Invalid graphics stack type");
+    }
   }
   states[depth + 1] = states[depth];
   depth++;
@@ -906,6 +914,7 @@ LOVE_NATIVE(pop) {
     zx_error("Minimum stack depth reached (more pops than pushes?)");
   }
   int blend = STATE.blend, scissor = STATE.scissor;
+  int premultiplied = STATE.premultiplied;
   if (!STATE.pushed_all) {
     State current = STATE;
     depth--;
@@ -916,7 +925,7 @@ LOVE_NATIVE(pop) {
   }
   love_set_registry(r, "font", love_registry(r, "pushed_font"));
   depth--;
-  if (blend != STATE.blend) {
+  if (blend != STATE.blend || premultiplied != STATE.premultiplied) {
     love_graphics_flush();
     apply_blend(STATE.blend);
   }
@@ -967,6 +976,10 @@ LOVE_NATIVE(set_point_size) {
   return love_nothing(r);
 }
 
+float love_point_size(void) {
+  return STATE.point_size;
+}
+
 LOVE_NATIVE(get_point_size) {
   (void)r;
   (void)self;
@@ -1011,16 +1024,25 @@ LOVE_NATIVE(set_blend_mode) {
       mode = i;
     }
   }
-  if (mode < 0) {
-    zx_error("Invalid blend mode '%s'", name);
-  }
   free(name);
+  if (mode < 0) {
+    zx_error("Invalid blend mode");
+  }
   char *alpha = love_is_nil(love_argument(args, n, 1))
                     ? NULL
                     : love_string(r, args, n, 1, NULL, "setBlendMode");
-  love_graphics_flush();
-  premultiplied_draw = alpha && !strcmp(alpha, "premultiplied");
+  int premultiplied = alpha && !strcmp(alpha, "premultiplied");
+  int valid = !alpha || premultiplied || !strcmp(alpha, "alphamultiply");
   free(alpha);
+  if (!valid) {
+    zx_error("Invalid blend alpha mode");
+  }
+  if (!premultiplied &&
+      (mode == BLEND_MULTIPLY || mode == BLEND_LIGHTEN || mode == BLEND_DARKEN)) {
+    zx_error("This blend mode requires premultiplied alpha");
+  }
+  love_graphics_flush();
+  STATE.premultiplied = premultiplied;
   STATE.blend = mode;
   apply_blend(mode);
   return love_nothing(r);
@@ -1032,7 +1054,7 @@ LOVE_NATIVE(get_blend_mode) {
   (void)n;
   ZxValue values[] = {
       love_text(r, blend_names[STATE.blend]),
-      love_text(r, premultiplied_draw ? "premultiplied" : "alphamultiply")};
+      love_text(r, STATE.premultiplied ? "premultiplied" : "alphamultiply")};
   return zx_lua_pack(r, values, 2);
 }
 
@@ -1141,6 +1163,31 @@ LOVE_NATIVE(get_dimensions) {
   area(r, &width, &height);
   ZxValue values[] = {zx_number(width), zx_number(height)};
   return zx_lua_pack(r, values, 2);
+}
+
+LOVE_NATIVE(get_pixel_width) {
+  love_boot(r);
+  return zx_number(view_width);
+}
+
+LOVE_NATIVE(get_pixel_height) {
+  love_boot(r);
+  return zx_number(view_height);
+}
+
+LOVE_NATIVE(get_pixel_dimensions) {
+  love_boot(r);
+  ZxValue values[] = {zx_number(view_width), zx_number(view_height)};
+  return zx_lua_pack(r, values, 2);
+}
+
+LOVE_NATIVE(get_stack_depth) {
+  return zx_number(depth);
+}
+
+LOVE_NATIVE(flush_batch) {
+  love_graphics_flush();
+  return love_nothing(r);
 }
 
 LOVE_NATIVE(get_dpi_scale) {
@@ -1366,6 +1413,9 @@ LOVE_NATIVE(draw) {
     zx_error("bad argument #1 to 'draw' (Drawable expected, got %s)",
              zx_type_name(drawable));
   }
+  if (texture == canvas_texture) {
+    zx_error("Cannot draw a Canvas into itself");
+  }
   size_t at = 1;
   LoveQuad full = {
       0, 0, texture->width, texture->height, texture->width, texture->height};
@@ -1419,34 +1469,187 @@ static void canvas_finalize(void *data) {
 
 const ZxClass love_canvas_class = {.name = "Canvas", .finalize = canvas_finalize};
 
-LOVE_NATIVE(canvas_get_width) {
-  (void)r;
-  (void)self;
-  LoveCanvas *c = love_check(args, n, 0, &love_canvas_class, "getWidth");
-  return zx_number(c->texture.width);
+/* Both Image and Canvas are single-level 2D RGBA8 textures. Their Lua
+   methods share the same validation and manipulate the same GL sampler. */
+static LoveTexture *check_texture(const ZxValue *args, size_t n, int check_level) {
+  LoveTexture *t = love_drawable_texture(love_argument(args, n, 0));
+  if (!t) {
+    zx_error("Texture expected");
+  }
+  if (check_level && love_optional(args, n, 1, 1, "Texture") != 1) {
+    zx_error("Invalid mipmap index");
+  }
+  return t;
 }
 
-LOVE_NATIVE(canvas_get_height) {
-  (void)r;
-  (void)self;
-  LoveCanvas *c = love_check(args, n, 0, &love_canvas_class, "getHeight");
-  return zx_number(c->texture.height);
+LOVE_NATIVE(texture_width) {
+  return zx_number(check_texture(args, n, 1)->width);
 }
 
-LOVE_NATIVE(canvas_get_dimensions) {
-  (void)self;
-  LoveCanvas *c = love_check(args, n, 0, &love_canvas_class, "getDimensions");
-  ZxValue values[] = {zx_number(c->texture.width), zx_number(c->texture.height)};
-  return zx_lua_pack(r, values, 2);
+LOVE_NATIVE(texture_height) {
+  return zx_number(check_texture(args, n, 1)->height);
 }
 
-LOVE_NATIVE(canvas_set_filter) {
-  (void)self;
-  LoveCanvas *c = love_check(args, n, 0, &love_canvas_class, "setFilter");
-  char *filter = love_string(r, args, n, 1, NULL, "setFilter");
-  love_texture_filter(&c->texture, !strcmp(filter, "nearest"));
-  free(filter);
+LOVE_NATIVE(texture_dimensions) {
+  LoveTexture *t = check_texture(args, n, 1);
+  ZxValue result[] = {zx_number(t->width), zx_number(t->height)};
+  return zx_lua_pack(r, result, 2);
+}
+
+LOVE_NATIVE(texture_format) {
+  check_texture(args, n, 0);
+  return love_text(r, "rgba8");
+}
+
+LOVE_NATIVE(texture_type) {
+  check_texture(args, n, 0);
+  return love_text(r, "2d");
+}
+
+LOVE_NATIVE(texture_readable) {
+  check_texture(args, n, 0);
+  return zx_boolean(1);
+}
+
+LOVE_NATIVE(texture_depth) {
+  check_texture(args, n, 1);
+  return zx_number(1);
+}
+
+LOVE_NATIVE(texture_unit) {
+  check_texture(args, n, 0);
+  return zx_number(1);
+}
+
+static int texture_mode(ZxRuntime *r, const ZxValue *args, size_t n, size_t at,
+                        const char *const *names, const char *method) {
+  char *value = love_string(r, args, n, at, NULL, method);
+  int index = 0;
+  while (names[index] && strcmp(names[index], value)) {
+    index++;
+  }
+  free(value);
+  if (!names[index]) {
+    zx_error("Unsupported mode for %s", method);
+  }
+  return index;
+}
+
+static const char *const filters[] = {"linear", "nearest", NULL};
+static const char *const wraps[] = {"clamp", "repeat", "mirroredrepeat", NULL};
+
+LOVE_NATIVE(texture_set_filter) {
+  LoveTexture *t = check_texture(args, n, 0);
+  int min = texture_mode(r, args, n, 1, filters, "setFilter");
+  int mag = love_is_nil(love_argument(args, n, 2))
+                ? min
+                : texture_mode(r, args, n, 2, filters, "setFilter");
+  if (love_optional(args, n, 3, 1, "setFilter") != 1) {
+    zx_error("Anisotropic texture filtering is unsupported");
+  }
+  texture_filters(t, min, mag);
   return love_nothing(r);
+}
+
+LOVE_NATIVE(texture_get_filter) {
+  LoveTexture *t = check_texture(args, n, 0);
+  ZxValue result[] = {love_text(r, filters[t->min_nearest]),
+                      love_text(r, filters[t->mag_nearest]), zx_number(1)};
+  return zx_lua_pack(r, result, 3);
+}
+
+LOVE_NATIVE(texture_set_wrap) {
+  static const GLint mode[] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT};
+  LoveTexture *t = check_texture(args, n, 0);
+  int x = texture_mode(r, args, n, 1, wraps, "setWrap");
+  int y = love_is_nil(love_argument(args, n, 2))
+              ? x
+              : texture_mode(r, args, n, 2, wraps, "setWrap");
+  int z = love_is_nil(love_argument(args, n, 3))
+              ? x
+              : texture_mode(r, args, n, 3, wraps, "setWrap");
+  love_graphics_flush();
+  glBindTexture(GL_TEXTURE_2D, t->id);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, mode[x]);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, mode[y]);
+  batch_texture = 0;
+  t->wrap_s = x;
+  t->wrap_t = y;
+  t->wrap_r = z;
+  return zx_boolean(1);
+}
+
+LOVE_NATIVE(texture_get_wrap) {
+  LoveTexture *t = check_texture(args, n, 0);
+  ZxValue result[] = {love_text(r, wraps[t->wrap_s]), love_text(r, wraps[t->wrap_t]),
+                      love_text(r, wraps[t->wrap_r])};
+  return zx_lua_pack(r, result, 3);
+}
+
+const LoveFunction love_texture_methods[] = {
+    {"Texture", "getWidth", texture_width},
+    {"Texture", "getHeight", texture_height},
+    {"Texture", "getDimensions", texture_dimensions},
+    {"Texture", "getPixelWidth", texture_width},
+    {"Texture", "getPixelHeight", texture_height},
+    {"Texture", "getPixelDimensions", texture_dimensions},
+    {"Texture", "getFormat", texture_format},
+    {"Texture", "getTextureType", texture_type},
+    {"Texture", "isReadable", texture_readable},
+    {"Texture", "getDepth", texture_depth},
+    {"Texture", "getLayerCount", texture_unit},
+    {"Texture", "getDPIScale", texture_unit},
+    {"Texture", "getMipmapCount", texture_unit},
+    {"Texture", "setFilter", texture_set_filter},
+    {"Texture", "getFilter", texture_get_filter},
+    {"Texture", "setWrap", texture_set_wrap},
+    {"Texture", "getWrap", texture_get_wrap},
+    {NULL, NULL, NULL}};
+
+LOVE_NATIVE(canvas_new_image_data) {
+  LoveCanvas *canvas = love_check(args, n, 0, &love_canvas_class, "newImageData");
+  if (canvas_texture == &canvas->texture) {
+    zx_error("Cannot read pixels from the active Canvas");
+  }
+  if (love_optional(args, n, 2, 1, "newImageData") != 1) {
+    zx_error("Invalid mipmap index");
+  }
+  int x = 0, y = 0, width = canvas->texture.width, height = canvas->texture.height;
+  if (!love_is_nil(love_argument(args, n, 3))) {
+    x = love_image_integer(args, n, 3, "newImageData");
+    y = love_image_integer(args, n, 4, "newImageData");
+    width = love_image_integer(args, n, 5, "newImageData");
+    height = love_image_integer(args, n, 6, "newImageData");
+  }
+  if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
+      x > canvas->texture.width - width || y > canvas->texture.height - height ||
+      (size_t)width > SIZE_MAX / 4 / (size_t)height) {
+    zx_error("Invalid Canvas rectangle");
+  }
+  unsigned char *pixels = malloc((size_t)width * (size_t)height * 4);
+  if (!pixels) {
+    zx_error("out of memory");
+  }
+  love_graphics_flush();
+  glBindFramebuffer(GL_FRAMEBUFFER, canvas->framebuffer);
+  /* Canvas projection maps the first logical row to GL row zero. */
+  glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+  glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
+  if (glGetError() != GL_NO_ERROR) {
+    free(pixels);
+    zx_error("Could not read Canvas pixels");
+  }
+  return love_image_data(r, width, height, pixels);
+}
+
+LOVE_NATIVE(canvas_get_msaa) {
+  love_check(args, n, 0, &love_canvas_class, "getMSAA");
+  return zx_number(0);
+}
+
+LOVE_NATIVE(canvas_get_mipmap_mode) {
+  love_check(args, n, 0, &love_canvas_class, "getMipmapMode");
+  return love_text(r, "none");
 }
 
 static void set_target(LoveCanvas *canvas) {
@@ -1466,38 +1669,47 @@ static void set_target(LoveCanvas *canvas) {
 }
 
 LOVE_NATIVE(canvas_render_to) {
-  (void)self;
   LoveCanvas *c = love_check(args, n, 0, &love_canvas_class, "renderTo");
-  LoveTexture *previous = canvas_texture;
-  GLuint previous_framebuffer = current_framebuffer;
+  ZxValue callback = love_argument(args, n, 1);
+  if (callback.type != ZX_FUNCTION) {
+    zx_error("renderTo requires a function");
+  }
+  ZxValue saved[] = {love_registry(r, "canvas"), zx_void()};
+  ZxRoots roots = {r->roots, saved, 2};
+  r->roots = &roots;
   set_target(c);
-  zx_lua_call(r, 0, love_argument(args, n, 1), NULL, 0);
-  love_graphics_flush();
-  if (previous) {
-    glBindFramebuffer(GL_FRAMEBUFFER, previous_framebuffer);
-    canvas_texture = previous;
-    current_framebuffer = previous_framebuffer;
-    projection((float)previous->width, (float)previous->height, 1, 0, 0,
-               previous->width, previous->height);
-  } else {
-    set_target(NULL);
+  love_set_registry(r, "canvas", args[0]);
+  int ok = zx_protected_call(r, callback, args + 2, n - 2, &saved[1]);
+  set_target(zx_userdata_data(saved[0], &love_canvas_class));
+  love_set_registry(r, "canvas", saved[0]);
+  r->roots = roots.parent;
+  if (!ok) {
+    zx_throw(r, saved[1]);
   }
   return love_nothing(r);
 }
 
 static const LoveFunction canvas_methods[] = {
-    {"Canvas", "getWidth", canvas_get_width},
-    {"Canvas", "getHeight", canvas_get_height},
-    {"Canvas", "getDimensions", canvas_get_dimensions},
-    {"Canvas", "setFilter", canvas_set_filter},
+    {"Canvas", "newImageData", canvas_new_image_data},
+    {"Canvas", "getMSAA", canvas_get_msaa},
+    {"Canvas", "getMipmapMode", canvas_get_mipmap_mode},
     {"Canvas", "renderTo", canvas_render_to},
     {NULL, NULL, NULL}};
 
 LOVE_NATIVE(new_canvas) {
   (void)self;
   love_boot(r);
-  int width = (int)love_optional(args, n, 0, window_width, "newCanvas");
-  int height = (int)love_optional(args, n, 1, window_height, "newCanvas");
+  int width = love_is_nil(love_argument(args, n, 0))
+                  ? window_width
+                  : love_image_integer(args, n, 0, "newCanvas");
+  int height = love_is_nil(love_argument(args, n, 1))
+                   ? window_height
+                   : love_image_integer(args, n, 1, "newCanvas");
+  GLint limit = 0;
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+  if (width <= 0 || height <= 0 || width > limit || height > limit) {
+    zx_error("Invalid canvas dimensions");
+  }
   LoveCanvas *canvas = calloc(1, sizeof *canvas);
   if (!canvas) {
     zx_error("out of memory");
@@ -1508,9 +1720,16 @@ LOVE_NATIVE(new_canvas) {
   glBindFramebuffer(GL_FRAMEBUFFER, canvas->framebuffer);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                          canvas->texture.id, 0);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
+    canvas_finalize(canvas);
+    zx_error("Could not create canvas framebuffer");
+  }
+  glDisable(GL_SCISSOR_TEST);
   glClearColor(0, 0, 0, 0);
   glClear(GL_COLOR_BUFFER_BIT);
   glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
+  apply_scissor();
   return love_object(r, &love_canvas_class, canvas, "Canvas", canvas_methods);
 }
 
@@ -1536,7 +1755,7 @@ LOVE_NATIVE(get_canvas) {
   return love_registry(r, "canvas");
 }
 
-const LoveTexture *love_canvas_texture(ZxValue value) {
+LoveTexture *love_canvas_texture(ZxValue value) {
   LoveCanvas *canvas = zx_userdata_data(value, &love_canvas_class);
   return canvas ? &canvas->texture : NULL;
 }
@@ -1573,6 +1792,11 @@ const LoveFunction love_graphics_functions[] = {
     {"graphics", "getHeight", get_height},
     {"graphics", "getDimensions", get_dimensions},
     {"graphics", "getDPIScale", get_dpi_scale},
+    {"graphics", "getPixelWidth", get_pixel_width},
+    {"graphics", "getPixelHeight", get_pixel_height},
+    {"graphics", "getPixelDimensions", get_pixel_dimensions},
+    {"graphics", "getStackDepth", get_stack_depth},
+    {"graphics", "flushBatch", flush_batch},
     {"graphics", "setDefaultFilter", set_default_filter},
     {"graphics", "getDefaultFilter", get_default_filter},
     {"graphics", "isActive", is_active},

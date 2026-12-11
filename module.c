@@ -86,6 +86,12 @@ ZxValue love_object(ZxRuntime *r, const ZxClass *class_info, void *data,
   ZxValue table = love_registry(r, methods_key);
   if (table.type != ZX_OBJECT) {
     table = zx_object(r, NULL, NULL, 0);
+    if (class_info == &love_image_class || class_info == &love_canvas_class) {
+      for (const LoveFunction *m = love_texture_methods; m->name; m++) {
+        zx_set(r, table, zx_utf8(r, m->name),
+               zx_native_closure(r, m->function, NULL, 0));
+      }
+    }
     for (const LoveFunction *m = methods; m->name; m++) {
       zx_set(r, table, zx_utf8(r, m->name), zx_native_closure(r, m->function, NULL, 0));
     }
