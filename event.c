@@ -15,6 +15,7 @@ static ZxValue queue(ZxRuntime *r) {
     q = zx_table(r, 64, 0);
     love_set_registry(r, "event_queue", q);
     love_set_registry(r, "event_head", zx_number(1));
+    love_set_registry(r, "event_tail", zx_number(0));
   }
   return q;
 }
@@ -32,7 +33,9 @@ void love_event_push(ZxRuntime *r, const char *name, const ZxValue *args,
   ZxValue pack = zx_lua_pack(r, all, count + 1);
   free(all);
   ZxValue q = queue(r);
-  zx_table_set(r, q, zx_number((double)zx_table_length(q) + 1), pack);
+  double tail = love_registry(r, "event_tail").number + 1;
+  zx_table_set(r, q, zx_number(tail), pack);
+  love_set_registry(r, "event_tail", zx_number(tail));
 }
 
 int love_event_take(ZxRuntime *r, ZxValue *pack) {
@@ -54,6 +57,7 @@ int love_event_take(ZxRuntime *r, ZxValue *pack) {
 void love_event_clear(ZxRuntime *r) {
   love_set_registry(r, "event_queue", zx_table(r, 64, 0));
   love_set_registry(r, "event_head", zx_number(1));
+  love_set_registry(r, "event_tail", zx_number(0));
 }
 
 LOVE_NATIVE(event_push) {
