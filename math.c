@@ -139,39 +139,60 @@ LOVE_NATIVE(random_object_get_seed) {
   return zx_lua_pack(r, values, 2);
 }
 
+static ZxValue random_state_text(ZxRuntime *r, const ZxMathRandom *random) {
+  char text[sizeof random->words * 2 + 1];
+  for (size_t i = 0; i < 4; i++) {
+    snprintf(text + i * 16, 17, "%016llx", (unsigned long long)random->words[i]);
+  }
+  return love_text(r, text);
+}
+
+static void random_state_parse(ZxRuntime *r, ZxMathRandom *random, const ZxValue *args,
+                               size_t n, size_t index, const char *function) {
+  size_t length;
+  char *text = love_string(r, args, n, index, &length, function);
+  ZxMathRandom parsed = {{0}};
+  int valid = length == 64;
+  uint64_t nonzero = 0;
+  for (size_t i = 0; valid && i < length; i++) {
+    unsigned char c = (unsigned char)text[i];
+    int digit = c >= '0' && c <= '9'   ? c - '0'
+                : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                       : -1;
+    if (digit < 0) {
+      valid = 0;
+      break;
+    }
+    parsed.words[i / 16] = (parsed.words[i / 16] << 4) | (uint64_t)digit;
+  }
+  free(text);
+  for (size_t i = 0; i < 4; i++) {
+    nonzero |= parsed.words[i];
+  }
+  if (!valid || !nonzero) {
+    zx_error("bad random state string");
+  }
+  *random = parsed;
+}
+
+LOVE_NATIVE(get_random_state) {
+  return random_state_text(r, random_state());
+}
+
+LOVE_NATIVE(set_random_state) {
+  random_state_parse(r, random_state(), args, n, 0, "setRandomState");
+  return love_nothing(r);
+}
+
 LOVE_NATIVE(random_object_get_state) {
   LoveRandom *random = love_check(args, n, 0, &love_random_class, "getState");
-  char state[2 * sizeof random->state.words + 1];
-  for (size_t i = 0; i < sizeof random->state.words / sizeof *random->state.words;
-       i++) {
-    uint64_t word = random->state.words[i];
-    snprintf(state + i * 16, 17, "%016llx", (unsigned long long)word);
-  }
-  return love_text(r, state);
+  return random_state_text(r, &random->state);
 }
 
 LOVE_NATIVE(random_object_set_state) {
   LoveRandom *random = love_check(args, n, 0, &love_random_class, "setState");
-  size_t length;
-  char *state = love_string(r, args, n, 1, &length, "setState");
-  size_t words = sizeof random->state.words / sizeof *random->state.words;
-  if (length != words * 16) {
-    free(state);
-    zx_error("bad random state string");
-  }
-  for (size_t i = 0; i < words; i++) {
-    char hex[17];
-    memcpy(hex, state + i * 16, 16);
-    hex[16] = 0;
-    char *end;
-    unsigned long long word = strtoull(hex, &end, 16);
-    if (end != hex + 16) {
-      free(state);
-      zx_error("bad random state string");
-    }
-    random->state.words[i] = (uint64_t)word;
-  }
-  free(state);
+  random_state_parse(r, &random->state, args, n, 1, "setState");
   return love_nothing(r);
 }
 
@@ -467,6 +488,8 @@ const LoveFunction love_math_functions[] = {
     {"math", "randomNormal", random_normal},
     {"math", "setRandomSeed", set_random_seed},
     {"math", "getRandomSeed", get_random_seed},
+    {"math", "getRandomState", get_random_state},
+    {"math", "setRandomState", set_random_state},
     {"math", "noise", noise},
     {"math", "colorFromBytes", color_from_bytes},
     {"math", "colorToBytes", color_to_bytes},

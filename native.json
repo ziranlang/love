@@ -26,6 +26,7 @@
       "filesystem.c",
       "fused.c",
       "math.c",
+      "math_objects.c",
       "system.c",
       "audio.c"
     ],
@@ -68,6 +69,7 @@
       "filesystem.c",
       "fused.c",
       "math.c",
+      "math_objects.c",
       "system.c",
       "audio.c"
     ],
@@ -96,6 +98,7 @@
       "timer.c",
       "filesystem.c",
       "math.c",
+      "math_objects.c",
       "system.c",
       "audio.c"
     ],
@@ -128,6 +131,7 @@
       "filesystem.c",
       "fused.c",
       "math.c",
+      "math_objects.c",
       "system.c",
       "audio.c",
       "touch.c",

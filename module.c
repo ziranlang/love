@@ -125,6 +125,8 @@ LOVE_NATIVE(love_get_version);
 
 /* Registration */
 
+extern const LoveFunction love_math_object_functions[];
+
 static const LoveFunction *const all_functions[] = {love_graphics_functions,
                                                     love_shape_functions,
                                                     love_image_functions,
@@ -136,6 +138,7 @@ static const LoveFunction *const all_functions[] = {love_graphics_functions,
                                                     love_timer_functions,
                                                     love_filesystem_functions,
                                                     love_math_functions,
+                                                    love_math_object_functions,
                                                     love_audio_functions,
                                                     love_system_functions,
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
