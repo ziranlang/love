@@ -62,10 +62,13 @@ ZxValue love_call(ZxRuntime *, const char *callback, const ZxValue *args, size_t
 typedef struct {
   char title[256], identity[256];
   int width, height, min_width, min_height;
-  int resizable, fullscreen, vsync, msaa, borderless, centered;
+  int resizable, fullscreen, vsync, msaa, borderless, centered, exclusive_save;
 } LoveSettings;
 
 void love_boot(ZxRuntime *);
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+int love_lock_save_directory(void);
+#endif
 void love_settings_from_conf(ZxRuntime *, LoveSettings *);
 extern LoveSettings love_settings;
 extern int love_booted;

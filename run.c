@@ -82,6 +82,7 @@ void love_settings_from_conf(ZxRuntime *r, LoveSettings *s) {
   }
   zx_lua_call(r, 0, conf, &t, 1);
   text_field(r, t, "identity", s->identity, sizeof s->identity);
+  s->exclusive_save = boolean_field(r, t, "exclusiveSave", 0);
   text_field(r, window, "title", s->title, sizeof s->title);
   s->width = integer_field(r, window, "width", s->width);
   s->height = integer_field(r, window, "height", s->height);
@@ -101,6 +102,11 @@ void love_boot(ZxRuntime *r) {
   }
   love_booted = 1;
   love_settings_from_conf(r, &love_settings);
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+  if (love_settings.exclusive_save && !love_lock_save_directory()) {
+    zx_error("love: could not lock the save directory");
+  }
+#endif
   if (!love_window_open(&love_settings)) {
     zx_error("love: could not open a window (is a display available?)");
   }

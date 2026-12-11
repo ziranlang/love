@@ -16,6 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#if !defined(_WIN32) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+#include <sys/file.h>
+#endif
 #include <unistd.h>
 
 #ifdef _WIN32
@@ -348,6 +351,34 @@ static void make_directories(const char *path) {
   }
   path_mkdir(partial);
 }
+
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+int love_lock_save_directory(void) {
+  const char *root = save_root();
+  char path[sizeof save_directory + sizeof "/.profile.lock"];
+  snprintf(path, sizeof path, "%s/.profile.lock", root);
+  make_directories(root);
+#ifdef _WIN32
+  WCHAR *wide = zx_windows_wide(path);
+  HANDLE lock = wide ? CreateFileW(wide, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+  free(wide);
+  /* The operating system releases the open handle when the process exits. */
+  return lock != INVALID_HANDLE_VALUE;
+#else
+  int lock = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (lock < 0) {
+    return 0;
+  }
+  if (flock(lock, LOCK_EX | LOCK_NB) == 0) {
+    /* Keep the inode and descriptor for the lifetime of the process. */
+    return 1;
+  }
+  close(lock);
+  return 0;
+#endif
+}
+#endif
 
 static void full_path(char *out, size_t size, const char *root, const char *path) {
   snprintf(out, size, "%s/%s", root, path);
@@ -976,6 +1007,12 @@ LOVE_NATIVE(lines) {
 LOVE_NATIVE(set_identity) {
   (void)self;
   char *name = love_string(r, args, n, 0, NULL, "setIdentity");
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+  if (love_settings.exclusive_save && identity[0] && strcmp(name, identity)) {
+    free(name);
+    zx_error("love: cannot change an exclusive save directory");
+  }
+#endif
   snprintf(identity, sizeof identity, "%s", name);
   save_directory[0] = 0;
   free(name);
