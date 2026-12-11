@@ -157,6 +157,40 @@ enum { TYPED_SLOTS = 64 };
 static pthread_mutex_t typed_lock = PTHREAD_MUTEX_INITIALIZER;
 static char *typed[TYPED_SLOTS];
 static int typed_count;
+static pthread_mutex_t incoming_url_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *incoming_url;
+static size_t incoming_url_length;
+
+JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeIncomingUrl(
+    JNIEnv *env, jclass owner, jbyteArray utf8) {
+  (void)owner;
+  jsize length = (*env)->GetArrayLength(env, utf8);
+  if (!length) return;
+  char *url = malloc((size_t)length);
+  if (!url) return;
+  (*env)->GetByteArrayRegion(env, utf8, 0, length, (jbyte *)url);
+  if ((*env)->ExceptionCheck(env)) {
+    free(url);
+    return;
+  }
+  pthread_mutex_lock(&incoming_url_lock);
+  free(incoming_url);
+  incoming_url = url;
+  incoming_url_length = (size_t)length;
+  pthread_mutex_unlock(&incoming_url_lock);
+}
+
+static void deliver_incoming_url(ZxRuntime *r) {
+  pthread_mutex_lock(&incoming_url_lock);
+  char *url = incoming_url;
+  size_t length = incoming_url_length;
+  incoming_url = NULL;
+  pthread_mutex_unlock(&incoming_url_lock);
+  if (!url) return;
+  ZxValue value = zx_lua_string(r, url, length);
+  free(url);
+  love_event_push(r, "urlopened", &value, 1);
+}
 
 JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeText(JNIEnv *env,
                                                                   jclass owner,
@@ -834,6 +868,7 @@ void love_window_pump(ZxRuntime *r) {
   }
   apply_insets(r);
   deliver_typed(r);
+  deliver_incoming_url(r);
   if (host->destroyRequested) {
     if (!quit_pushed) {
       quit_pushed = 1;
