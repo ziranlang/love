@@ -74,8 +74,14 @@ first and then from the game's folder; writes go to the save directory.
 read-only mounts. These functions use the LÖVE 12 API.
 Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF) and libwebp (WebP).
 `love.graphics.newImage` also accepts an image resource imported by a Ziran
-module. Text uses FreeType, and the default font is fontconfig's `sans-serif`
-at 12 pixels.
+module. `love.graphics.newFont(resource, size)` reads an imported TrueType or
+OpenType font, including the first face of a font collection. A guest can load
+fonts registered in its own image. The default font is a system sans-serif at
+12 pixels.
+
+For an embedded guest with `love-draw` and `love-audio`,
+`love.audio.newSource(resource, "static")` plays a WAV or Ogg resource imported
+into that guest's own image. The source controls its own one-shot voices.
 
 ## Ziran views in a game
 

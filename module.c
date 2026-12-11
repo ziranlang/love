@@ -319,6 +319,7 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   zx_register_native(r, "love.run", love_run_native);
   zx_register_native(r, "love.getVersion", love_get_version);
   zx_register_guest_grant(r, "love-draw", guest_love);
+  zx_register_guest_grant(r, "love-audio", love_audio_guest);
   for (int group = 0; all_functions[group]; group++) {
     love_register_functions(r, all_functions[group]);
   }

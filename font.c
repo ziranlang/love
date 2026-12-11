@@ -134,14 +134,20 @@ static unsigned char *read_system_file(const char *path, size_t *length) {
 /* Sizes are em sizes in drawing units, as with FreeType's FT_Set_Pixel_Sizes
    at one pixel per unit. */
 static LoveFont *font_create_index(unsigned char *file, size_t length, int index,
-                                   int size) {
+                                   int size, int shared) {
   LoveFont *font = calloc(1, sizeof *font);
   if (!font) {
     zx_error("out of memory");
   }
   font->file = file;
-  int offset = stbtt_GetFontOffsetForIndex(file, index);
-  if (length < 12 || offset < 0 || !stbtt_InitFont(&font->face, file, offset)) {
+  font->shared_file = shared;
+  int offset = length >= 12 ? stbtt_GetFontOffsetForIndex(file, index) : -1;
+  if (offset < 0 || (size_t)offset > length - 12 ||
+      !stbtt_InitFont(&font->face, file, offset)) {
+    if (!shared) {
+      free(file);
+    }
+    free(font);
     zx_error("love: TrueType font could not be loaded");
   }
   font->pixels = (int)lroundf((float)size * love_graphics_dpi());
@@ -160,7 +166,7 @@ static LoveFont *font_create_index(unsigned char *file, size_t length, int index
 }
 
 static LoveFont *font_create(unsigned char *file, size_t length, int size) {
-  return font_create_index(file, length, 0, size);
+  return font_create_index(file, length, 0, size, 0);
 }
 
 static Glyph *glyph_slot(LoveFont *font, uint32_t codepoint) {
@@ -260,8 +266,7 @@ static SystemFile *system_file(const char *path, int index) {
 }
 
 static LoveFont *system_font_from(SystemFile *file, int size) {
-  LoveFont *font = font_create_index(file->bytes, file->length, file->index, size);
-  font->shared_file = 1;
+  LoveFont *font = font_create_index(file->bytes, file->length, file->index, size, 1);
   font->system = 1;
   return font;
 }
@@ -1052,6 +1057,59 @@ static ZxValue font_value(ZxRuntime *r, LoveFont *font) {
   return love_object(r, &love_font_class, font, "Font", font_methods);
 }
 
+static uint32_t font_be32(const unsigned char *bytes) {
+  return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 | (uint32_t)bytes[2] << 8 |
+         bytes[3];
+}
+
+static int font_resource_directory(const unsigned char *bytes, size_t length) {
+  if (length < 12) {
+    return 0;
+  }
+  size_t offset = 0;
+  if (!memcmp(bytes, "ttcf", 4)) {
+    if (length < 16 || !font_be32(bytes + 8)) {
+      return 0;
+    }
+    offset = font_be32(bytes + 12);
+  }
+  if (offset > length - 12 || !stbtt__isfont((unsigned char *)bytes + offset)) {
+    return 0;
+  }
+  size_t tables = (size_t)bytes[offset + 4] * 256 + bytes[offset + 5];
+  if (tables > (length - offset - 12) / 16) {
+    return 0;
+  }
+  const unsigned char *entry = bytes + offset + 12;
+  for (size_t i = 0; i < tables; i++, entry += 16) {
+    size_t start = font_be32(entry + 8), size = font_be32(entry + 12);
+    if (start > length || size > length - start) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static LoveFont *load_font_resource(ZxRuntime *r, ZxValue value, int size) {
+  ZxValue index = zx_get(r, value, zx_utf8(r, "__ziranResource"));
+  if (index.type != ZX_NUMBER || !(index.number >= 0) ||
+      index.number >= r->program.resource_count ||
+      index.number != (uint32_t)index.number) {
+    zx_error("love: expected a registered font resource");
+  }
+  const ZxResource *resource = &r->program.resources[(uint32_t)index.number];
+  if (resource->value.heap != value.heap ||
+      !font_resource_directory(resource->bytes, resource->length)) {
+    zx_error("love: invalid font resource");
+  }
+  unsigned char *file = malloc(resource->length);
+  if (!file) {
+    zx_error("out of memory");
+  }
+  memcpy(file, resource->bytes, resource->length);
+  return font_create(file, resource->length, size);
+}
+
 static LoveFont *load_font(ZxRuntime *r, const ZxValue *args, size_t n,
                            const char *function) {
   love_boot(r);
@@ -1068,6 +1126,9 @@ static LoveFont *load_font(ZxRuntime *r, const ZxValue *args, size_t n,
         font_create(file, length, (int)love_optional(args, n, 0, 12, function));
     font->system = 1;
     return font;
+  }
+  if (first.type == ZX_OBJECT) {
+    return load_font_resource(r, first, (int)love_optional(args, n, 1, 12, function));
   }
   char *name = love_string(r, args, n, 0, NULL, function);
   char shown[256];

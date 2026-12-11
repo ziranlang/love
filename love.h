@@ -31,6 +31,7 @@ extern const LoveFunction love_graphics_functions[], love_shape_functions[],
     love_timer_functions[], love_filesystem_functions[], love_math_functions[],
     love_system_functions[], love_audio_functions[], love_touch_functions[];
 extern const ZxClass love_random_class;
+extern const ZxGuestBinding love_audio_guest[];
 
 /* Values */
 

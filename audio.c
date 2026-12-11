@@ -1,7 +1,9 @@
 #include "love.h"
 
+#include "zx/heap.h"
 #include "zx/json.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,9 +12,10 @@
    runtime resource; each play starts a voice in the shared mixer. */
 
 typedef struct {
+  ZxRuntime *mixer;
   uint32_t resource;
   double voice, volume, pitch;
-  int looping, has_resource;
+  int looping;
 } LoveSource;
 
 static double master_volume = 1;
@@ -23,10 +26,20 @@ static void source_finalize(void *data) {
 
 static const ZxClass source_class = {.name = "Source", .finalize = source_finalize};
 
-static ZxValue request(ZxRuntime *r, const char *text) {
-  ZxValue service = zx_service(r, zx_utf8(r, "audio"));
-  ZxValue body = zx_utf8(r, text);
-  ZxValue reply = zx_call(r, service, &body, 1);
+static ZxValue request(ZxRuntime *r, ZxRuntime *mixer, const char *text) {
+  ZxValue service = zx_service(mixer, zx_utf8(mixer, "audio"));
+  ZxValue body = zx_utf8(mixer, text);
+  ZxValue reply;
+  if (mixer == r) {
+    reply = zx_call(r, service, &body, 1);
+  } else {
+    int ok = zx_protected_call(mixer, service, &body, 1, &reply);
+    zx_raise_runtime(r);
+    if (!ok || reply.type != ZX_STRING) {
+      return zx_void();
+    }
+    reply = zx_string(r, reply.heap->text, reply.heap->length);
+  }
   if (reply.type != ZX_STRING) {
     return zx_void();
   }
@@ -53,7 +66,7 @@ static int playing(ZxRuntime *r, LoveSource *s) {
   }
   char text[96];
   snprintf(text, sizeof text, "{\"op\":\"playing\",\"id\":%.0f}", s->voice);
-  ZxValue reply = request(r, text);
+  ZxValue reply = request(r, s->mixer, text);
   ZxValue value =
       reply.type == ZX_OBJECT ? zx_get(r, reply, zx_utf8(r, "playing")) : zx_void();
   return value.type == ZX_BOOLEAN && value.number;
@@ -67,7 +80,7 @@ static int play(ZxRuntime *r, LoveSource *s) {
   snprintf(text, sizeof text,
            "{\"op\":\"play\",\"sound\":%u,\"volume\":%.6f,\"loop\":%s}", s->resource,
            s->volume * master_volume, s->looping ? "true" : "false");
-  s->voice = reply_number(r, request(r, text), "id", 0);
+  s->voice = reply_number(r, request(r, s->mixer, text), "id", 0);
   return s->voice != 0;
 }
 
@@ -77,7 +90,7 @@ static void voice_op(ZxRuntime *r, LoveSource *s, const char *op) {
   }
   char text[96];
   snprintf(text, sizeof text, "{\"op\":\"%s\",\"id\":%.0f}", op, s->voice);
-  request(r, text);
+  request(r, s->mixer, text);
   if (!strcmp(op, "stop")) {
     s->voice = 0;
   }
@@ -118,7 +131,7 @@ LOVE_NATIVE(source_set_volume) {
     char text[128];
     snprintf(text, sizeof text, "{\"op\":\"volume\",\"id\":%.0f,\"volume\":%.6f}",
              s->voice, s->volume * master_volume);
-    request(r, text);
+    request(r, s->mixer, text);
   }
   return love_nothing(r);
 }
@@ -128,7 +141,12 @@ LOVE_NATIVE(source_get_volume) {
 }
 
 LOVE_NATIVE(source_set_looping) {
-  source_argument(args, n, "setLooping")->looping = love_boolean(args, n, 1, 0);
+  LoveSource *s = source_argument(args, n, "setLooping");
+  int looping = love_boolean(args, n, 1, 0);
+  if (looping && s->mixer != r) {
+    zx_error("embedded audio sources cannot loop");
+  }
+  s->looping = looping;
   return love_nothing(r);
 }
 
@@ -149,7 +167,7 @@ LOVE_NATIVE(source_get_duration) {
   LoveSource *s = source_argument(args, n, "getDuration");
   char text[96];
   snprintf(text, sizeof text, "{\"op\":\"duration\",\"sound\":%u}", s->resource);
-  return zx_number(reply_number(r, request(r, text), "seconds", -1));
+  return zx_number(reply_number(r, request(r, s->mixer, text), "seconds", -1));
 }
 
 static ZxValue source_value(ZxRuntime *r, LoveSource *s);
@@ -190,6 +208,63 @@ static ZxValue source_value(ZxRuntime *r, LoveSource *s) {
   return love_object(r, &source_class, s, "Source", source_methods);
 }
 
+static ZxValue make_source(ZxRuntime *r, ZxRuntime *mixer, uint32_t resource) {
+  LoveSource *source = calloc(1, sizeof *source);
+  if (!source) {
+    zx_error("out of memory");
+  }
+  *source = (LoveSource){.mixer = mixer, .resource = resource, .volume = 1, .pitch = 1};
+  return source_value(r, source);
+}
+
+static uint32_t mixer_resource(ZxRuntime *mixer, const ZxResource *resource) {
+  for (uint32_t index = 0; index < mixer->program.resource_count; index++) {
+    const ZxResource *candidate = &mixer->program.resources[index];
+    if (candidate->length == resource->length &&
+        !strcmp(candidate->mime, resource->mime) &&
+        !memcmp(candidate->bytes, resource->bytes, resource->length)) {
+      return index;
+    }
+  }
+  unsigned char *bytes = malloc(resource->length);
+  if (!bytes) {
+    zx_error("out of memory");
+  }
+  memcpy(bytes, resource->bytes, resource->length);
+  return zx_resource_append(mixer, resource->mime, bytes, resource->length);
+}
+
+LOVE_NATIVE(new_resource_source) {
+  ZxValue value = love_argument(args, n, 0);
+  ZxValue index = value.type == ZX_OBJECT
+                      ? zx_get(r, value, zx_utf8(r, "__ziranResource"))
+                      : zx_void();
+  if (!r->guest_parent || index.type != ZX_NUMBER || !(index.number >= 0) ||
+      index.number >= r->program.resource_count ||
+      floor(index.number) != index.number) {
+    zx_error("newSource requires an audio resource from the guest image");
+  }
+  const ZxResource *resource = &r->program.resources[(uint32_t)index.number];
+  if (resource->value.heap != value.heap || !resource->length ||
+      (strcmp(resource->mime, "audio/wav") && strcmp(resource->mime, "audio/ogg"))) {
+    zx_error(
+        "newSource requires a registered WAV or Ogg resource from the guest image");
+  }
+  if (!love_is_nil(love_argument(args, n, 1))) {
+    char *mode = love_string(r, args, n, 1, NULL, "newSource");
+    int is_static = !strcmp(mode, "static");
+    free(mode);
+    if (!is_static) {
+      zx_error("embedded audio sources must be static");
+    }
+  }
+  ZxRuntime *mixer = r->guest_parent;
+  return make_source(r, mixer, mixer_resource(mixer, resource));
+}
+
+const ZxGuestBinding love_audio_guest[] = {
+    {"love.audio.newResourceSource", new_resource_source}, {NULL, NULL}};
+
 static const char *mime_for(const char *path) {
   const char *dot = strrchr(path, '.');
   if (dot && !strcmp(dot, ".wav")) {
@@ -202,6 +277,10 @@ static const char *mime_for(const char *path) {
 }
 
 LOVE_NATIVE(new_source) {
+  if (love_guest(r) && love_argument(args, n, 0).type == ZX_OBJECT) {
+    ZxValue binding = zx_native(r, zx_utf8(r, "love.audio.newResourceSource"));
+    return zx_call(r, binding, args, n);
+  }
   char *path = love_string(r, args, n, 0, NULL, "newSource");
   char shown[256];
   snprintf(shown, sizeof shown, "%s", path);
@@ -216,15 +295,7 @@ LOVE_NATIVE(new_source) {
   if (!bytes) {
     zx_error("Could not open file %s. Does not exist.", shown);
   }
-  LoveSource *s = calloc(1, sizeof *s);
-  if (!s) {
-    zx_error("out of memory");
-  }
-  s->resource = zx_resource_append(r, mime, bytes, length);
-  s->has_resource = 1;
-  s->volume = 1;
-  s->pitch = 1;
-  return source_value(r, s);
+  return make_source(r, r, zx_resource_append(r, mime, bytes, length));
 }
 
 LOVE_NATIVE(audio_play) {
@@ -239,7 +310,7 @@ LOVE_NATIVE(audio_play) {
 
 LOVE_NATIVE(audio_stop) {
   if (!n) {
-    request(r, "{\"op\":\"stopAll\"}");
+    request(r, r, "{\"op\":\"stopAll\"}");
     return love_nothing(r);
   }
   for (size_t i = 0; i < n; i++) {

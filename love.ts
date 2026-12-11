@@ -104,7 +104,10 @@ export const graphics = {
     height: number,
     image: Image
   ) => Quad,
-  newFont: native("love.graphics.newFont") as (size: number) => Font,
+  newFont: native("love.graphics.newFont") as (
+    source?: number | string | Resource,
+    size?: number
+  ) => Font,
   setFont: native("love.graphics.setFont") as (font: Font) => void,
   draw: native("love.graphics.draw") as (
     image: Image,
