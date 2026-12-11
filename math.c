@@ -404,63 +404,52 @@ LOVE_NATIVE(triangulate) {
     free(triangles);
     zx_error("polygon is degenerate");
   }
-  ZxValue *values = malloc(out * 6 * sizeof *values);
-  if (!values) {
-    free(triangles);
-    zx_error("out of memory");
+  ZxValue values[] = {zx_table(r, out, 0), zx_void()};
+  ZxRoots roots = {r->roots, values, 2};
+  r->roots = &roots;
+  for (size_t i = 0; i < out; i++) {
+    values[1] = zx_table(r, 6, 0);
+    for (size_t j = 0; j < 6; j++) {
+      zx_table_set(r, values[1], zx_number((double)j + 1),
+                   zx_number(triangles[i * 6 + j]));
+    }
+    zx_table_set(r, values[0], zx_number((double)i + 1), values[1]);
   }
-  for (size_t i = 0; i < out * 6; i++) {
-    values[i] = zx_number(triangles[i]);
-  }
-  ZxValue result = love_values(r, values, out * 6);
-  free(values);
+  r->roots = roots.parent;
   free(triangles);
-  return result;
+  return values[0];
 }
 
-/* LÖVE's gamma conversions with an optional transfer base. */
-
-static double gamma_transfer(double value, double base, int to_linear) {
-  if (value <= 0) {
-    return 0;
+/* LÖVE 11 uses the piecewise sRGB transfer function; alpha stays linear. */
+static double gamma_transfer(double value, int to_linear) {
+  if (to_linear) {
+    return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
   }
-  return to_linear ? pow(value, base) : pow(value, 1.0 / base);
+  return value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
 
 static ZxValue gamma_convert(ZxRuntime *r, const ZxValue *args, size_t n, int to_linear,
                              const char *function) {
   ZxValue first = love_argument(args, n, 0);
-  if (first.type == ZX_TABLE) {
-    double base = love_optional(args, n, 1, 2.2, function);
-    ZxValue color = zx_table(r, 0, 4);
-    for (size_t i = 0; i < 4; i++) {
-      double channel;
-      ZxValue value = zx_table_get(first, zx_number((double)i + 1));
-      if (!zx_lua_tonumber(value, &channel)) {
-        zx_error("bad color given to '%s'", function);
-      }
-      if (i < 3) {
-        channel = gamma_transfer(channel, base, to_linear);
-      }
-      zx_table_set(r, color, zx_number((double)i + 1), zx_number(channel));
-    }
-    return color;
+  int table = first.type == ZX_TABLE;
+  size_t channels = table ? zx_table_length(first) : n;
+  if (!channels) {
+    zx_error("bad argument #1 to '%s' (number expected)", function);
   }
-  double base = 2.2;
-  size_t channels = n;
-  if (n > 1 && n != 3 && n != 4) {
-    base = love_number(args, n, n - 1, function);
-    channels = n - 1;
+  if (channels > 4) {
+    channels = 4;
   }
   ZxValue values[4];
-  for (size_t i = 0; i < channels && i < 4; i++) {
-    double channel = love_number(args, n, i, function);
-    if (i < 3) {
-      channel = gamma_transfer(channel, base, to_linear);
+  for (size_t i = 0; i < channels; i++) {
+    double channel;
+    ZxValue value = table ? zx_table_get(first, zx_number((double)i + 1)) : args[i];
+    if (!zx_lua_tonumber(value, &channel)) {
+      zx_error("bad color given to '%s'", function);
     }
-    values[i] = zx_number(channel);
+    channel = fmin(1, fmax(0, channel));
+    values[i] = zx_number(i < 3 ? gamma_transfer(channel, to_linear) : channel);
   }
-  return love_values(r, values, channels < 4 ? channels : 4);
+  return love_values(r, values, channels);
 }
 
 LOVE_NATIVE(gamma_to_linear) {
@@ -486,6 +475,7 @@ const LoveFunction love_math_functions[] = {
     {"math", "gammaToLinear", gamma_to_linear},
     {"math", "linearToGamma", linear_to_gamma},
     {"math", "newRandom", new_random},
+    {"math", "newRandomGenerator", new_random},
     /* The Random methods belong to instances; these rows keep the class
        discoverable and reserve the names. */
     {NULL, NULL, NULL}};
