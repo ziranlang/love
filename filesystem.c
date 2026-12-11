@@ -1,4 +1,5 @@
 #include "love.h"
+#include "file.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -330,7 +331,7 @@ static const char *save_root(void) {
     /* The save directory lives on IDBFS so flush() can commit it to the
        browser database; games keep working in memory when storage is
        blocked, and flush() then reports that commits fail. */
-    if (browser_save_mount("/ziran-save")) {
+    if (save_hydrated || browser_save_mount("/ziran-save")) {
       save_hydrated = 1;
       snprintf(save_directory, sizeof save_directory, "/ziran-save/love/%s", identity);
     } else {
@@ -490,7 +491,8 @@ unsigned char *love_read_file(const char *path, size_t *length) {
   return NULL;
 }
 
-static int locate(const char *path, char *out, size_t size, struct stat *status) {
+static int locate_in(const char *path, char *out, size_t size, struct stat *status,
+                     const char **directory) {
   if (!strcmp(path, "/")) {
     path = "";
   }
@@ -501,11 +503,21 @@ static int locate(const char *path, char *out, size_t size, struct stat *status)
     char full[PATH_MAX];
 #ifndef __ANDROID__
     if (i == mount_count + 1 && love_fused_stat(path, status)) {
+      if (directory) {
+        *directory = "fused:";
+      }
       snprintf(out, size, "fused:%s", path);
       return 1;
     }
 #endif
     if (search_path(i, path, full) && !path_stat(full, status)) {
+      if (directory) {
+        if (i == mount_count || i == mount_count + 1) {
+          *directory = i == mount_count ? save_root() : love_source_directory();
+        } else {
+          *directory = mounts[i < mount_count ? i : i - mount_count - 2].directory;
+        }
+      }
       snprintf(out, size, "%s", full);
       return 1;
     }
@@ -516,6 +528,9 @@ static int locate(const char *path, char *out, size_t size, struct stat *status)
     memset(status, 0, sizeof *status);
     status->st_size = (off_t)asset_size;
     status->st_mode = S_IFREG;
+    if (directory) {
+      *directory = "asset:";
+    }
     snprintf(out, size, "asset:%s", path);
     return 1;
   }
@@ -523,103 +538,72 @@ static int locate(const char *path, char *out, size_t size, struct stat *status)
   return 0;
 }
 
-LOVE_NATIVE(read_file) {
-  (void)self;
-  ZxValue first = love_argument(args, n, 0);
-  size_t at = 0;
-  if (first.type == ZX_STRING && n > 1 && love_argument(args, n, 1).type == ZX_STRING) {
-    at = 1;
-  }
-  char *name = love_string(r, args, n, at, NULL, "read");
-  size_t length;
-  unsigned char *bytes = love_read_file(name, &length);
-  if (!bytes) {
-    char message[512];
-    snprintf(message, sizeof message, "Could not open file %s. Does not exist.", name);
-    free(name);
-    ZxValue values[] = {zx_void(), love_text(r, message)};
-    return zx_lua_pack(r, values, 2);
-  }
-  free(name);
-  double limit = love_optional(args, n, at + 1, (double)length, "read");
-  if (limit < (double)length) {
-    length = (size_t)limit;
-  }
-  ZxValue values[] = {zx_lua_string(r, (const char *)bytes, length),
-                      zx_number((double)length)};
-  free(bytes);
-  return zx_lua_pack(r, values, 2);
+static int locate(const char *path, char *out, size_t size, struct stat *status) {
+  return locate_in(path, out, size, status, NULL);
 }
 
-static ZxValue write_file(ZxRuntime *r, const ZxValue *args, size_t n, const char *mode,
-                          const char *function) {
-  char *name = love_string(r, args, n, 0, NULL, function);
-  size_t length;
-  char *data = love_string(r, args, n, 1, &length, function);
-  if (!love_is_nil(love_argument(args, n, 2))) {
-    double limit = love_number(args, n, 2, function);
-    if (limit < (double)length) {
-      length = (size_t)limit;
-    }
+FILE *love_open_read(const char *name, unsigned char **entry, size_t *length) {
+  char full[PATH_MAX];
+  struct stat status;
+  if (!locate(name, full, sizeof full, &status) || !S_ISREG(status.st_mode)) {
+    return NULL;
   }
+  if (!strncmp(full, "fused:", 6) || !strncmp(full, "asset:", 6)) {
+    *entry = love_read_file(name, length);
+    return NULL;
+  }
+  return path_open(full, "rb");
+}
+
+FILE *love_open_save(const char *name, const char *mode) {
   if (!safe(name)) {
-    free(data);
-    zx_error("Could not set write directory or invalid path '%s'", name);
+    errno = EINVAL;
+    return NULL;
   }
-  char full[4096];
-  full_path(full, sizeof full, save_root(), name);
+  char full[PATH_MAX];
+  int length = snprintf(full, sizeof full, "%s/%s", save_root(), name);
+  if (length < 0 || (size_t)length >= sizeof full) {
+    errno = ENAMETOOLONG;
+    return NULL;
+  }
   char *slash = strrchr(full, '/');
   if (slash) {
     *slash = 0;
     make_directories(full);
     *slash = '/';
   }
-  FILE *file = path_open(full, mode);
-  int ok = file && fwrite(data, 1, length, file) == length;
-  if (file && fclose(file)) {
-    ok = 0;
-  }
-  free(name);
-  free(data);
-  if (!ok) {
-    ZxValue values[] = {zx_boolean(0), love_text(r, strerror(errno))};
-    return zx_lua_pack(r, values, 2);
-  }
-  return zx_boolean(1);
-}
-
-LOVE_NATIVE(write_whole) {
-  (void)self;
-  return write_file(r, args, n, "wb", "write");
-}
-
-LOVE_NATIVE(append) {
-  (void)self;
-  return write_file(r, args, n, "ab", "append");
+  return path_open(full, mode);
 }
 
 LOVE_NATIVE(get_info) {
-  (void)self;
+  char *filter = NULL;
+  if (love_argument(args, n, 1).type == ZX_STRING) {
+    filter = love_string(r, args, n, 1, NULL, "getInfo");
+    if (strcmp(filter, "file") && strcmp(filter, "directory") &&
+        strcmp(filter, "symlink") && strcmp(filter, "other")) {
+      free(filter);
+      zx_error("invalid file type in getInfo");
+    }
+  }
   char *name = love_string(r, args, n, 0, NULL, "getInfo");
   char full[4096];
   struct stat status;
   int found = locate(name, full, sizeof full, &status);
   free(name);
   if (!found) {
+    free(filter);
     return zx_void();
   }
-  ZxValue info =
-      love_argument(args, n, 1).type == ZX_TABLE ? args[1] : zx_table(r, 0, 4);
   const char *type = S_ISDIR(status.st_mode)   ? "directory"
                      : S_ISREG(status.st_mode) ? "file"
                                                : "other";
-  if (love_argument(args, n, 1).type == ZX_STRING) {
-    char *filter = love_string(r, args, n, 1, NULL, "getInfo");
-    int match = !strcmp(filter, type);
-    free(filter);
-    if (!match) {
-      return zx_void();
-    }
+  ZxValue info = love_argument(args, n, filter ? 2 : 1);
+  int match = !filter || !strcmp(filter, type);
+  free(filter);
+  if (!match) {
+    return zx_void();
+  }
+  if (info.type != ZX_TABLE) {
     info = zx_table(r, 0, 4);
   }
   zx_table_set(r, info, love_text(r, "type"), love_text(r, type));
@@ -658,37 +642,16 @@ LOVE_NATIVE(is_file) {
   return zx_boolean(found);
 }
 
-/* getRealDirectory reports where the search found the path. Bundle reads
-   keep their fused/asset prefix so callers can tell them apart. */
+/* Expose the search root, even when the virtual name contains subdirectories. */
 LOVE_NATIVE(get_real_directory) {
-  (void)self;
   char *name = love_string(r, args, n, 0, NULL, "getRealDirectory");
-  char full[4096];
+  const char *directory = NULL;
+  char full[PATH_MAX];
   struct stat status;
-  int found = locate(name, full, sizeof full, &status);
+  int found = locate_in(name, full, sizeof full, &status, &directory);
   free(name);
-  if (!found) {
-    zx_error("could not find the real directory");
-  }
-  if (!strncmp(full, "fused:", 6) || !strncmp(full, "asset:", 6)) {
-    /* Bundle entries live inside the executable or APK, not on disk. */
-    char *colon = strchr(full, ':');
-    char *slash = strrchr(colon, '/');
-    if (slash && slash > colon) {
-      *slash = 0;
-    } else {
-      colon[1] = 0;
-    }
-    return love_text(r, full);
-  }
-  char *slash = strrchr(full, '/');
-  if (slash == full) {
-    return love_text(r, "/");
-  }
-  if (slash) {
-    *slash = 0;
-  }
-  return love_text(r, full);
+  return found ? love_text(r, directory)
+               : love_file_error(r, "Could not find the real directory");
 }
 
 LOVE_NATIVE(create_directory) {
@@ -702,7 +665,8 @@ LOVE_NATIVE(create_directory) {
   full_path(full, sizeof full, save_root(), name);
   make_directories(full);
   free(name);
-  return zx_boolean(1);
+  struct stat status;
+  return zx_boolean(!path_stat(full, &status) && S_ISDIR(status.st_mode));
 }
 
 LOVE_NATIVE(remove_file) {
@@ -979,44 +943,6 @@ LOVE_NATIVE(get_directory_items) {
   return items;
 }
 
-static ZxValue lines_step(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t n) {
-  (void)args;
-  (void)n;
-  ZxValue text = self.heap->items[0];
-  size_t at = (size_t)self.heap->items[1].number;
-  size_t length = text.heap->length;
-  if (at >= length) {
-    return zx_void();
-  }
-  size_t end = at;
-  while (end < length && text.heap->text[end] != '\n') {
-    end++;
-  }
-  size_t stop = end > at && text.heap->text[end - 1] == '\r' ? end - 1 : end;
-  char *line = malloc(stop - at + 1);
-  for (size_t i = at; i < stop; i++) {
-    line[i - at] = (char)text.heap->text[i];
-  }
-  ZxValue result = zx_lua_string(r, line, stop - at);
-  free(line);
-  self.heap->items[1] = zx_number((double)end + 1);
-  return result;
-}
-
-LOVE_NATIVE(lines) {
-  (void)self;
-  char *name = love_string(r, args, n, 0, NULL, "lines");
-  size_t length;
-  unsigned char *bytes = love_read_file(name, &length);
-  if (!bytes) {
-    zx_error("Could not open file %s. Does not exist.", name);
-  }
-  free(name);
-  ZxValue state[] = {zx_lua_string(r, (const char *)bytes, length), zx_number(0)};
-  free(bytes);
-  return zx_native_closure(r, lines_step, state, 2);
-}
-
 LOVE_NATIVE(set_identity) {
   (void)self;
   char *name = love_string(r, args, n, 0, NULL, "setIdentity");
@@ -1184,9 +1110,6 @@ LOVE_NATIVE(is_fused) {
 }
 
 const LoveFunction love_filesystem_functions[] = {
-    {"filesystem", "read", read_file},
-    {"filesystem", "write", write_whole},
-    {"filesystem", "append", append},
     {"filesystem", "getInfo", get_info},
     {"filesystem", "exists", exists},
     {"filesystem", "isDirectory", is_directory},
@@ -1195,7 +1118,6 @@ const LoveFunction love_filesystem_functions[] = {
     {"filesystem", "createDirectory", create_directory},
     {"filesystem", "remove", remove_file},
     {"filesystem", "getDirectoryItems", get_directory_items},
-    {"filesystem", "lines", lines},
     {"filesystem", "setIdentity", set_identity},
     {"filesystem", "getIdentity", get_identity},
     {"filesystem", "getSaveDirectory", get_save_directory},

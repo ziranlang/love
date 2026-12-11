@@ -63,13 +63,21 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 | `event` | `push`, `quit`, `poll`, `pump`, `wait`, `clear` |
 | `keyboard`, `mouse` | `isDown` and `isScancodeDown` validate the complete LÖVE 11.5 vocabularies, accept variadic names or one flat table, and track held keys by physical scancode; `setKeyRepeat`, `hasKeyRepeat`, `setTextInput`, `hasTextInput`; `getPosition`, `getX`, `getY`, `setVisible`, Linux system cursors through `isCursorSupported`, `getSystemCursor`, `setCursor`, and `getCursor`; `hasScreenKeyboard`, `showScreenKeyboard`, `hideScreenKeyboard` on Android and the browser; `setGrabbed`, `getGrabbed`, `isGrabSupported`, `setRelativeMode`, `getRelativeMode`, `isRelativeSupported` (the desktop keeps the pointer recentered, the browser uses pointer lock) |
 | `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
-| `filesystem` | `read`, `write`, `append`, `getInfo`, `exists`, `isDirectory`, `isFile`, `getRealDirectory`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory`, `isFused`, `flush`, `isReady` |
+| `filesystem` | `newFile`, `newFileData`, `read`, `write`, `append`, `getInfo`, `exists`, `isDirectory`, `isFile`, `getRealDirectory`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getIdentity`, `getSaveDirectory`, `getSource`, `getSourceBaseDirectory`, `getWorkingDirectory`, `getUserDirectory`, `getAppdataDirectory`, `isFused`, `flush`, `isReady` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `getRandomSeed`, `getRandomState`, `setRandomState`, `newTransform` (composition, inverse and matrix layouts), `newBezierCurve` (editable controls, evaluation, derivatives, segments and render subdivision), `noise`, `colorFromBytes`, `colorToBytes`, `isConvex`, `triangulate` (flattened triangle components), `gammaToLinear`, `linearToGamma` (with an optional base), `newRandom` returning a `Random` object with `random`, `randomNormal`, `setSeed`, `getSeed`, `getState` and `setState` |
 | `audio` | `newSource` (WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
 | `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText`, `getClipboardText` and `hasClipboardText` (X11; the browser answers reads and queries with empty text or `false` when clipboard access is blocked) |
 
 Files are read from the save directory (`~/.local/share/love/<identity>`)
 first and then from the game's folder; writes go to the save directory.
+`File` supports closed, read, write and append modes, byte offsets, line
+iteration and unbuffered, line-buffered or fully buffered writes. `File:flush`
+drains that handle's write buffer. Use `love.filesystem.flush` to commit the
+save tree to browser storage. `FileData` owns the filename and bytes. Reads
+accept `"string"` or `"data"` as the first argument and return the byte count
+alongside the result. `getRealDirectory` reports the search root for a virtual
+path, including files in subdirectories.
+
 `mountFullPath` and `unmountFullPath` accept absolute directory paths for
 read-only mounts. These functions use the LÖVE 12 API.
 Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF) and libwebp (WebP).

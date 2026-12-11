@@ -28,8 +28,9 @@ void love_register_functions(ZxRuntime *, const LoveFunction *functions);
 extern const LoveFunction love_graphics_functions[], love_shape_functions[],
     love_image_functions[], love_font_functions[], love_window_functions[],
     love_event_functions[], love_keyboard_functions[], love_mouse_functions[],
-    love_timer_functions[], love_filesystem_functions[], love_math_functions[],
-    love_system_functions[], love_audio_functions[], love_touch_functions[];
+    love_timer_functions[], love_filesystem_functions[], love_file_functions[],
+    love_math_functions[], love_system_functions[], love_audio_functions[],
+    love_touch_functions[];
 extern const ZxClass love_random_class;
 extern const ZxGuestBinding love_audio_guest[];
 
