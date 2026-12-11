@@ -26,6 +26,10 @@ EM_JS(char *, browser_locale, (int index), {
   const languages = navigator.languages;
   return index < languages.length ? stringToNewUTF8(languages[index]) : 0;
 });
+EM_JS(char *, browser_url_parameter, (const char *name), {
+  const value = new URLSearchParams(window.location.search).get(UTF8ToString(name));
+  return value === null ? 0 : stringToNewUTF8(value);
+});
 EM_JS(void, browser_vibrate, (double seconds), {
   if (navigator.vibrate) navigator.vibrate(Math.max(0, seconds * 1000));
 });
@@ -128,6 +132,20 @@ LOVE_NATIVE(get_preferred_locales) {
   return locales;
 }
 
+LOVE_NATIVE(get_url_parameter) {
+  (void)self;
+  char *name = love_string(r, args, n, 0, NULL, "getURLParameter");
+#ifdef __EMSCRIPTEN__
+  char *parameter = browser_url_parameter(name);
+  ZxValue value = parameter ? love_text(r, parameter) : zx_void();
+  free(parameter);
+#else
+  ZxValue value = zx_void();
+#endif
+  free(name);
+  return value;
+}
+
 LOVE_NATIVE(get_power_info) {
   (void)self;
   (void)args;
@@ -169,6 +187,7 @@ const LoveFunction love_system_functions[] = {
     {"system", "getProcessorCount", get_processor_count},
     {"system", "openURL", open_url},
     {"system", "getPreferredLocales", get_preferred_locales},
+    {"system", "getURLParameter", get_url_parameter},
     {"system", "setClipboardText", set_clipboard_text},
     {"system", "getClipboardText", get_clipboard_text},
     {"system", "hasClipboardText", has_clipboard_text},
