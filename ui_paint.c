@@ -1,5 +1,7 @@
 #include "love_ui.h"
 #include "ui/masks.h"
+#include "ui/svg.h"
+#include "vendor/stb_truetype.h"
 #include "ui/text_input.h"
 #include "ui/text_layout.h"
 
@@ -12,7 +14,7 @@
    shadows are coverage masks rendered once per size, as the X11 host does,
    so their edges are antialiased without multisampling. */
 
-enum { MASKS = 96, IMAGES = 64, MASK_BYTES = 24 * 1024 * 1024 };
+enum { MASKS = 96, IMAGES = 64, SVG_IMAGES = 12, MASK_BYTES = 24 * 1024 * 1024 };
 
 typedef struct {
   int kind, width, height, radius, line, blur, spread, dx, dy, pad;
@@ -30,7 +32,13 @@ typedef struct {
   uint64_t used;
 } Picture;
 
+typedef struct {
+  LoveTexture texture;
+  uint64_t key, used;
+} SvgPicture;
+
 static Mask masks[MASKS];
+static SvgPicture svg_pictures[SVG_IMAGES];
 static Picture pictures[IMAGES];
 static size_t mask_bytes;
 static uint64_t clock_value;
@@ -410,15 +418,223 @@ static void rounded_image(const LoveTexture *texture, float x, float y, float w,
   love_graphics_mesh_alpha(texture, xy, uv, alpha, (size_t)n, (LoveColor){1, 1, 1, 1});
 }
 
+typedef struct {
+  stbtt_vertex *vertices;
+  size_t size, capacity;
+  float scale;
+} SvgOutline;
+
+typedef struct { float x, y; } SvgPosition;
+
+static void svg_vertex(SvgOutline *outline, float x, float y, int type) {
+  if (outline->size == outline->capacity) {
+    size_t capacity = outline->capacity ? outline->capacity * 2 : 64;
+    stbtt_vertex *vertices = realloc(outline->vertices, capacity * sizeof *vertices);
+    if (!vertices) zx_error("out of memory");
+    outline->vertices = vertices;
+    outline->capacity = capacity;
+  }
+  outline->vertices[outline->size++] = (stbtt_vertex){
+      .x = (short)lroundf(fmaxf(-32767, fminf(32767, x * outline->scale))),
+      .y = (short)lroundf(fmaxf(-32767, fminf(32767, y * outline->scale))),
+      .type = (unsigned char)type};
+}
+
+static void svg_polygon(SvgOutline *outline, const SvgPosition *points, size_t count) {
+  float winding = 0;
+  for (size_t i = 0; i < count; i++) {
+    SvgPosition a = points[i], b = points[(i + 1) % count];
+    winding += a.x * b.y - a.y * b.x;
+  }
+  for (size_t i = 0; i < count; i++) {
+    SvgPosition at = points[winding < 0 ? count - 1 - i : i];
+    svg_vertex(outline, at.x, at.y, i ? STBTT_vline : STBTT_vmove);
+  }
+}
+
+static void svg_ellipse(SvgOutline *outline, float x, float y, float rx, float ry, int inner) {
+  int steps = (int)fminf(256, fmaxf(16, ceilf(14 * sqrtf(fmaxf(rx, ry)))));
+  for (int i = 0; i < steps; i++) {
+    float angle = (inner ? -1 : 1) * i * 6.28318530718f / steps;
+    svg_vertex(outline, x + rx * cosf(angle), y + ry * sinf(angle), i ? STBTT_vline : STBTT_vmove);
+  }
+}
+
+static void svg_fill(SvgOutline *outline, const SvgPath *path) {
+  if (path->ellipse) {
+    svg_ellipse(outline, path->points[0].x, path->points[0].y, path->points[1].x,
+                path->points[1].y, 0);
+    return;
+  }
+  for (size_t i = 0; i < path->count; i++) {
+    SvgPoint p = path->points[i];
+    svg_vertex(outline, p.x, p.y, !i || p.move ? STBTT_vmove : STBTT_vline);
+  }
+}
+
+static SvgPosition svg_direction(SvgPoint a, SvgPoint b) {
+  float x = b.x - a.x, y = b.y - a.y, length = hypotf(x, y);
+  return length > 0 ? (SvgPosition){x / length, y / length} : (SvgPosition){0, 0};
+}
+
+static void svg_join(SvgOutline *outline, SvgPoint point, SvgPosition before,
+                     SvgPosition after, float radius, int join) {
+  float cross = before.x * after.y - before.y * after.x;
+  if (fabsf(cross) < 1e-6f) return;
+  if (join == 1) {
+    svg_ellipse(outline, point.x, point.y, radius, radius, 0);
+    return;
+  }
+  float side = cross > 0 ? radius : -radius;
+  SvgPosition a = {point.x + side * before.y, point.y - side * before.x};
+  SvgPosition b = {point.x + side * after.y, point.y - side * after.x};
+  float dot = before.x * after.x + before.y * after.y;
+  if (join == 0 && dot > -0.875f) {
+    SvgPosition corner = {point.x + side * (before.y + after.y) / (1 + dot),
+                          point.y - side * (before.x + after.x) / (1 + dot)};
+    const SvgPosition points[] = {{point.x, point.y}, a, corner, b};
+    svg_polygon(outline, points, 4);
+  } else {
+    const SvgPosition points[] = {{point.x, point.y}, a, b};
+    svg_polygon(outline, points, 3);
+  }
+}
+
+static void svg_subpath(SvgOutline *outline, const SvgPath *path, size_t first,
+                        size_t end, float radius) {
+  const SvgPoint *points = path->points + first;
+  size_t count = end - first;
+  int closed = path->closed;
+  if (count > 1 && points[0].x == points[count - 1].x && points[0].y == points[count - 1].y) {
+    closed = 1;
+    count--;
+  }
+  if (count < 2) return;
+  size_t segments = closed ? count : count - 1;
+  for (size_t i = 0; i < segments; i++) {
+    SvgPoint a = points[i], b = points[(i + 1) % count];
+    SvgPosition dir = svg_direction(a, b);
+    if (i || closed) svg_join(outline, a, svg_direction(points[(i + count - 1) % count], a), dir, radius, path->join);
+    if (!closed && path->cap == 2) {
+      if (!i) { a.x -= radius * dir.x; a.y -= radius * dir.y; }
+      if (i + 1 == segments) { b.x += radius * dir.x; b.y += radius * dir.y; }
+    }
+    float x = radius * dir.y, y = -radius * dir.x;
+    const SvgPosition box[] = {{a.x + x, a.y + y}, {b.x + x, b.y + y},
+                               {b.x - x, b.y - y}, {a.x - x, a.y - y}};
+    svg_polygon(outline, box, 4);
+  }
+  if (!closed && path->cap == 1) {
+    svg_ellipse(outline, points[0].x, points[0].y, radius, radius, 0);
+    svg_ellipse(outline, points[count - 1].x, points[count - 1].y, radius, radius, 0);
+  }
+}
+
+static void svg_stroke(SvgOutline *outline, const SvgPath *path) {
+  float radius = path->stroke_width / 2;
+  if (path->ellipse) {
+    SvgPoint center = path->points[0], axes = path->points[1];
+    svg_ellipse(outline, center.x, center.y, axes.x + radius, axes.y + radius, 0);
+    if (axes.x > radius && axes.y > radius) {
+      svg_ellipse(outline, center.x, center.y, axes.x - radius, axes.y - radius, 1);
+    }
+    return;
+  }
+  size_t start = 0;
+  for (size_t end = 1; end <= path->count; end++) {
+    if (end == path->count || path->points[end].move) {
+      svg_subpath(outline, path, start, end, radius);
+      start = end;
+    }
+  }
+}
+
+static void svg_paint_outline(SvgOutline *outline, stbtt__bitmap *coverage,
+                              unsigned char *rgba, uint32_t color) {
+  if (!outline->size) return;
+  size_t pixels = (size_t)coverage->w * coverage->h;
+  memset(coverage->pixels, 0, pixels);
+  float scale = 1 / outline->scale;
+  stbtt_Rasterize(coverage, 0.35f, outline->vertices, (int)outline->size, scale, scale,
+                  0, 0, 0, 0, 0, NULL);
+  for (size_t i = 0; i < pixels; i++) {
+    unsigned src = coverage->pixels[i] * (color >> 24);
+    if (!src) continue;
+    unsigned char *dst = rgba + i * 4;
+    unsigned back = (dst[3] * (65025 - src) + 127) / 255;
+    unsigned alpha = src + back;
+    for (int channel = 0; channel < 3; channel++) {
+      unsigned paint = (color >> (16 - channel * 8)) & 255;
+      dst[channel] = (unsigned char)((paint * src + dst[channel] * back + alpha / 2) / alpha);
+    }
+    dst[3] = (unsigned char)((alpha + 127) / 255);
+  }
+  outline->size = 0;
+}
+
+static uint64_t svg_hash(uint64_t hash, const void *bytes, size_t size) {
+  const unsigned char *data = bytes;
+  for (size_t i = 0; i < size; i++) hash = (hash ^ data[i]) * UINT64_C(1099511628211);
+  return hash;
+}
+
+static const LoveTexture *svg_texture(const AppImage *source) {
+  int dimensions[] = {source->w, source->h};
+  uint64_t key = svg_hash(UINT64_C(14695981039346656037), dimensions, sizeof dimensions);
+  for (size_t i = 0; i < source->svg->count; i++) {
+    const SvgPath *p = &source->svg->paths[i];
+    unsigned paint[] = {p->fill, p->stroke, p->cap, p->join, p->ellipse, p->closed};
+    key = svg_hash(key, paint, sizeof paint);
+    key = svg_hash(key, &p->stroke_width, sizeof p->stroke_width);
+    key = svg_hash(key, &p->count, sizeof p->count);
+    key = svg_hash(key, p->points, p->count * sizeof *p->points);
+  }
+  SvgPicture *slot = svg_pictures;
+  for (int i = 0; i < SVG_IMAGES; i++) {
+    SvgPicture *p = &svg_pictures[i];
+    if (p->texture.id && p->key == key) {
+      p->used = ++clock_value;
+      return &p->texture;
+    }
+    if (p->used < slot->used) slot = p;
+  }
+  size_t pixels = (size_t)source->w * source->h;
+  if (pixels > 4 * 1024 * 1024) zx_error("love.ui: SVG surface is too large");
+  unsigned char *rgba = calloc(pixels, 4), *mask = malloc(pixels);
+  if (!rgba || !mask) zx_error("out of memory");
+  stbtt__bitmap coverage = {source->w, source->h, source->w, mask};
+  SvgOutline outline = {.scale = fminf(32, 30000.0f / fmaxf(source->w, source->h))};
+  for (size_t i = 0; i < source->svg->count; i++) {
+    const SvgPath *path = &source->svg->paths[i];
+    if (path->fill >> 24) {
+      svg_fill(&outline, path);
+      svg_paint_outline(&outline, &coverage, rgba, path->fill);
+    }
+    if ((path->stroke >> 24) && path->stroke_width > 0) {
+      svg_stroke(&outline, path);
+      svg_paint_outline(&outline, &coverage, rgba, path->stroke);
+    }
+  }
+  love_texture_destroy(&slot->texture);
+  *slot = (SvgPicture){love_texture_create(source->w, source->h, rgba, 1), key, ++clock_value};
+  free(outline.vertices);
+  free(mask);
+  free(rgba);
+  return &slot->texture;
+}
+
 static void image(const AppImage *source) {
   if (source->scene3d) {
     zx_error("love.ui: 3D scenes are not supported in love games");
   }
+  if (source->w <= 0 || source->h <= 0) return;
   if (source->svg) {
-    zx_error("love.ui: SVG images are not supported in love games");
+    quad(svg_texture(source), (float)(origin_x + source->x), (float)(origin_y + source->y),
+         (float)source->w, (float)source->h, 0, 0, 1, 1, (LoveColor){1, 1, 1, 1});
+    return;
   }
   Picture *p = picture(source);
-  if (!p || source->w <= 0 || source->h <= 0) {
+  if (!p) {
     return;
   }
   float tw = (float)p->texture.width, th = (float)p->texture.height;
@@ -617,6 +833,10 @@ void love_ui_paint_dispose(void) {
   for (int i = 0; i < IMAGES; i++) {
     love_texture_destroy(&pictures[i].texture);
     pictures[i] = (Picture){0};
+  }
+  for (int i = 0; i < SVG_IMAGES; i++) {
+    love_texture_destroy(&svg_pictures[i].texture);
+    svg_pictures[i] = (SvgPicture){0};
   }
   mask_bytes = 0;
 }
