@@ -1,4 +1,5 @@
 #include "love.h"
+#include "stroke.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -54,12 +55,30 @@ static void fill_polygon(const float *xy, size_t points) {
   free(triangles);
 }
 
-/* A polyline of the current line width with mitered joins. */
+static void stroke_quad(const float *a, const float *b, int left, int right,
+                        float left_alpha, float right_alpha) {
+  float corners[] = {a[left * 2],  a[left * 2 + 1],  b[left * 2],  b[left * 2 + 1],
+                     b[right * 2], b[right * 2 + 1], a[right * 2], a[right * 2 + 1]};
+  static const int order[] = {0, 1, 2, 0, 2, 3};
+  float xy[12], alpha[6];
+  LoveMatrix matrix = *love_graphics_transform();
+  for (int k = 0; k < 6; k++) {
+    int corner = order[k];
+    love_graphics_point(matrix, corners[corner * 2], corners[corner * 2 + 1],
+                        xy + k * 2);
+    alpha[k] = corner < 2 ? left_alpha : right_alpha;
+  }
+  love_graphics_mesh_alpha(NULL, xy, NULL, alpha, 6, love_graphics_color());
+}
+
+/* Mitered polylines. Smooth strokes have a one-pixel alpha fringe, shared
+   across adjoining segments, instead of depending on host multisampling. */
 static void stroke(const float *xy, size_t points, int closed) {
-  if (points < 2) {
+  float half = love_line_width() / 2;
+  if (points < 2 || !(half > 0)) {
     return;
   }
-  float half = love_line_width() / 2;
+  int smooth = love_line_smooth();
   size_t segments = closed ? points : points - 1;
   Points outline = {0};
   for (size_t i = 0; i < points; i++) {
@@ -95,27 +114,27 @@ static void stroke(const float *xy, size_t points, int closed) {
     nx /= length;
     ny /= length;
     float dot = nx * -ay + ny * ax;
-    float miter = dot > 0.2f ? half / dot : half / 0.2f;
-    add(&outline, x + nx * miter, y + ny * miter);
-    add(&outline, x - nx * miter, y - ny * miter);
-  }
-  float *triangles = malloc(segments * 12 * sizeof *triangles);
-  if (!triangles) {
-    zx_error("out of memory");
+    dot = fmaxf(dot, 0.2f);
+    const LoveMatrix *m = love_graphics_transform();
+    float scale =
+        hypotf(m->a * nx + m->c * ny, m->b * nx + m->d * ny) * love_graphics_dpi();
+    float fringe = smooth && scale > 0 ? 0.5f / scale : 0;
+    float inner = fmaxf(0, half - fringe) / dot;
+    float outer = (half + fringe) / dot;
+    add(&outline, x + nx * outer, y + ny * outer);
+    add(&outline, x + nx * inner, y + ny * inner);
+    add(&outline, x - nx * inner, y - ny * inner);
+    add(&outline, x - nx * outer, y - ny * outer);
   }
   for (size_t s = 0; s < segments; s++) {
-    size_t a = s, b = (s + 1) % points;
-    float *o = outline.data, *t = triangles + s * 12;
-    float corners[] = {o[a * 4],     o[a * 4 + 1], o[b * 4],     o[b * 4 + 1],
-                       o[b * 4 + 2], o[b * 4 + 3], o[a * 4 + 2], o[a * 4 + 3]};
-    static const int order[] = {0, 1, 2, 0, 2, 3};
-    for (int k = 0; k < 6; k++) {
-      t[k * 2] = corners[order[k] * 2];
-      t[k * 2 + 1] = corners[order[k] * 2 + 1];
+    const float *a = outline.data + s * 8;
+    const float *b = outline.data + ((s + 1) % points) * 8;
+    stroke_quad(a, b, 1, 2, 1, 1);
+    if (smooth) {
+      stroke_quad(a, b, 0, 1, 0, 1);
+      stroke_quad(a, b, 2, 3, 1, 0);
     }
   }
-  love_graphics_triangles(NULL, triangles, segments * 6, love_graphics_color());
-  free(triangles);
   free(outline.data);
 }
 

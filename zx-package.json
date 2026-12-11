@@ -23,6 +23,7 @@
       "fused.h",
       "love.h",
       "love_ui.h",
+      "stroke.h",
       "vendor/stb_image.h",
       "vendor/stb_truetype.h",
       "assets/fonts/Vera.ttf",

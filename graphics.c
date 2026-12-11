@@ -1,4 +1,5 @@
 #include "love.h"
+#include "stroke.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -88,7 +89,7 @@ typedef struct {
   LoveMatrix transform;
   LoveColor color;
   float line_width, point_size;
-  int blend, scissor, scissor_rect[4], pushed_all;
+  int blend, scissor, scissor_rect[4], pushed_all, rough_line;
 } State;
 
 enum {
@@ -447,6 +448,7 @@ void love_graphics_reset(void) {
   STATE.transform = (LoveMatrix){1, 0, 0, 1, 0, 0};
   STATE.color = (LoveColor){1, 1, 1, 1};
   STATE.line_width = 1;
+  STATE.rough_line = 0;
   STATE.point_size = 1;
   STATE.blend = BLEND_ALPHA;
   STATE.scissor = 0;
@@ -693,6 +695,10 @@ const LoveMatrix *love_graphics_transform(void) {
 
 float love_line_width(void) {
   return STATE.line_width;
+}
+
+int love_line_smooth(void) {
+  return !STATE.rough_line;
 }
 
 LoveMatrix love_matrix_multiply(LoveMatrix p, LoveMatrix q) {
@@ -971,6 +977,19 @@ LOVE_NATIVE(get_point_size) {
 
 LOVE_NATIVE(set_line_style) {
   (void)self;
+  char *name = love_string(r, args, n, 0, NULL, "setLineStyle");
+  int rough = !strcmp(name, "rough");
+  int valid = rough || !strcmp(name, "smooth");
+  free(name);
+  if (!valid) {
+    zx_error("Invalid line style (expected 'rough' or 'smooth')");
+  }
+  STATE.rough_line = rough;
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(set_line_join) {
+  (void)self;
   (void)args;
   (void)n;
   return love_nothing(r);
@@ -980,7 +999,7 @@ LOVE_NATIVE(get_line_style) {
   (void)self;
   (void)args;
   (void)n;
-  return love_text(r, "smooth");
+  return love_text(r, STATE.rough_line ? "rough" : "smooth");
 }
 
 LOVE_NATIVE(set_blend_mode) {
@@ -1544,7 +1563,7 @@ const LoveFunction love_graphics_functions[] = {
     {"graphics", "getPointSize", get_point_size},
     {"graphics", "setLineStyle", set_line_style},
     {"graphics", "getLineStyle", get_line_style},
-    {"graphics", "setLineJoin", set_line_style},
+    {"graphics", "setLineJoin", set_line_join},
     {"graphics", "setBlendMode", set_blend_mode},
     {"graphics", "getBlendMode", get_blend_mode},
     {"graphics", "setScissor", set_scissor},
