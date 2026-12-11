@@ -109,6 +109,10 @@ static int absolute(const char *path) {
 extern const char zx_app_root[];
 
 static char identity[256], save_directory[4096];
+#ifdef _WIN32
+static HANDLE profile_lock = INVALID_HANDLE_VALUE;
+static char profile_lock_path[sizeof save_directory + sizeof "/.profile.lock"];
+#endif
 
 #ifndef __ANDROID__
 static int fused_path(char path[PATH_MAX]) {
@@ -361,8 +365,14 @@ int love_lock_save_directory(void) {
 #ifdef _WIN32
   WCHAR *wide = zx_windows_wide(path);
   HANDLE lock = wide ? CreateFileW(wide, GENERIC_READ | GENERIC_WRITE, 0, NULL,
-                                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+                                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL)
+                     : INVALID_HANDLE_VALUE;
   free(wide);
+  if (lock != INVALID_HANDLE_VALUE) {
+    /* Retain the exclusive handle so flush can sync this file without reopening it. */
+    profile_lock = lock;
+    memcpy(profile_lock_path, path, strlen(path) + 1);
+  }
   /* The operating system releases the open handle when the process exits. */
   return lock != INVALID_HANDLE_VALUE;
 #else
@@ -752,6 +762,9 @@ static int sync_tree(const char *path, int depth) {
       ok = 0;
     } else if (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
       ok = sync_tree(full, depth + 1);
+    } else if (profile_lock != INVALID_HANDLE_VALUE &&
+               !strcmp(full, profile_lock_path)) {
+      ok = FlushFileBuffers(profile_lock);
     } else {
       WCHAR *wide = zx_windows_wide(full);
       HANDLE file =
