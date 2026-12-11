@@ -844,26 +844,19 @@ static void motion_event(ZxRuntime *r, AInputEvent *event) {
     }
     return;
   }
-  if (base == AMOTION_EVENT_ACTION_UP) {
-    for (int i = 0; i < LOVE_TOUCH_SLOTS; i++) {
-      if (love_touches[i].used) {
-        love_touch_event(r, "touchreleased", love_touches[i].id, love_touches[i].x,
-                         love_touches[i].y, 0, 0, 0);
-        if (love_touches[i].id == mouse_finger) {
-          mouse_event(r, "mousereleased", love_touches[i].x, love_touches[i].y, 0, 0);
-          mouse_finger = -1;
-        }
-        love_touches[i].used = 0;
-      }
-    }
-    return;
-  }
-  if (base == AMOTION_EVENT_ACTION_POINTER_UP || base == AMOTION_EVENT_ACTION_CANCEL) {
+  if (base == AMOTION_EVENT_ACTION_UP || base == AMOTION_EVENT_ACTION_POINTER_UP ||
+      base == AMOTION_EVENT_ACTION_CANCEL) {
     int32_t id = AMotionEvent_getPointerId(event, (size_t)index);
     LoveTouch *slot = love_touch_find(id);
     float x = unit_x(AMotionEvent_getX(event, (size_t)index));
     float y = unit_y(AMotionEvent_getY(event, (size_t)index));
     if (slot) {
+      /* A fast drag can end before Android sends a MOVE. Deliver the final
+         displacement before the mouse release so it cannot become a tap. */
+      if (base != AMOTION_EVENT_ACTION_CANCEL && id == mouse_finger &&
+          (x != slot->x || y != slot->y)) {
+        mouse_event(r, "mousemoved", x, y, x - slot->x, y - slot->y);
+      }
       love_touch_event(r, "touchreleased", id, x, y, x - slot->x, y - slot->y, 0);
     }
     if (id == mouse_finger) {
