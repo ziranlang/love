@@ -1,5 +1,9 @@
 #include "love.h"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #ifndef __ANDROID__
 #include "fused.h"
 #endif
@@ -155,6 +159,29 @@ unsigned char *love_read_for(ZxRuntime *r, const char *path, size_t *length) {
   return love_guest(r) ? guest_read(r, path, length) : love_read_file(path, length);
 }
 
+#ifdef __EMSCRIPTEN__
+EM_JS_DEPS(love_fs_dependencies, "$UTF8ToString");
+
+/* Set once the save directory is mounted on IDBFS and its persisted
+   contents have loaded; reads may then trust what they see. */
+static int save_hydrated;
+
+/* clang-format off */
+EM_ASYNC_JS(int, browser_save_mount, (const char *path), {
+  try {
+    const mounted = UTF8ToString(path);
+    FS.mkdirTree(mounted);
+    FS.mount(IDBFS, {}, mounted);
+    await new Promise((resolve) => FS.syncfs(true, () => resolve()));
+    return 1;
+  } catch (error) {
+    console.warn('love save mount failed', error);
+    return 0;
+  }
+});
+/* clang-format on */
+#endif
+
 static const char *save_root(void) {
   if (!identity[0]) {
     const char *base = strrchr(zx_app_root, '/');
@@ -164,7 +191,19 @@ static const char *save_root(void) {
                                        : "game");
   }
   if (!save_directory[0]) {
+#ifdef __EMSCRIPTEN__
+    /* The save directory lives on IDBFS so flush() can commit it to the
+       browser database; games keep working in memory when storage is
+       blocked, and flush() then reports that commits fail. */
+    if (browser_save_mount("/ziran-save")) {
+      save_hydrated = 1;
+      snprintf(save_directory, sizeof save_directory, "/ziran-save/love/%s", identity);
+    } else {
+      snprintf(save_directory, sizeof save_directory, "/ziran-mem/love/%s", identity);
+    }
+#else
     snprintf(save_directory, sizeof save_directory, "%s/love/%s", app_data(), identity);
+#endif
   }
   return save_directory;
 }
@@ -510,6 +549,117 @@ LOVE_NATIVE(remove_file) {
   return zx_boolean(ok);
 }
 
+#ifdef __EMSCRIPTEN__
+/* clang-format off */
+EM_ASYNC_JS(int, browser_save_commit, (), {
+  return new Promise((resolve) => {
+    FS.syncfs(false, (error) => resolve(error ? 0 : 1));
+  });
+});
+/* clang-format on */
+#endif
+
+#ifndef __EMSCRIPTEN__
+/* Native writes are already closed; durability means fsyncing every file
+   below the save root and the directories that hold them. */
+static int sync_tree(const char *path, int depth) {
+  if (depth > 8) {
+    return 0;
+  }
+  DIR *directory = opendir(path);
+  if (!directory) {
+    return 0;
+  }
+  struct dirent *entry;
+  int ok = 1;
+  while (ok && (entry = readdir(directory))) {
+    if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) {
+      continue;
+    }
+    char full[4096];
+    if ((size_t)snprintf(full, sizeof full, "%s/%s", path, entry->d_name) >= sizeof full) {
+      ok = 0;
+      break;
+    }
+    struct stat status;
+    if (lstat(full, &status) || S_ISLNK(status.st_mode)) {
+      continue;
+    }
+    if (S_ISDIR(status.st_mode)) {
+      ok = sync_tree(full, depth + 1);
+    } else if (S_ISREG(status.st_mode)) {
+      int file = open(full, O_RDONLY);
+      ok = file >= 0 && fsync(file) == 0;
+      if (file >= 0) {
+        close(file);
+      }
+    }
+  }
+  closedir(directory);
+  if (ok) {
+    int handle = open(path, O_RDONLY | O_DIRECTORY);
+    ok = handle >= 0 && fsync(handle) == 0;
+    if (handle >= 0) {
+      close(handle);
+    }
+  }
+  return ok;
+}
+#endif
+
+/* flush() returns true only after the storage layer proves the save
+   directory is durable: the browser IndexedDB commit or native fsync of
+   the save tree. The commit refuses to run before hydration so an empty
+   in-memory view can never overwrite persisted records. */
+LOVE_NATIVE(fs_flush) {
+  (void)self;
+  (void)args;
+  (void)n;
+  save_root();
+#ifdef __EMSCRIPTEN__
+  int ok = save_hydrated && browser_save_commit();
+#else
+  int ok = sync_tree(save_root(), 0);
+#endif
+  return zx_boolean(ok);
+}
+
+/* Hydration status: on desktops the filesystem is always current; in the
+   browser reads may only trust persisted data after the IDBFS load, and
+   it never completes when browser storage is blocked. */
+LOVE_NATIVE(fs_is_ready) {
+  (void)r;
+  (void)self;
+  (void)args;
+  (void)n;
+  save_root();
+#ifdef __EMSCRIPTEN__
+  return zx_boolean(save_hydrated);
+#else
+  return zx_boolean(1);
+#endif
+}
+
+/* A record is missing only when reads are trustworthy and the search
+   still finds nothing; not-ready storage answers false so callers cannot
+   confuse an unloaded database with an absent record. */
+LOVE_NATIVE(fs_is_missing) {
+  (void)self;
+  char *name = love_string(r, args, n, 0, NULL, "isMissing");
+  char full[4096];
+  struct stat status;
+  int ready;
+#ifdef __EMSCRIPTEN__
+  save_root();
+  ready = save_hydrated;
+#else
+  ready = 1;
+#endif
+  int found = ready && locate(name, full, sizeof full, &status);
+  free(name);
+  return zx_boolean(ready && !found);
+}
+
 static int compare_names(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
@@ -780,6 +930,9 @@ const LoveFunction love_filesystem_functions[] = {
     {"filesystem", "setIdentity", set_identity},
     {"filesystem", "getIdentity", get_identity},
     {"filesystem", "getSaveDirectory", get_save_directory},
+    {"filesystem", "flush", fs_flush},
+    {"filesystem", "isReady", fs_is_ready},
+    {"filesystem", "isMissing", fs_is_missing},
     {"filesystem", "getSource", get_source},
     {"filesystem", "getSourceBaseDirectory", get_source_base_directory},
     {"filesystem", "getUserDirectory", get_user_directory},

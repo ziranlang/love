@@ -156,6 +156,15 @@ export const math = {
   newRandom: native("love.math.newRandom") as (seed?: number) => Random
 };
 
+export const filesystem = {
+  /** True only after the save directory is proven durable. */
+  flush: native("love.filesystem.flush") as () => boolean,
+  /** True once reads can trust persisted storage (always on desktops). */
+  isReady: native("love.filesystem.isReady") as () => boolean,
+  /** True when ready and the record is absent; false while not ready. */
+  isMissing: native("love.filesystem.isMissing") as (path: string) => boolean
+};
+
 export const event = {
   quit: native("love.event.quit") as () => void
 };

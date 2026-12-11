@@ -62,7 +62,7 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 | `event` | `push`, `quit`, `poll`, `pump`, `wait`, `clear` |
 | `keyboard`, `mouse` | `isDown`, `isScancodeDown`, `getPosition`, `getX`, `getY`, `setVisible`, Linux system cursors through `isCursorSupported`, `getSystemCursor`, `setCursor`, and `getCursor`; `hasScreenKeyboard`, `showScreenKeyboard`, `hideScreenKeyboard` on Android and the browser; `setGrabbed`, `getGrabbed`, `isGrabSupported`, `setRelativeMode`, `getRelativeMode`, `isRelativeSupported` (the desktop keeps the pointer recentered, the browser uses pointer lock) |
 | `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
-| `filesystem` | `read`, `write`, `append`, `getInfo`, `exists`, `isDirectory`, `isFile`, `getRealDirectory`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory`, `isFused` |
+| `filesystem` | `read`, `write`, `append`, `getInfo`, `exists`, `isDirectory`, `isFile`, `getRealDirectory`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getSaveDirectory`, `getSource`, `getAppdataDirectory`, `isFused`, `flush`, `isReady` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `noise`, `colorFromBytes`, `colorToBytes`, `isConvex`, `triangulate` (flattened triangle components), `gammaToLinear`, `linearToGamma` (with an optional base), `newRandom` returning a `Random` object with `random`, `randomNormal`, `setSeed`, `getSeed`, `getState` and `setState` |
 | `audio` | `newSource` (WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
 | `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText`, `getClipboardText` and `hasClipboardText` (X11; the browser answers reads and queries with empty text or `false` when clipboard access is blocked) |
@@ -111,7 +111,13 @@ runs the game in a NativeActivity with an OpenGL ES 3.0 surface, touch,
 the on-screen keyboard and the clipboard. The browser runs the same C core
 compiled to WebAssembly against a WebGL 2 canvas: the ZX image and module
 hosts are fetched once, pointer grab and relative mode use pointer lock
-(after a user gesture), and the save directory persists in IndexedDB.
+(after a user gesture), and the save directory lives on IndexedDB. Writes
+stay in memory until `love.filesystem.flush()` returns true (the browser
+IndexedDB commit or native fsync of the save tree); `isReady()` reports
+whether persisted storage is loaded and safe to read (desktops are always
+ready; a blocked browser database never hydrates), and `isMissing(path)`
+answers true only in that ready state so callers can tell an absent
+record apart from unloaded storage.
 
 As in LÖVE's high-DPI mode, games draw in density-independent units.
 `love.graphics.getDPIScale()` is the display density on Android (160 dpi per
