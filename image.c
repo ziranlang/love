@@ -3,6 +3,7 @@
 #include "file.h"
 #include "texture_gl.h"
 #include "zx/lua_ops.h"
+#include "zx/byte_map.h"
 
 #include <limits.h>
 #include <math.h>
@@ -588,6 +589,20 @@ LOVE_NATIVE(image_data_map_pixel) {
   if (x < 0 || y < 0 || width <= 0 || height <= 0 || (int64_t)x + width > data->width ||
       (int64_t)y + height > data->height) {
     zx_error("Invalid rectangle dimensions");
+  }
+  ZxByteMap channels[4];
+  if ((size_t)width * height >= 256 && zx_byte_map(r, fn, 2, 4, channels, byte_of)) {
+    for (int row = y; row < y + height; row++) {
+      unsigned char *pixel = data->pixels + ((size_t)row * data->width + x) * 4;
+      for (int at = 0; at < width; at++, pixel += 4) {
+        unsigned char converted[4];
+        for (unsigned c = 0; c < 4; c++) {
+          converted[c] = channels[c].bytes[pixel[channels[c].source]];
+        }
+        memcpy(pixel, converted, sizeof converted);
+      }
+    }
+    return love_nothing(r);
   }
   for (int row = y; row < y + height; row++) {
     for (int column = x; column < x + width; column++) {

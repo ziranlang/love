@@ -72,7 +72,7 @@ ZxValue love_field(ZxRuntime *r, ZxValue table, const char *key) {
 }
 
 ZxValue love_registry(ZxRuntime *r, const char *key) {
-  return zx_table_get(zx_lua_registry(r), love_text(r, key));
+  return zx_table_get_text(r, zx_lua_registry(r), key);
 }
 
 void love_set_registry(ZxRuntime *r, const char *key, ZxValue value) {
