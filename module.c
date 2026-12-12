@@ -426,6 +426,7 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   for (int group = 0; all_functions[group]; group++) {
     love_register_functions(r, all_functions[group]);
   }
+  love_register_data_batches(r);
   love_register_event_batches(r);
   love_register_shape_batches(r);
   love_register_graphics_batches(r);

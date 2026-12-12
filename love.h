@@ -27,6 +27,7 @@ typedef struct {
 
 void love_register_graphics_batches(ZxRuntime *);
 void love_register_shape_batches(ZxRuntime *);
+void love_register_data_batches(ZxRuntime *);
 void love_register_event_batches(ZxRuntime *);
 void love_register_math_batches(ZxRuntime *);
 void love_register_image_batches(ZxRuntime *);

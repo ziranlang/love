@@ -143,10 +143,6 @@ static int push_events(const ZxNumberBatch *batch) {
   return 1;
 }
 
-void love_register_event_batches(ZxRuntime *r) {
-  zx_register_batch_method(r, event_push, push_events, 1);
-}
-
 LOVE_NATIVE(event_quit) {
   (void)self;
   ZxValue status = love_argument(args, n, 0);
@@ -182,6 +178,25 @@ static ZxValue poll_step(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t
     return zx_void();
   }
   return pack;
+}
+
+static size_t poll_span(ZxRuntime *r, const ZxValue **rows, size_t consumed) {
+  EventQueue *queue = event_queue(r);
+  if (consumed) {
+    queue->head = (queue->head + consumed) & (queue->capacity - 1);
+    queue->count -= consumed;
+  }
+  if (!rows || !queue->count) {
+    return 0;
+  }
+  *rows = queue->items + queue->head;
+  size_t contiguous = queue->capacity - queue->head;
+  return queue->count < contiguous ? queue->count : contiguous;
+}
+
+void love_register_event_batches(ZxRuntime *r) {
+  zx_register_batch_method(r, event_push, push_events, 1);
+  zx_register_iterator(r, poll_step, poll_span);
 }
 
 LOVE_NATIVE(event_poll) {

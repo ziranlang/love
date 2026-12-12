@@ -1,4 +1,5 @@
 #include "file.h"
+#include "zx/series.h"
 #include "compressed.h"
 #include "../bytes/binary.h"
 #include "../zip/codecs.h"
@@ -314,24 +315,27 @@ static int is_signed(char c) {
   return c == 'b' || c == 'h' || c == 'l' || c == 'i' || c == 'j';
 }
 
-static uint64_t number_bits(double number, ZbField f) {
+static int number_bits(double number, ZbField f, uint64_t *bits) {
   uint64_t word = 0;
   if (f.code == 'f') {
     float value = number;
     uint32_t narrow;
     memcpy(&narrow, &value, 4);
-    return narrow;
+    *bits = narrow;
+    return 1;
   }
   if (f.code == 'd' || f.code == 'n') {
     memcpy(&word, &number, 8);
-    return word;
+    *bits = word;
+    return 1;
   }
   int sign = is_signed(f.code);
   double limit = ldexp(1.0, (f.size < 8 ? f.size : 8) * 8 - sign);
   if (!(number >= (sign ? -limit : 0) && number < limit && number == floor(number))) {
-    zx_error("Integer overflow in pack");
+    return 0;
   }
-  return number < 0 ? (uint64_t)(int64_t)number : (uint64_t)number;
+  *bits = number < 0 ? (uint64_t)(int64_t)number : (uint64_t)number;
+  return 1;
 }
 
 static double bits_number(uint64_t word, ZbField f) {
@@ -385,7 +389,9 @@ static size_t layout(ZxRuntime *r, const char *spec, const ZxValue *args, size_t
       word = len;
     } else if (c != 'X' && c != 'x') {
       double x = love_number(args, n, start++, "pack");
-      word = number_bits(x, f);
+      if (!number_bits(x, f, &word)) {
+        zx_error("Integer overflow in pack");
+      }
       negative = x < 0;
     }
     if (extra > INT_MAX || offset + f.padding + f.size > INT_MAX - extra) {
@@ -507,6 +513,102 @@ invalid:
   free(own);
   free(spec);
   zx_error("Invalid unpack format or short input");
+}
+
+/* Parse each field once per block. The two formats are independent. Padding,
+ * byte order, narrowing and sign extension follow the scalar codec. */
+static const char *row_text(ZxRowInput input) {
+  if (input.constant.type != ZX_STRING || !input.constant.heap->byte_view) {
+    return NULL;
+  }
+  const char *text = input.constant.heap->byte_view;
+  return text && strlen(text) == input.constant.heap->length ? text : NULL;
+}
+
+static int pack_rows(ZxRows *rows) {
+  if (rows->size || rows->argc < 3) {
+    return 0;
+  }
+  const char *container = row_text(rows->args[0]);
+  const char *spec = row_text(rows->args[1]);
+  if (!container || strcmp(container, "string") || !spec) {
+    return 0;
+  }
+  ZbFormat fmt = {spec, 1, zb_native_big()};
+  ZbField field;
+  unsigned arg = 2, offset = 0;
+  int more;
+  while ((more = zb_next(&fmt, offset, &field)) > 0) {
+    if (field.padding + field.size > ZX_ROW_BYTES - offset ||
+        strchr("csz", field.code)) {
+      return 0;
+    }
+    int pad = field.code == 'X' || field.code == 'x';
+    if (!pad && (arg == rows->argc || !rows->args[arg].series.operation)) {
+      return 0;
+    }
+    for (unsigned i = 0; i < rows->count; i++) {
+      uint8_t *out = rows->bytes[i] + offset;
+      if (pad || field.padding) {
+        memset(out, 0, field.padding + (pad ? field.size : 0));
+      }
+      if (!pad) {
+        double x = zx_series_at(rows->args[arg].series, rows->offset + i);
+        uint64_t word;
+        if (!number_bits(x, field, &word)) {
+          return 0;
+        }
+        zb_store(out + field.padding, field.size, fmt.big, word, x < 0);
+      }
+    }
+    if (!pad) {
+      arg++;
+    }
+    offset += field.padding + field.size;
+  }
+  rows->size = offset;
+  return more == 0 && arg == rows->argc;
+}
+
+static int unpack_rows(ZxRows *rows) {
+  if (!rows->size || rows->argc != 2 || !rows->args[1].previous) {
+    return 0;
+  }
+  const char *spec = row_text(rows->args[0]);
+  if (!spec) {
+    return 0;
+  }
+  ZbFormat fmt = {spec, 1, zb_native_big()};
+  ZbField field;
+  unsigned offset = 0, column = 0;
+  int more;
+  while ((more = zb_next(&fmt, offset, &field)) > 0) {
+    if (field.padding + field.size > rows->size - offset || strchr("csz", field.code)) {
+      return 0;
+    }
+    offset += field.padding;
+    if (field.code != 'X' && field.code != 'x') {
+      if (column == ZX_ROW_FIELDS - 1) {
+        return 0;
+      }
+      for (unsigned i = 0; i < rows->count; i++) {
+        uint64_t word = zb_load(rows->bytes[i] + offset, field.size, fmt.big);
+        rows->numbers[i][column] = bits_number(word, field);
+      }
+      column++;
+    }
+    offset += field.size;
+  }
+  for (unsigned i = 0; i < rows->count; i++) {
+    rows->numbers[i][column] = offset + 1;
+  }
+  rows->width = column + 1;
+  return more == 0;
+}
+
+void love_register_data_batches(ZxRuntime *r) {
+  zx_register_rows(r, pack, pack_rows);
+  zx_register_rows(r, unpack, unpack_rows);
 }
 
 const LoveFunction love_data_functions[] = {{"data", "hash", hash},
