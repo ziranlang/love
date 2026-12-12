@@ -138,6 +138,10 @@ static ZxValue construct(ZxRuntime *r, const ZxValue *args, size_t n,
     z.constant =
         zp_length(zp_sub(x, z.ground_a)) + z.ratio * zp_length(zp_sub(y, z.ground_b));
   }
+  if (kind == ZP_PULLEY) {
+    z.max_a = z.constant;
+    z.max_b = z.constant / z.ratio;
+  }
   if (kind == ZP_GEAR) {
     z.driver = &first->state;
     z.driven = &second->state;
@@ -326,6 +330,33 @@ ACCESSOR(length, J(), length, UNITS, nonnegative);
 ACCESSOR(frequency, J(), frequency, 1, nonnegative);
 ACCESSOR(damping, J(), damping, 1, nonnegative);
 ACCESSOR(ratio, J(), ratio, 1, ANY);
+ACCESSOR(constant, J(), constant, UNITS, nonnegative);
+
+LOVE_NATIVE(pulley_ratio) {
+  double value = NUM(1);
+  if (value <= 0) {
+    zx_error("Expected positive ratio");
+  }
+  J()->ratio = value;
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(max_lengths) {
+  ZpJoint *j = J();
+  return pair_number(r, j->max_a * UNITS, j->max_b * UNITS);
+}
+
+LOVE_NATIVE(set_max_lengths) {
+  double a = NUM(1), b = NUM(2);
+  if (a <= 0 || b <= 0) {
+    zx_error("Expected positive lengths");
+  }
+  ZpJoint *j = J();
+  j->max_a = a / UNITS;
+  j->max_b = b / UNITS;
+  return love_nothing(r);
+}
+
 ACCESSOR(max_force, J(), max_force, UNITS, nonnegative);
 ACCESSOR(max_torque, J(), max_torque, UNITS *UNITS, nonnegative);
 ACCESSOR(max_motor_force, J(), motor_force, UNITS, nonnegative);
@@ -370,6 +401,10 @@ static const LoveFunction pulleys[] = {COMMON,
                                        ENTRY(getLengthA, length_a),
                                        ENTRY(getLengthB, length_b),
                                        ENTRY(getRatio, ratio_get),
+                                       ENTRY(setRatio, pulley_ratio),
+                                       BOTH(Constant, constant),
+                                       ENTRY(getMaxLengths, max_lengths),
+                                       ENTRY(setMaxLengths, set_max_lengths),
                                        END_METHODS};
 static const LoveFunction hinges[] = {COMMON,
                                       MOTOR,

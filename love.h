@@ -67,6 +67,7 @@ typedef struct {
   char title[256], identity[256];
   int width, height, min_width, min_height;
   int resizable, fullscreen, vsync, msaa, borderless, centered, exclusive_save;
+  int fullscreen_exclusive;
 } LoveSettings;
 
 void love_boot(ZxRuntime *);
@@ -84,6 +85,7 @@ int love_window_open(const LoveSettings *);
 void love_window_close(void);
 #ifdef __EMSCRIPTEN__
 void love_browser_register(ZxRuntime *);
+void love_browser_set_vsync(int);
 void love_window_dispose(void);
 #endif
 int love_window_is_open(void);
@@ -98,11 +100,12 @@ void love_window_set_cursor(int system);
 int love_window_set_fullscreen(int enabled);
 int love_window_fullscreen(void);
 void love_window_desktop_size(int *width, int *height);
-void love_window_message_box(const char *title, const char *message);
 #endif
 
 /* Events */
 
+void love_gamepad_step(ZxRuntime *);
+void love_thread_step(ZxRuntime *);
 void love_event_push(ZxRuntime *, const char *name, const ZxValue *args, size_t count);
 int love_event_take(ZxRuntime *, ZxValue *pack);
 void love_event_clear(ZxRuntime *);
@@ -123,13 +126,13 @@ void love_clipboard_write(char *text);
 void love_mouse_set_position(double x, double y);
 void love_mouse_set_button(int button, int down);
 double love_mouse_x(void), love_mouse_y(void);
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+
 enum { LOVE_TOUCH_SLOTS = 16 };
 
 typedef struct {
   int32_t id;
   int used;
-  double x, y;
+  double x, y, pressure;
 } LoveTouch;
 
 extern LoveTouch love_touches[LOVE_TOUCH_SLOTS];
@@ -137,7 +140,6 @@ LoveTouch *love_touch_find(int32_t id);
 LoveTouch *love_touch_begin(int32_t id, double x, double y);
 void love_touch_event(ZxRuntime *, const char *name, int32_t id, double x, double y,
                       double dx, double dy, double pressure);
-#endif
 /* Confines the pointer when GRABBED, and keeps it recentered for delta
    reporting when RELATIVE; platforms without pointer support ignore it. */
 void love_window_mouse_constraint(int grabbed, int relative);
@@ -154,6 +156,11 @@ typedef struct {
   int wrap_s, wrap_t, wrap_r;
   int levels;
   const char *compressed_format;
+  int type, slices, mipmap, linear, unreadable;
+  int mip_filter, depth_compare;
+  float dpi, mip_sharpness;
+  const char *format;
+  size_t bytes;
 } LoveTexture;
 
 void love_graphics_start(int width, int height);
@@ -214,6 +221,17 @@ float love_point_size(void);
 extern const LoveFunction love_texture_methods[];
 int love_image_integer(const ZxValue *args, size_t n, size_t index,
                        const char *function);
+
+typedef struct {
+  int width, height;
+  unsigned char *pixels;
+} LoveImageData;
+
+const unsigned char *love_sound_bytes(ZxValue, size_t *);
+const unsigned char *love_glyph_bytes(ZxValue, size_t *);
+const unsigned char *love_data_bytes(ZxValue, size_t *);
+ZxValue love_encode_image(ZxRuntime *, ZxValue, const ZxValue *, size_t);
+void love_add_data_methods(ZxRuntime *, ZxValue, const ZxClass *);
 /* Takes ownership of a malloc-allocated, tightly packed RGBA8 pixel array. */
 ZxValue love_image_data(ZxRuntime *r, int width, int height, unsigned char *pixels);
 
@@ -229,6 +247,7 @@ LoveTexture *love_canvas_texture(ZxValue value);
 unsigned char *love_image_decode(const unsigned char *bytes, size_t length, int *width,
                                  int *height);
 
+int love_draw_video(ZxValue, LoveMatrix, LoveColor);
 int love_draw_text(ZxValue, LoveMatrix, LoveColor);
 int love_draw_particles(ZxValue drawable, LoveMatrix transform, LoveColor color);
 void love_draw_quad(const LoveTexture *, const LoveQuad *, LoveMatrix, LoveColor);

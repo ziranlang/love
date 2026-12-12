@@ -209,6 +209,8 @@ LOVE_NATIVE(create_handlers) {
 
 /* One iteration returns no values until a non-vetoed quit supplies a status. */
 LOVE_NATIVE(default_frame) {
+  love_thread_step(r);
+  love_gamepad_step(r);
   love_window_pump(r);
   ZxValue event;
   while (love_event_take(r, &event)) {
@@ -263,12 +265,93 @@ LOVE_NATIVE(default_run) {
   return zx_native_closure(r, default_frame, NULL, 0);
 }
 
+LOVE_NATIVE(error_frame) {
+  love_window_pump(r);
+  ZxValue event;
+  while (love_event_take(r, &event)) {
+    ZxRoots roots = {r->roots, &event, 1};
+    r->roots = &roots;
+    const ZxValue *items;
+    size_t count = zx_lua_unpack(event, &items);
+    int quit = count &&
+               (zx_lua_raw_equal(items[0], love_text(r, "quit")) ||
+                (count >= 2 && zx_lua_raw_equal(items[0], love_text(r, "keypressed")) &&
+                 zx_lua_raw_equal(items[1], love_text(r, "escape"))));
+    r->roots = roots.parent;
+    if (quit) {
+      return zx_number(1);
+    }
+  }
+  if (!love_window_is_open()) {
+    return zx_number(1);
+  }
+  ZxValue graphics = love_field(r, love_table(r), "graphics");
+  ZxValue clear = love_field(r, graphics, "clear");
+  ZxValue print = love_field(r, graphics, "printf");
+  ZxValue blue[] = {zx_number(89.0 / 255), zx_number(157.0 / 255),
+                    zx_number(220.0 / 255)};
+  int width, height;
+  love_graphics_size(&width, &height);
+  ZxValue text[] = {self.heap->items[0], zx_number(24), zx_number(24),
+                    zx_number(width > 48 ? width - 48 : width)};
+  love_graphics_begin_frame();
+  zx_lua_call(r, 0, clear, blue, 3);
+  zx_lua_call(r, 0, print, text, 4);
+  love_graphics_present();
+#ifndef __EMSCRIPTEN__
+  struct timespec pause = {0, 16000000};
+  nanosleep(&pause, NULL);
+#endif
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(default_errorhandler) {
+  ZxValue message = zx_lua_tostring(r, love_argument(args, n, 0));
+  char *text = zx_to_utf8(r, message);
+  fprintf(stderr, "Error: %s\n", text);
+  free(text);
+  if (!love_window_is_open()) {
+    return love_nothing(r);
+  }
+  love_window_mouse_constraint(0, 0);
+#ifndef __ANDROID__
+  love_window_cursor_visible(1);
+  love_window_set_cursor(-1);
+#endif
+  ZxValue graphics = love_field(r, love_table(r), "graphics");
+  zx_lua_call(r, 0, love_field(r, graphics, "setCanvas"), NULL, 0);
+  love_graphics_reset();
+  ZxValue parts[] = {love_text(r, "Error\n\n"), message};
+  ZxValue formatted = zx_lua_concat(r, parts, 2);
+  return zx_native_closure(r, error_frame, &formatted, 1);
+}
+
+static ZxValue dispatch_error(ZxRuntime *r, ZxValue error) {
+  ZxValue love = love_table(r);
+  ZxValue handler = love_field(r, love, "errorhandler");
+  if (handler.type != ZX_FUNCTION) {
+    handler = love_field(r, love, "errhand");
+  }
+  ZxValue result = zx_void();
+  if (handler.type == ZX_FUNCTION &&
+      zx_protected_call(r, handler, &error, 1, &result)) {
+    return zx_lua_first(result);
+  }
+  char *message = zx_to_utf8(r, zx_lua_tostring(r, error));
+  fprintf(stderr, "love: %s\n", message);
+  free(message);
+  return zx_void();
+}
+
 void love_install_callbacks(ZxRuntime *r, ZxValue love) {
   zx_table_set(r, love, love_text(r, "createhandlers"),
                zx_native_closure(r, create_handlers, NULL, 0));
   create_handlers(r, zx_void(), NULL, 0);
   zx_table_set(r, love, love_text(r, "run"),
                zx_native_closure(r, default_run, NULL, 0));
+  ZxValue errorhandler = zx_native_closure(r, default_errorhandler, NULL, 0);
+  zx_table_set(r, love, love_text(r, "errorhandler"), errorhandler);
+  zx_table_set(r, love, love_text(r, "errhand"), errorhandler);
 }
 
 #ifdef __EMSCRIPTEN__
@@ -276,10 +359,17 @@ void love_install_callbacks(ZxRuntime *r, ZxValue love) {
    Runtime disposal finalizes the guard, cancelling RAF before freeing ZX data. */
 typedef struct {
   ZxRuntime *runtime;
-  int active;
+  int active, handling_error;
 } BrowserLoop;
 
 static BrowserLoop *browser_loop;
+
+void love_browser_set_vsync(int enabled) {
+  if (browser_loop && browser_loop->active) {
+    emscripten_set_main_loop_timing(enabled ? EM_TIMING_RAF : EM_TIMING_SETTIMEOUT,
+                                    enabled);
+  }
+}
 
 static void stop_browser_loop(BrowserLoop *loop) {
   if (loop->active) {
@@ -341,12 +431,15 @@ static void browser_tick(void *data) {
   ZxValue result;
   int ok = zx_protected_call(r, zx_native_closure(r, browser_frame, NULL, 0), NULL, 0,
                              &result);
-  if (!ok) {
-    char *message = zx_to_utf8(r, zx_lua_tostring(r, result));
-    fprintf(stderr, "love: %s\n", message);
-    free(message);
+  if (!ok && !loop->handling_error) {
+    ZxValue handler = dispatch_error(r, result);
+    if (handler.type == ZX_FUNCTION) {
+      loop->handling_error = 1;
+      love_set_registry(r, "browser_step", handler);
+      return;
+    }
   }
-  if (!ok || !zx_lua_truth(result)) {
+  if (!ok || !zx_lua_truth(zx_lua_first(result))) {
     stop_browser_loop(loop);
     love_set_registry(r, "browser_step", zx_void());
   }
@@ -367,6 +460,7 @@ static void start_browser_loop(ZxRuntime *r, ZxValue step) {
                     zx_userdata(r, &browser_loop_class, loop, zx_void()));
   browser_loop = loop;
   emscripten_set_main_loop_arg(browser_tick, loop, 0, 0);
+  love_browser_set_vsync(love_settings.vsync != 0);
 }
 #endif
 
@@ -380,17 +474,35 @@ ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t 
   }
   love_boot(r);
   ZxValue run = love_field(r, love, "run");
-  ZxValue step = zx_lua_call(r, 0, run, NULL, 0);
+  ZxValue step;
+  int handling_error = !zx_protected_call(r, run, NULL, 0, &step);
+  if (handling_error) {
+    step = dispatch_error(r, step);
+  } else {
+    step = zx_lua_first(step);
+  }
   if (step.type == ZX_FUNCTION) {
 #ifdef __EMSCRIPTEN__
     start_browser_loop(r, step);
+    browser_loop->handling_error = handling_error;
     return zx_void();
 #else
     ZxRoots roots = {r->roots, &step, 1};
     r->roots = &roots;
     for (;;) {
-      ZxValue result = zx_lua_call(r, 0, step, NULL, 0);
-      if (!love_is_nil(result)) {
+      ZxValue result;
+      if (!zx_protected_call(r, step, NULL, 0, &result)) {
+        if (handling_error) {
+          break;
+        }
+        handling_error = 1;
+        step = dispatch_error(r, result);
+        if (step.type != ZX_FUNCTION) {
+          break;
+        }
+        continue;
+      }
+      if (!love_is_nil(zx_lua_first(result))) {
         break;
       }
       zx_safepoint(r);

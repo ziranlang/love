@@ -7,11 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-typedef struct {
-  int code, advance, x, y, width, height;
-  size_t length;
-  unsigned char pixels[];
-} ZrGlyph;
+#include "../raster/bitmap_font.h"
 
 static inline ZrGlyph *zr_glyph(const stbtt_fontinfo *face, float scale, int code) {
   int index = stbtt_FindGlyphIndex(face, code), advance, x0, x1, y0, y1;
@@ -27,8 +23,8 @@ static inline ZrGlyph *zr_glyph(const stbtt_fontinfo *face, float scale, int cod
   if (!g) {
     return NULL;
   }
-  *g =
-      (ZrGlyph){code, (int)lroundf(advance * scale), x0, -y0, width, height, 2 * count};
+  *g = (ZrGlyph){code, (int)lroundf(advance * scale), x0, -y0, width, height, 2 * count,
+                 0};
   if (count) {
     stbtt_MakeGlyphBitmap(face, g->pixels, width, height, width, scale, scale, index);
     /* Expand in place from the end so no second bitmap allocation is needed. */

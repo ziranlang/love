@@ -79,6 +79,27 @@ void love_set_registry(ZxRuntime *r, const char *key, ZxValue value) {
   zx_table_set(r, zx_lua_registry(r), love_text(r, key), value);
 }
 
+/* Detach the public handle. A retained drawable, joint, or data view still owns
+ * its backing storage until the collector can safely finalize it. */
+LOVE_NATIVE(release_object) {
+  ZxValue value = love_argument(args, n, 0);
+  if (value.type != ZX_USERDATA) {
+    zx_error("Expected Object");
+  }
+  ZxValue released = love_registry(r, "love.released");
+  if (released.type != ZX_OBJECT) {
+    released = zx_object(r, NULL, NULL, 0);
+    zx_set(r, released, zx_utf8(r, "release"),
+           zx_native_closure(r, release_object, NULL, 0));
+    love_set_registry(r, "love.released", released);
+  }
+  if (value.heap->items[0].heap == released.heap) {
+    return zx_boolean(0);
+  }
+  value.heap->items[0] = released;
+  return zx_boolean(1);
+}
+
 /* Objects keep one methods table per class in the registry. Lua reads the
    methods directly; TypeScript receives them bound to the object. */
 ZxValue love_object(ZxRuntime *r, const ZxClass *class_info, void *data,
@@ -86,6 +107,13 @@ ZxValue love_object(ZxRuntime *r, const ZxClass *class_info, void *data,
   ZxValue table = love_registry(r, methods_key);
   if (table.type != ZX_OBJECT) {
     table = zx_object(r, NULL, NULL, 0);
+    zx_set(r, table, zx_utf8(r, "release"),
+           zx_native_closure(r, release_object, NULL, 0));
+    love_add_data_methods(r, table, class_info);
+    if (class_info == &love_image_data_class) {
+      zx_set(r, table, zx_utf8(r, "encode"),
+             zx_native_closure(r, love_encode_image, NULL, 0));
+    }
     if (class_info == &love_image_class || class_info == &love_canvas_class) {
       for (const LoveFunction *m = love_texture_methods; m->name; m++) {
         zx_set(r, table, zx_utf8(r, m->name),
@@ -171,6 +199,9 @@ LOVE_NATIVE(set_deprecations) {
 
 extern const LoveFunction love_math_object_functions[];
 extern const LoveFunction love_dynamics_functions[], love_joint_functions[];
+extern const LoveFunction love_video_functions[], love_scene_functions[];
+extern const LoveFunction love_data_functions[];
+extern const LoveFunction love_thread_functions[];
 extern const LoveFunction love_gamepad_functions[];
 
 static const LoveFunction *const all_functions[] = {love_graphics_functions,
@@ -187,6 +218,11 @@ static const LoveFunction *const all_functions[] = {love_graphics_functions,
                                                     love_event_functions,
                                                     love_keyboard_functions,
                                                     love_mouse_functions,
+#if !defined(__ANDROID__) && !defined(_WIN32)
+                                                    love_video_functions,
+#endif
+                                                    love_data_functions,
+                                                    love_thread_functions,
                                                     love_gamepad_functions,
                                                     love_timer_functions,
                                                     love_filesystem_functions,
@@ -194,10 +230,9 @@ static const LoveFunction *const all_functions[] = {love_graphics_functions,
                                                     love_math_functions,
                                                     love_math_object_functions,
                                                     love_audio_functions,
+                                                    love_scene_functions,
                                                     love_system_functions,
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
                                                     love_touch_functions,
-#endif
                                                     NULL};
 
 void love_register_functions(ZxRuntime *r, const LoveFunction *functions) {

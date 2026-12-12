@@ -9,24 +9,66 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* love.audio plays through Ziran's audio module. A Source's file becomes a
-   runtime resource; each play starts a voice in the shared mixer. */
+#include "file.h"
+#include "reader-native.h"
+#include "../audio/decode.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
+/* Keep values in LÖVE units until a voice is submitted. Each mixer voice is
+   retained in the runtime registry while playing, including during pause. */
+typedef struct {
+  int kind;
+  double volume, low, high;
+} Filter;
+
+typedef struct {
+  uint32_t id;
+  size_t frames;
+} Buffer;
+
+enum { POS, VEL, DIR, CONE, LIMITS, DISTANCES, PITCH, ROLLOFF, AIR };
+
+static const char *const parameters[][4] = {
+    {"x", "y", "z"},
+    {"vx", "vy", "vz"},
+    {"dx", "dy", "dz"},
+    {"coneInner", "coneOuter", "coneOuterGain", "coneOuterHigh"},
+    {"minVolume", "maxVolume"},
+    {"refDist", "maxDist"},
+    {"rate"},
+    {"rolloff"},
+    {"air"}};
+static const char *const filters[] = {"none", "lowpass", "highpass", "bandpass"};
 
 typedef struct {
   ZxRuntime *mixer;
   uint32_t resource;
-  double voice, volume, pitch;
-  int looping;
+  double voice, volume, offset, params[9][4];
+  int looping, paused, relative, stream;
   LovePcm pcm;
+  Filter filter, wet;
+  char send[32];
+  size_t capacity, count, consumed;
+  Buffer queue[64];
 } LoveSource;
 
-static double master_volume = 1;
+static const ZxClass source_class = {.name = "Source", .finalize = free};
 
-static void source_finalize(void *data) {
-  free(data);
+static double master(ZxRuntime *r) {
+  ZxValue v = love_registry(r, "audio.volume");
+  return v.type == ZX_NUMBER ? v.number : 1;
 }
 
-static const ZxClass source_class = {.name = "Source", .finalize = source_finalize};
+static ZxValue voices(ZxRuntime *r) {
+  ZxValue v = love_registry(r, "audio.voices");
+  if (v.type != ZX_TABLE) {
+    v = zx_table(r, 0, 8);
+    love_set_registry(r, "audio.voices", v);
+  }
+  return v;
+}
 
 static ZxValue request(ZxRuntime *r, ZxRuntime *mixer, const char *text) {
   ZxValue service = zx_service(mixer, zx_utf8(mixer, "audio"));
@@ -62,111 +104,532 @@ static double reply_number(ZxRuntime *r, ZxValue reply, const char *key,
   return value.type == ZX_NUMBER ? value.number : fallback;
 }
 
-static int playing(ZxRuntime *r, LoveSource *s) {
-  if (!s->voice) {
-    return 0;
-  }
-  char text[96];
-  snprintf(text, sizeof text, "{\"op\":\"playing\",\"id\":%.0f}", s->voice);
-  ZxValue reply = request(r, s->mixer, text);
-  ZxValue value =
-      reply.type == ZX_OBJECT ? zx_get(r, reply, zx_utf8(r, "playing")) : zx_void();
-  return value.type == ZX_BOOLEAN && value.number;
+static ZxValue command(ZxRuntime *r, LoveSource *s, ZxValue q) {
+  char *text = zx_to_utf8(r, zx_json_stringify(r, q));
+  ZxValue result = request(r, s->mixer, text);
+  free(text);
+  return result;
 }
 
-static int play(ZxRuntime *r, LoveSource *s) {
+static void put(ZxRuntime *r, ZxValue q, const char *k, ZxValue v) {
+  zx_set(r, q, zx_utf8(r, k), v);
+}
+
+static ZxValue packet(ZxRuntime *r, const char *op, LoveSource *s) {
+  ZxValue q = zx_object(r, NULL, NULL, 0);
+  put(r, q, "op", zx_utf8(r, op));
+  if (s->voice) {
+    put(r, q, "id", zx_number(s->voice));
+  }
+  return q;
+}
+
+static ZxValue control(ZxRuntime *r, LoveSource *s, const char *op) {
+  char text[96];
+  snprintf(text, sizeof text, "{\"op\":\"%s\",\"id\":%.0f}", op, s->voice);
+  return request(r, s->mixer, text);
+}
+
+static int playing(ZxRuntime *r, LoveSource *s) {
+  return s->voice && !s->paused &&
+         zx_truth(love_field(r, control(r, s, "playing"), "playing"));
+}
+
+static double position(ZxRuntime *r, LoveSource *s) {
+  return s->voice ? reply_number(r, control(r, s, "tell"), "frames", 0) / AUDIO_RATE
+                  : s->offset;
+}
+
+static void move_to(ZxRuntime *r, LoveSource *s, double t) {
+  if (!s->voice) {
+    s->offset = t;
+    return;
+  }
+  ZxValue q = packet(r, "seek", s);
+  put(r, q, "seconds", zx_number(t));
+  command(r, s, q);
+}
+
+static void stop(ZxRuntime *r, LoveSource *s) {
+  if (s->voice) {
+    control(r, s, "stop");
+    zx_table_set(r, voices(r), zx_number(s->voice), zx_void());
+  }
+  s->voice = 0;
+  s->paused = 0;
+  s->offset = 0;
+  s->count = s->consumed = 0;
+  if (s->capacity) {
+    s->pcm.frames = 0;
+  }
+}
+
+static void pause_voice(ZxRuntime *r, LoveSource *s) {
+  if (playing(r, s)) {
+    control(r, s, "pause");
+    s->paused = 1;
+  }
+}
+
+static void configure(ZxRuntime *r, LoveSource *s, ZxValue q) {
+  for (size_t i = 0; i < 9; i++) {
+    for (size_t j = 0; j < 4 && parameters[i][j]; j++) {
+      double v = s->params[i][j];
+      if (i == CONE && j < 2) {
+        v *= 180 / M_PI;
+      }
+      put(r, q, parameters[i][j], zx_number(v));
+    }
+  }
+  put(r, q, "mono", zx_number(s->pcm.channels == 1));
+  put(r, q, "relative", zx_boolean(s->relative));
+  put(r, q, "filter", zx_utf8(r, filters[s->filter.kind]));
+  put(r, q, "filterVolume", zx_number(s->filter.volume));
+  put(r, q, "filterLow", zx_number(s->filter.low));
+  put(r, q, "filterHigh", zx_number(s->filter.high));
+  put(r, q, "send", zx_utf8(r, s->send));
+  put(r, q, "sendVolume", zx_number(s->wet.kind ? s->wet.volume : 1));
+  put(r, q, "sendFilter", zx_utf8(r, filters[s->wet.kind]));
+  put(r, q, "sendLow", zx_number(s->wet.low));
+  put(r, q, "sendHigh", zx_number(s->wet.high));
+}
+
+static void refresh(ZxRuntime *r, LoveSource *s) {
+  if (s->voice) {
+    ZxValue q = packet(r, "voiceState", s);
+    put(r, q, "loop", zx_boolean(s->looping));
+    configure(r, s, q);
+    command(r, s, q);
+  }
+}
+
+static void parts(ZxRuntime *r, ZxValue q, const Buffer *buffers, size_t count) {
+  ZxValue a = zx_array(r, NULL, 0);
+  for (size_t i = 0; i < count; i++) {
+    ZxValue id = zx_number(buffers[i].id), key = zx_utf8(r, "sound");
+    zx_set(r, a, zx_number(i), zx_object(r, &key, &id, 1));
+  }
+  put(r, q, "parts", a);
+}
+
+/* The registry keeps playing sources alive for group controls. Periodically
+   replace its sparse ID table so completed one-shots can be collected. */
+static void collect_voices(ZxRuntime *r) {
+  ZxValue active = voices(r), key = zx_void(), v, live = zx_table(r, 0, 8);
+  while (zx_table_next(active, &key, &v)) {
+    LoveSource *s = zx_userdata_data(v, &source_class);
+    if (s && (s->paused || playing(r, s))) {
+      zx_table_set(r, live, key, v);
+    }
+  }
+  love_set_registry(r, "audio.voices", live);
+}
+
+static int play(ZxRuntime *r, ZxValue value) {
+  LoveSource *s = love_check(&value, 1, 0, &source_class, "play");
+  if (s->paused) {
+    control(r, s, "resume");
+    s->paused = 0;
+    return playing(r, s);
+  }
   if (playing(r, s)) {
     return 1;
   }
-  char text[160];
-  snprintf(text, sizeof text,
-           "{\"op\":\"play\",\"sound\":%u,\"volume\":%.6f,\"loop\":%s}", s->resource,
-           s->volume * master_volume, s->looping ? "true" : "false");
-  s->voice = reply_number(r, request(r, s->mixer, text), "id", 0);
-  return s->voice != 0;
-}
-
-static void voice_op(ZxRuntime *r, LoveSource *s, const char *op) {
+  if (s->voice) {
+    stop(r, s);
+  }
+  if (s->capacity && !s->count) {
+    return 0;
+  }
+  ZxValue q = packet(r, "play", s);
+  put(r, q, "volume", zx_number(s->volume * master(r)));
+  put(r, q, "loop", zx_boolean(s->looping));
+  if (s->capacity) {
+    put(r, q, "queue", zx_boolean(1));
+    parts(r, q, s->queue, s->count);
+  } else {
+    put(r, q, "sound", zx_number(s->resource));
+  }
+  configure(r, s, q);
+  s->voice = reply_number(r, command(r, s, q), "id", 0);
   if (!s->voice) {
-    return;
+    return 0;
   }
-  char text[96];
-  snprintf(text, sizeof text, "{\"op\":\"%s\",\"id\":%.0f}", op, s->voice);
-  request(r, s->mixer, text);
-  if (!strcmp(op, "stop")) {
-    s->voice = 0;
+  if (!((uint64_t)s->voice % 32)) {
+    collect_voices(r);
   }
+  zx_table_set(r, voices(r), zx_number(s->voice), value);
+  if (s->offset > 0) {
+    move_to(r, s, s->offset);
+    s->offset = 0;
+  }
+  return 1;
 }
 
-static LoveSource *source_argument(const ZxValue *args, size_t n,
-                                   const char *function) {
-  return love_check(args, n, 0, &source_class, function);
-}
+#define SOURCE ((LoveSource *)love_check(args, n, 0, &source_class, __func__))
 
 LOVE_NATIVE(source_play) {
-  return zx_boolean(play(r, source_argument(args, n, "play")));
+  (void)SOURCE;
+  return zx_boolean(play(r, args[0]));
 }
 
 LOVE_NATIVE(source_stop) {
-  voice_op(r, source_argument(args, n, "stop"), "stop");
+  stop(r, SOURCE);
   return love_nothing(r);
 }
 
 LOVE_NATIVE(source_pause) {
-  voice_op(r, source_argument(args, n, "pause"), "pause");
-  return love_nothing(r);
-}
-
-LOVE_NATIVE(source_resume) {
-  voice_op(r, source_argument(args, n, "resume"), "resume");
+  pause_voice(r, SOURCE);
   return love_nothing(r);
 }
 
 LOVE_NATIVE(source_is_playing) {
-  return zx_boolean(playing(r, source_argument(args, n, "isPlaying")));
+  return zx_boolean(playing(r, SOURCE));
+}
+
+static void adjust_volume(ZxRuntime *r, LoveSource *s) {
+  if (s->voice) {
+    ZxValue q = packet(r, "volume", s);
+    put(r, q, "volume", zx_number(s->volume * master(r)));
+    command(r, s, q);
+  }
 }
 
 LOVE_NATIVE(source_set_volume) {
-  LoveSource *s = source_argument(args, n, "setVolume");
+  LoveSource *s = SOURCE;
   s->volume = love_number(args, n, 1, "setVolume");
-  if (s->voice) {
-    char text[128];
-    snprintf(text, sizeof text, "{\"op\":\"volume\",\"id\":%.0f,\"volume\":%.6f}",
-             s->voice, s->volume * master_volume);
-    request(r, s->mixer, text);
-  }
+  adjust_volume(r, s);
   return love_nothing(r);
 }
 
 LOVE_NATIVE(source_get_volume) {
-  return zx_number(source_argument(args, n, "getVolume")->volume);
+  return zx_number(SOURCE->volume);
 }
 
 LOVE_NATIVE(source_set_looping) {
-  LoveSource *s = source_argument(args, n, "setLooping");
-  int looping = love_boolean(args, n, 1, 0);
-  if (looping && s->mixer != r) {
-    zx_error("embedded audio sources cannot loop");
+  LoveSource *s = SOURCE;
+  int b = love_boolean(args, n, 1, 0);
+  if (b && (s->mixer != r || s->capacity)) {
+    zx_error("This Source cannot loop");
   }
-  s->looping = looping;
+  s->looping = b;
+  refresh(r, s);
   return love_nothing(r);
 }
 
 LOVE_NATIVE(source_is_looping) {
-  return zx_boolean(source_argument(args, n, "isLooping")->looping);
+  return zx_boolean(SOURCE->looping);
 }
 
-LOVE_NATIVE(source_set_pitch) {
-  source_argument(args, n, "setPitch")->pitch = love_number(args, n, 1, "setPitch");
+LOVE_NATIVE(source_relative) {
+  return zx_boolean(SOURCE->relative);
+}
+
+LOVE_NATIVE(set_relative) {
+  LoveSource *s = SOURCE;
+  if (s->pcm.channels > 1) {
+    zx_error("Expected mono Source");
+  }
+  s->relative = love_boolean(args, n, 1, 0);
+  refresh(r, s);
   return love_nothing(r);
 }
 
-LOVE_NATIVE(source_get_pitch) {
-  return zx_number(source_argument(args, n, "getPitch")->pitch);
+static int samples(ZxRuntime *r, const ZxValue *args, size_t n, size_t i) {
+  if (love_is_nil(love_argument(args, n, i))) {
+    return 0;
+  }
+  char *unit = love_string(r, args, n, i, NULL, "time unit");
+  int sample = !strcmp(unit, "samples"), ok = sample || !strcmp(unit, "seconds");
+  free(unit);
+  if (!ok) {
+    zx_error("Invalid time unit");
+  }
+  return sample;
+}
+
+LOVE_NATIVE(source_seek) {
+  LoveSource *s = SOURCE;
+  double t = love_number(args, n, 1, "seek");
+  if (samples(r, args, n, 2)) {
+    if (!s->pcm.rate) {
+      zx_error("Sample rate unavailable");
+    }
+    t /= s->pcm.rate;
+  }
+  if (!(t >= 0 && isfinite(t))) {
+    zx_error("Invalid seek position");
+  }
+  move_to(r, s, t);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(source_tell) {
+  LoveSource *s = SOURCE;
+  double t = position(r, s);
+  return zx_number(samples(r, args, n, 1) ? round(t * s->pcm.rate) : t);
+}
+
+static ZxValue parameter(ZxRuntime *r, const ZxValue *args, size_t n, size_t key,
+                         int write) {
+  LoveSource *s = SOURCE;
+  double *p = s->params[key];
+  size_t count = 0;
+  ZxValue values[4];
+  double next[4];
+  if ((key <= CONE || key == DISTANCES || key == ROLLOFF || key == AIR) &&
+      s->pcm.channels > 1) {
+    zx_error("Expected mono Source");
+  }
+  for (; count < 4 && parameters[key][count]; count++) {
+    if (!write) {
+      values[count] = zx_number(p[count]);
+      continue;
+    }
+    double x = key == CONE && count >= 2
+                   ? love_optional(args, n, count + 1, count == 3, "setCone")
+                   : love_number(args, n, count + 1, parameters[key][count]);
+    if (!isfinite(x) || (key == PITCH && x <= 0) || (key == AIR && (x < 0 || x > 10)) ||
+        ((key == ROLLOFF || key == DISTANCES || key == LIMITS || key == CONE) &&
+         x < 0)) {
+      zx_error("Invalid Source parameter");
+    }
+    next[count] = x;
+  }
+  if (!write) {
+    return love_values(r, values, count);
+  }
+  if ((key == LIMITS || key == DISTANCES) && next[0] > next[1]) {
+    zx_error("Invalid Source limits");
+  }
+  memcpy(p, next, count * sizeof *p);
+  refresh(r, s);
+  return love_nothing(r);
+}
+
+#define PARAM(name, key)                                                               \
+  LOVE_NATIVE(get_##name) {                                                            \
+    return parameter(r, args, n, key, 0);                                              \
+  }                                                                                    \
+  LOVE_NATIVE(set_##name) {                                                            \
+    return parameter(r, args, n, key, 1);                                              \
+  }
+
+PARAM(Position, POS)
+
+PARAM(Direction, DIR)
+
+PARAM(Velocity, VEL)
+
+PARAM(Cone, CONE)
+
+PARAM(VolumeLimits, LIMITS)
+
+PARAM(AttenuationDistances, DISTANCES)
+
+PARAM(Pitch, PITCH)
+
+PARAM(Rolloff, ROLLOFF)
+
+PARAM(AirAbsorption, AIR)
+
+#undef PARAM
+
+static Filter read_filter(ZxRuntime *r, ZxValue t) {
+  Filter f = {.volume = 1, .low = 1, .high = 1};
+  if (love_is_nil(t) || (t.type == ZX_BOOLEAN && !t.number)) {
+    return f;
+  }
+  ZxValue type = love_field(r, t, "type");
+  char *name = love_string(r, &type, 1, 0, NULL, "filter type");
+  for (int i = 1; i <= 3; i++) {
+    if (!strcmp(name, filters[i])) {
+      f.kind = i;
+    }
+  }
+  free(name);
+  if (!f.kind) {
+    zx_error("Invalid filter type");
+  }
+  const char *keys[] = {"volume", "lowgain", "highgain"};
+  double *fields[] = {&f.volume, &f.low, &f.high};
+  for (size_t i = 0; i < 3; i++) {
+    ZxValue v = love_field(r, t, keys[i]);
+    if (love_is_nil(v)) {
+      continue;
+    }
+    if (v.type != ZX_NUMBER || !(v.number >= 0 && v.number <= 1) ||
+        (f.kind == 1 && i == 1) || (f.kind == 2 && i == 2)) {
+      zx_error("Invalid filter gain");
+    }
+    *fields[i] = v.number;
+  }
+  return f;
+}
+
+static ZxValue write_filter(ZxRuntime *r, Filter f, ZxValue out) {
+  if (!f.kind) {
+    return zx_void();
+  }
+  if (out.type != ZX_TABLE) {
+    out = zx_table(r, 0, 4);
+  }
+  zx_table_set(r, out, love_text(r, "type"), love_text(r, filters[f.kind]));
+  zx_table_set(r, out, love_text(r, "volume"), zx_number(f.volume));
+  if (f.kind != 1) {
+    zx_table_set(r, out, love_text(r, "lowgain"), zx_number(f.low));
+  }
+  if (f.kind != 2) {
+    zx_table_set(r, out, love_text(r, "highgain"), zx_number(f.high));
+  }
+  return out;
+}
+
+LOVE_NATIVE(set_filter) {
+  LoveSource *s = SOURCE;
+  s->filter = read_filter(r, love_argument(args, n, 1));
+  refresh(r, s);
+  return zx_boolean(1);
+}
+
+LOVE_NATIVE(get_filter) {
+  return write_filter(r, SOURCE->filter, love_argument(args, n, 1));
+}
+
+static int known_effect(ZxRuntime *r, LoveSource *s, const char *name) {
+  ZxValue q = packet(r, "effectInfo", s);
+  put(r, q, "name", zx_utf8(r, name));
+  return command(r, s, q).type == ZX_OBJECT;
+}
+
+LOVE_NATIVE(set_effect) {
+  LoveSource *s = SOURCE;
+  ZxValue settings = love_argument(args, n, 2);
+  int remove = settings.type == ZX_BOOLEAN && !settings.number;
+  Filter f = settings.type == ZX_BOOLEAN ? (Filter){0} : read_filter(r, settings);
+  char *name = love_string(r, args, n, 1, NULL, "effect");
+  int ok =
+      *name && (remove ? !strcmp(s->send, name)
+                       : strlen(name) < sizeof s->send && known_effect(r, s, name) &&
+                             (!*s->send || !strcmp(s->send, name) ||
+                              !known_effect(r, s, s->send)));
+  if (ok) {
+    strcpy(s->send, remove ? "" : name);
+    s->wet = f;
+    refresh(r, s);
+  }
+  free(name);
+  return zx_boolean(ok);
+}
+
+LOVE_NATIVE(get_effect) {
+  LoveSource *s = SOURCE;
+  char *name = love_string(r, args, n, 1, NULL, "effect");
+  int ok = *name && !strcmp(name, s->send) && known_effect(r, s, name);
+  free(name);
+  if (!ok || !s->wet.kind) {
+    return zx_boolean(ok);
+  }
+  return love_values(
+      r, (ZxValue[]){zx_boolean(1), write_filter(r, s->wet, love_argument(args, n, 2))},
+      2);
+}
+
+LOVE_NATIVE(active_effects) {
+  LoveSource *s = SOURCE;
+  ZxValue list = zx_table(r, 1, 0);
+  if (*s->send && known_effect(r, s, s->send)) {
+    zx_table_set(r, list, zx_number(1), love_text(r, s->send));
+  }
+  return list;
+}
+
+static uint32_t store_wave(ZxRuntime *r, const char *mime, unsigned char *bytes,
+                           size_t length) {
+  for (uint32_t i = 0; i < r->program.resource_count; i++) {
+    ZxResource *it = &r->program.resources[i];
+    if (it->length == length && !strcmp(it->mime, mime) &&
+        !memcmp(it->bytes, bytes, length)) {
+      free(bytes);
+      return i;
+    }
+  }
+  return zx_resource_append(r, mime, bytes, length);
+}
+
+static void recycle(ZxRuntime *r, LoveSource *s) {
+  if (!s->voice || !s->count || s->paused) {
+    return;
+  }
+  if (!playing(r, s)) {
+    stop(r, s);
+    return;
+  }
+  size_t played = (size_t)round(position(r, s) * s->pcm.rate), used = 0;
+  while (used < s->count && played >= s->consumed + s->queue[used].frames) {
+    s->consumed += s->queue[used++].frames;
+  }
+  if (used) {
+    s->count -= used;
+    memmove(s->queue, s->queue + used, s->count * sizeof *s->queue);
+  }
+}
+
+LOVE_NATIVE(free_buffers) {
+  LoveSource *s = SOURCE;
+  recycle(r, s);
+  return zx_number(s->capacity - s->count);
+}
+
+LOVE_NATIVE(queue_buffer) {
+  LoveSource *s = SOURCE;
+  if (!s->capacity) {
+    zx_error("Expected queueable Source");
+  }
+  recycle(r, s);
+  if (s->count == s->capacity) {
+    return zx_boolean(0);
+  }
+  size_t size, offset;
+  unsigned char *bytes = love_sound_wave(love_argument(args, n, 1), &size);
+  LovePcm pcm;
+  if (!bytes || !love_wave_info(bytes, size, &pcm, &offset) ||
+      pcm.rate != s->pcm.rate || pcm.channels != s->pcm.channels ||
+      pcm.bits != s->pcm.bits) {
+    free(bytes);
+    zx_error("Queued audio format does not match Source");
+  }
+  size_t stride = pcm.channels * pcm.bits / 8;
+  double start = love_optional(args, n, 2, 0, "queue"),
+         length = love_optional(args, n, 3, pcm.frames * stride - start, "queue");
+  if (!(start >= 0 && length > 0 && start + length <= pcm.frames * stride &&
+        fmod(start, stride) == 0 && fmod(length, stride) == 0)) {
+    free(bytes);
+    zx_error("Invalid queue range");
+  }
+  if (start || length != pcm.frames * stride) {
+    pcm.frames = (size_t)length / stride;
+    unsigned char *dst;
+    ZxValue chunk = love_new_pcm(r, pcm, &dst);
+    memcpy(dst, bytes + offset + (size_t)start, (size_t)length);
+    free(bytes);
+    bytes = love_sound_wave(chunk, &size);
+  }
+  Buffer b = {store_wave(r, "audio/wav", bytes, size), pcm.frames};
+  if (s->voice) {
+    ZxValue q = packet(r, "queue", s);
+    parts(r, q, &b, 1);
+    if (command(r, s, q).type != ZX_OBJECT) {
+      return zx_boolean(0);
+    }
+  }
+  s->queue[s->count++] = b;
+  s->pcm.frames += pcm.frames;
+  return zx_boolean(1);
 }
 
 LOVE_NATIVE(source_get_duration) {
-  LoveSource *s = source_argument(args, n, "getDuration");
+  LoveSource *s = SOURCE;
   int samples = 0;
   if (!love_is_nil(love_argument(args, n, 1))) {
     char *unit = love_string(r, args, n, 1, NULL, "getDuration");
@@ -192,23 +655,29 @@ LOVE_NATIVE(source_get_duration) {
 static ZxValue source_value(ZxRuntime *r, LoveSource *s);
 
 LOVE_NATIVE(source_clone) {
-  LoveSource *s = source_argument(args, n, "clone");
+  LoveSource *s = SOURCE;
   LoveSource *copy = malloc(sizeof *copy);
   if (!copy) {
     zx_error("out of memory");
   }
   *copy = *s;
   copy->voice = 0;
+  copy->offset = 0;
+  copy->paused = 0;
+  copy->count = copy->consumed = 0;
+  if (copy->capacity) {
+    copy->pcm.frames = 0;
+  }
   return source_value(r, copy);
 }
 
 LOVE_NATIVE(source_kind) {
-  source_argument(args, n, "getType");
-  return love_text(r, "static");
+  LoveSource *s = SOURCE;
+  return love_text(r, s->capacity ? "queue" : s->stream ? "stream" : "static");
 }
 
 LOVE_NATIVE(source_channels) {
-  LoveSource *s = source_argument(args, n, "getChannelCount");
+  LoveSource *s = SOURCE;
   if (!s->pcm.channels) {
     zx_error("Source channel count unavailable");
   }
@@ -223,14 +692,41 @@ static const LoveFunction source_methods[] = {
     {"Source", "play", source_play},
     {"Source", "stop", source_stop},
     {"Source", "pause", source_pause},
-    {"Source", "resume", source_resume},
+    {"Source", "resume", source_play},
     {"Source", "isPlaying", source_is_playing},
     {"Source", "setVolume", source_set_volume},
     {"Source", "getVolume", source_get_volume},
     {"Source", "setLooping", source_set_looping},
     {"Source", "isLooping", source_is_looping},
-    {"Source", "setPitch", source_set_pitch},
-    {"Source", "getPitch", source_get_pitch},
+    {"Source", "isRelative", source_relative},
+    {"Source", "setRelative", set_relative},
+    {"Source", "seek", source_seek},
+    {"Source", "tell", source_tell},
+    {"Source", "queue", queue_buffer},
+    {"Source", "getFreeBufferCount", free_buffers},
+    {"Source", "setFilter", set_filter},
+    {"Source", "getFilter", get_filter},
+    {"Source", "setEffect", set_effect},
+    {"Source", "getEffect", get_effect},
+    {"Source", "getActiveEffects", active_effects},
+    {"Source", "setPosition", set_Position},
+    {"Source", "getPosition", get_Position},
+    {"Source", "setDirection", set_Direction},
+    {"Source", "getDirection", get_Direction},
+    {"Source", "setVelocity", set_Velocity},
+    {"Source", "getVelocity", get_Velocity},
+    {"Source", "setCone", set_Cone},
+    {"Source", "getCone", get_Cone},
+    {"Source", "setVolumeLimits", set_VolumeLimits},
+    {"Source", "getVolumeLimits", get_VolumeLimits},
+    {"Source", "setAttenuationDistances", set_AttenuationDistances},
+    {"Source", "getAttenuationDistances", get_AttenuationDistances},
+    {"Source", "setPitch", set_Pitch},
+    {"Source", "getPitch", get_Pitch},
+    {"Source", "setRolloff", set_Rolloff},
+    {"Source", "getRolloff", get_Rolloff},
+    {"Source", "setAirAbsorption", set_AirAbsorption},
+    {"Source", "getAirAbsorption", get_AirAbsorption},
     {"Source", "getDuration", source_get_duration},
     {"Source", "clone", source_clone},
     {"Source", "type", source_type},
@@ -242,16 +738,47 @@ static ZxValue source_value(ZxRuntime *r, LoveSource *s) {
   return love_object(r, &source_class, s, "Source", source_methods);
 }
 
-static ZxValue make_source(ZxRuntime *r, ZxRuntime *mixer, uint32_t resource) {
-  LoveSource *source = calloc(1, sizeof *source);
-  if (!source) {
-    zx_error("out of memory");
+static LoveSource *allocate_source(ZxRuntime *mixer) {
+  LoveSource *s = calloc(1, sizeof *s);
+  if (!s) {
+    zx_error("Cannot allocate Source");
   }
-  *source = (LoveSource){.mixer = mixer, .resource = resource, .volume = 1, .pitch = 1};
+  s->mixer = mixer;
+  s->volume = 1;
+  s->params[PITCH][0] = 1;
+  s->params[ROLLOFF][0] = 1;
+  s->params[DISTANCES][0] = 1;
+  s->params[DISTANCES][1] = 1e30;
+  s->params[LIMITS][1] = 1;
+  s->params[CONE][0] = s->params[CONE][1] = 2 * M_PI;
+  s->params[CONE][3] = 1;
+  s->filter = (Filter){0, 1, 1, 1};
+  return s;
+}
+
+static ZxValue make_source(ZxRuntime *r, ZxRuntime *mixer, uint32_t resource) {
+  LoveSource *s = allocate_source(mixer);
+  s->resource = resource;
   const ZxResource *asset = &mixer->program.resources[resource];
   size_t offset;
-  love_wave_info(asset->bytes, asset->length, &source->pcm, &offset);
-  return source_value(r, source);
+  love_wave_info(asset->bytes, asset->length, &s->pcm, &offset);
+  return source_value(r, s);
+}
+
+LOVE_NATIVE(new_queue) {
+  double rate = love_number(args, n, 0, "newQueueableSource"),
+         bits = love_number(args, n, 1, "newQueueableSource"),
+         channels = love_number(args, n, 2, "newQueueableSource"),
+         capacity = love_optional(args, n, 3, 8, "newQueueableSource");
+  if (!(rate >= 1 && rate <= 384000 && (bits == 8 || bits == 16) &&
+        (channels == 1 || channels == 2) && capacity >= 1 && capacity <= 64 &&
+        floor(capacity) == capacity)) {
+    zx_error("Invalid queue format or capacity");
+  }
+  LoveSource *s = allocate_source(r);
+  s->pcm = (LovePcm){0, rate, bits, channels};
+  s->capacity = capacity;
+  return source_value(r, s);
 }
 
 static uint32_t mixer_resource(ZxRuntime *mixer, const ZxResource *resource) {
@@ -302,88 +829,223 @@ LOVE_NATIVE(new_resource_source) {
 const ZxGuestBinding love_audio_guest[] = {
     {"love.audio.newResourceSource", new_resource_source}, {NULL, NULL}};
 
-static const char *mime_for(const char *path) {
-  const char *dot = strrchr(path, '.');
-  if (dot && !strcmp(dot, ".wav")) {
-    return "audio/wav";
+/* Disk files are streamed directly. A decoder or virtual file supplies its
+   encoded bytes through a private, seekable regular file owned by the reader. */
+static ZxValue streamed(ZxRuntime *r, FILE *file, const unsigned char *bytes,
+                        size_t size, unsigned char *owned) {
+  LovePcm format = {0};
+  size_t offset;
+  if (bytes) {
+    love_wave_info(bytes, size, &format, &offset);
+    file = tmpfile();
+    if (!file || fwrite(bytes, 1, size, file) != size || fflush(file)) {
+      if (file) {
+        fclose(file);
+      }
+      free(owned);
+      zx_error("Cannot stage audio stream");
+    }
+    free(owned);
+  } else if (file) {
+    unsigned char header[44];
+    if (fread(header, 1, sizeof header, file) == sizeof header &&
+        !memcmp(header, "RIFF", 4) && !memcmp(header + 8, "WAVEfmt ", 8) &&
+        !memcmp(header + 36, "data", 4)) {
+      format.channels = header[22] | header[23] << 8;
+      format.bits = header[34] | header[35] << 8;
+      for (int i = 3; i >= 0; i--) {
+        format.rate = format.rate * 256 + header[24 + i];
+        format.frames = format.frames * 256 + header[40 + i];
+      }
+      if (format.channels && format.bits >= 8) {
+        format.frames /= format.channels * (format.bits / 8);
+      }
+    }
+    rewind(file);
   }
-  if (dot && (!strcmp(dot, ".ogg") || !strcmp(dot, ".opus"))) {
-    return "audio/ogg";
+  if (!file) {
+    zx_error("Cannot open audio stream");
   }
-  return NULL;
+  ZxValue reader = files_reader_wrap_file(r, file);
+  fclose(file);
+  if (reader.type != ZX_USERDATA) {
+    zx_error("Audio stream requires a seekable file");
+  }
+  ZxValue load = zx_native(r, zx_utf8(r, "audio.loadStream"));
+  ZxValue handle =
+      zx_call(r, load, (ZxValue[]){zx_service(r, zx_utf8(r, "audio")), reader}, 2);
+  files_reader_close(files_reader_from_value(reader));
+  ZxValue poll = love_field(r, handle, "poll"), id;
+  for (;;) {
+    ZxValue result = zx_call(r, poll, NULL, 0);
+    id = love_field(r, love_field(r, result, "sound"), "__ziranAudioSound");
+    if (id.type == ZX_NUMBER) {
+      break;
+    }
+#ifdef __EMSCRIPTEN__
+    char *status = zx_to_utf8(r, love_field(r, result, "state"));
+    int pending = !strcmp(status, "pending");
+    free(status);
+    if (pending) {
+      emscripten_sleep(10);
+      continue;
+    }
+#endif
+    zx_error("Cannot decode audio stream");
+  }
+  LoveSource *s = allocate_source(r);
+  s->stream = 1;
+  s->resource = id.number;
+  s->pcm = format;
+  return source_value(r, s);
 }
 
 LOVE_NATIVE(new_source) {
-  if (love_guest(r) && love_argument(args, n, 0).type == ZX_OBJECT) {
+  ZxValue input = love_argument(args, n, 0);
+  if (love_guest(r) && input.type == ZX_OBJECT) {
     ZxValue binding = zx_native(r, zx_utf8(r, "love.audio.newResourceSource"));
     return zx_call(r, binding, args, n);
   }
+  int decoder = love_sound_stream_info(input, NULL, NULL), stream = decoder;
   if (!love_is_nil(love_argument(args, n, 1))) {
     char *mode = love_string(r, args, n, 1, NULL, "newSource");
-    int supported = !strcmp(mode, "static");
+    stream = !strcmp(mode, "stream");
+    int valid = stream || !strcmp(mode, "static");
     free(mode);
-    if (!supported) {
-      zx_error("Only static audio sources are supported");
+    if (!valid) {
+      zx_error("Invalid source type");
     }
   }
-  size_t wave_length;
-  unsigned char *wave = love_sound_wave(love_argument(args, n, 0), &wave_length);
+  size_t size = 0;
+  unsigned char *wave = love_sound_wave(input, &size);
   if (wave) {
-    return make_source(r, r, zx_resource_append(r, "audio/wav", wave, wave_length));
+    if (stream) {
+      free(wave);
+      zx_error("SoundData requires a static Source");
+    }
+    return make_source(r, r, store_wave(r, "audio/wav", wave, size));
   }
-  char *path = love_string(r, args, n, 0, NULL, "newSource");
-  char shown[256];
-  snprintf(shown, sizeof shown, "%s", path);
-  const char *mime = mime_for(path);
-  size_t length;
-  unsigned char *bytes = mime ? love_read_for(r, path, &length) : NULL;
-  free(path);
-  if (!mime) {
-    zx_error("Could not decode file '%s': only WAV and Ogg Opus sounds are supported",
-             shown);
-  }
+  unsigned char *owned = decoder ? love_decoder_wave(input, &size) : NULL;
+  const unsigned char *bytes = owned ? owned : love_file_data_bytes(input, &size);
   if (!bytes) {
-    zx_error("Could not open file %s. Does not exist.", shown);
+    char *path = love_string(r, args, n, 0, NULL, "newSource");
+    if (stream) {
+      FILE *file = love_open_read(path, &owned, &size);
+      free(path);
+      return streamed(r, file, owned, size, owned);
+    }
+    bytes = owned = love_read_for(r, path, &size);
+    free(path);
   }
-  return make_source(r, r, zx_resource_append(r, mime, bytes, length));
+  if (!bytes || !size) {
+    free(owned);
+    zx_error("Cannot read audio input");
+  }
+  if (stream) {
+    return streamed(r, NULL, bytes, size, owned);
+  }
+  const char *mime = size >= 4 && !memcmp(bytes, "OggS", 4) ? "audio/ogg" : "audio/wav";
+  if (!owned) {
+    owned = malloc(size);
+    if (!owned) {
+      zx_error("out of memory");
+    }
+    memcpy(owned, bytes, size);
+  }
+  return make_source(r, r, store_wave(r, mime, owned, size));
+}
+
+static ZxValue group(ZxRuntime *r, const ZxValue *args, size_t n, int op) {
+  ZxValue list = love_argument(args, n, 0);
+  int table = list.type == ZX_TABLE, array = list.type == ZX_ARRAY;
+  size_t total = table ? zx_table_length(list) : array ? list.heap->length : n;
+  int ok = 1;
+  for (size_t i = 0; i < total; i++) {
+    ZxValue v = table   ? zx_table_get(list, zx_number(i + 1))
+                : array ? list.heap->items[i]
+                        : args[i];
+    LoveSource *s = love_check(&v, 1, 0, &source_class, "audio");
+    if (!op) {
+      ok &= play(r, v);
+    } else if (op == 1) {
+      pause_voice(r, s);
+    } else {
+      stop(r, s);
+    }
+  }
+  return op ? love_nothing(r) : zx_boolean(ok);
 }
 
 LOVE_NATIVE(audio_play) {
-  for (size_t i = 0; i < n; i++) {
-    LoveSource *s = zx_userdata_data(args[i], &source_class);
-    if (s) {
-      play(r, s);
+  return group(r, args, n, 0);
+}
+
+LOVE_NATIVE(audio_pause) {
+  if (n) {
+    return group(r, args, n, 1);
+  }
+  ZxValue active = voices(r), paused = zx_table(r, 0, 0), key = zx_void(), v;
+  size_t count = 0;
+  while (zx_table_next(active, &key, &v)) {
+    LoveSource *s = zx_userdata_data(v, &source_class);
+    if (s && playing(r, s)) {
+      pause_voice(r, s);
+      zx_table_set(r, paused, zx_number(++count), v);
     }
   }
-  return love_nothing(r);
+  return paused;
 }
 
 LOVE_NATIVE(audio_stop) {
-  if (!n) {
-    request(r, r, "{\"op\":\"stopAll\"}");
-    return love_nothing(r);
+  if (n) {
+    return group(r, args, n, 2);
   }
-  for (size_t i = 0; i < n; i++) {
-    LoveSource *s = zx_userdata_data(args[i], &source_class);
+  ZxValue active = voices(r), key = zx_void(), v;
+  while (zx_table_next(active, &key, &v)) {
+    LoveSource *s = zx_userdata_data(v, &source_class);
     if (s) {
-      voice_op(r, s, "stop");
+      s->voice = 0;
+      s->paused = 0;
+      s->offset = 0;
+      s->count = s->consumed = 0;
+      if (s->capacity) {
+        s->pcm.frames = 0;
+      }
     }
   }
+  love_set_registry(r, "audio.voices", zx_void());
+  request(r, r, "{\"op\":\"stopAll\"}");
   return love_nothing(r);
 }
 
+LOVE_NATIVE(active_count) {
+  return love_field(r, request(r, r, "{\"op\":\"activeCount\"}"), "count");
+}
+
 LOVE_NATIVE(audio_set_volume) {
-  master_volume = love_number(args, n, 0, "setVolume");
+  double volume = love_number(args, n, 0, "setVolume");
+  love_set_registry(r, "audio.volume", zx_number(volume));
+  ZxValue active = voices(r), key = zx_void(), v;
+  while (zx_table_next(active, &key, &v)) {
+    LoveSource *s = zx_userdata_data(v, &source_class);
+    if (s) {
+      adjust_volume(r, s);
+    }
+  }
   return love_nothing(r);
 }
 
 LOVE_NATIVE(audio_get_volume) {
-  return zx_number(master_volume);
+  return zx_number(master(r));
 }
 
-const LoveFunction love_audio_functions[] = {{"audio", "newSource", new_source},
-                                             {"audio", "play", audio_play},
-                                             {"audio", "stop", audio_stop},
-                                             {"audio", "setVolume", audio_set_volume},
-                                             {"audio", "getVolume", audio_get_volume},
-                                             {NULL, NULL, NULL}};
+const LoveFunction love_audio_functions[] = {
+    {"audio", "newSource", new_source},
+    {"audio", "newQueueableSource", new_queue},
+    {"audio", "play", audio_play},
+    {"audio", "pause", audio_pause},
+    {"audio", "stop", audio_stop},
+    {"audio", "getActiveSourceCount", active_count},
+    {"audio", "setVolume", audio_set_volume},
+    {"audio", "getVolume", audio_get_volume},
+    {NULL, NULL, NULL}};

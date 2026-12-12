@@ -1,4 +1,7 @@
 #include "love.h"
+#ifndef __ANDROID__
+#include "window_platform.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +52,32 @@ LOVE_NATIVE(get_y) {
   (void)args;
   (void)n;
   return zx_number(mouse_y);
+}
+
+static void warp_mouse(ZxRuntime *r, int x, int y) {
+  love_boot(r);
+#ifndef __ANDROID__
+  if (love_platform_warp(x, y)) {
+    love_mouse_set_position(x, y);
+  }
+#endif
+}
+
+LOVE_NATIVE(set_position) {
+  int x = love_image_integer(args, n, 0, "setPosition");
+  int y = love_image_integer(args, n, 1, "setPosition");
+  warp_mouse(r, x, y);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(set_x) {
+  warp_mouse(r, love_image_integer(args, n, 0, "setX"), (int)mouse_y);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(set_y) {
+  warp_mouse(r, (int)mouse_x, love_image_integer(args, n, 0, "setY"));
+  return love_nothing(r);
 }
 
 LOVE_NATIVE(is_down) {
@@ -165,16 +194,75 @@ static const char *const system_names[] = {
 
 static const ZxClass system_cursor = {.name = "Cursor"};
 
+typedef struct {
+  LoveImageData data;
+  int x, y;
+} ImageCursor;
+
+static void image_cursor_free(void *object) {
+  ImageCursor *cursor = object;
+  free(cursor->data.pixels);
+  free(cursor);
+}
+
+static const ZxClass image_cursor = {.name = "Cursor", .finalize = image_cursor_free};
+
 LOVE_NATIVE(cursor_get_type) {
   (void)self;
   (void)args;
   (void)n;
+  if (zx_userdata_data(love_argument(args, n, 0), &image_cursor)) {
+    return love_text(r, "image");
+  }
   const char *const *type = love_check(args, n, 0, &system_cursor, "getType");
   return love_text(r, *type);
 }
 
-static const LoveFunction cursor_methods[] = {{NULL, "getType", cursor_get_type},
+LOVE_NATIVE(cursor_type) {
+  return love_text(r, "Cursor");
+}
+
+LOVE_NATIVE(cursor_type_of) {
+  char *type = love_string(r, args, n, 1, NULL, "typeOf");
+  int match = !strcmp(type, "Cursor") || !strcmp(type, "Object");
+  free(type);
+  return zx_boolean(match);
+}
+
+static const LoveFunction cursor_methods[] = {{NULL, "type", cursor_type},
+                                              {NULL, "typeOf", cursor_type_of},
+                                              {NULL, "getType", cursor_get_type},
                                               {NULL, NULL, NULL}};
+
+LOVE_NATIVE(new_cursor) {
+  ZxValue source = love_argument(args, n, 0);
+  int x = love_is_nil(love_argument(args, n, 1))
+              ? 0
+              : love_image_integer(args, n, 1, "newCursor");
+  int y = love_is_nil(love_argument(args, n, 2))
+              ? 0
+              : love_image_integer(args, n, 2, "newCursor");
+  LoveImageData *data = zx_userdata_data(source, &love_image_data_class);
+  if (!data) {
+    ZxValue image = love_field(r, love_table(r), "image");
+    source = zx_lua_call(r, 0, love_field(r, image, "newImageData"), &source, 1);
+    data = love_check(&source, 1, 0, &love_image_data_class, "newCursor");
+  }
+  if (x < 0 || y < 0 || x >= data->width || y >= data->height) {
+    zx_error("Invalid cursor hotspot");
+  }
+  ImageCursor *cursor = calloc(1, sizeof *cursor);
+  size_t size = (size_t)data->width * data->height * 4;
+  unsigned char *pixels = malloc(size);
+  if (!cursor || !pixels) {
+    free(cursor);
+    free(pixels);
+    zx_error("Could not allocate cursor image");
+  }
+  memcpy(pixels, data->pixels, size);
+  *cursor = (ImageCursor){.data = {data->width, data->height, pixels}, .x = x, .y = y};
+  return love_object(r, &image_cursor, cursor, "love.cursor.methods", cursor_methods);
+}
 
 LOVE_NATIVE(get_system_cursor) {
   (void)self;
@@ -207,12 +295,20 @@ LOVE_NATIVE(get_system_cursor) {
 LOVE_NATIVE(set_cursor) {
   (void)self;
   ZxValue value = love_argument(args, n, 0);
+  ImageCursor *custom = zx_userdata_data(value, &image_cursor);
   int index = -1;
-  if (!love_is_nil(value)) {
-    const char *const *type = love_check(args, n, 0, &system_cursor, "setCursor");
-    index = (int)(type - system_names);
+  love_boot(r);
+  if (custom) {
+    if (!love_platform_cursor(&custom->data, custom->x, custom->y)) {
+      zx_error("Could not create native cursor image");
+    }
+  } else {
+    if (!love_is_nil(value)) {
+      const char *const *type = love_check(args, n, 0, &system_cursor, "setCursor");
+      index = (int)(type - system_names);
+    }
+    love_window_set_cursor(index);
   }
-  love_window_set_cursor(index);
   love_set_registry(r, "love.mouse.cursor", value);
   return love_nothing(r);
 }
@@ -229,6 +325,9 @@ const LoveFunction love_mouse_functions[] = {
     {"mouse", "getPosition", get_position},
     {"mouse", "getX", get_x},
     {"mouse", "getY", get_y},
+    {"mouse", "setPosition", set_position},
+    {"mouse", "setX", set_x},
+    {"mouse", "setY", set_y},
     {"mouse", "isDown", is_down},
     {"mouse", "setVisible", set_visible},
     {"mouse", "isVisible", is_visible},
@@ -241,6 +340,7 @@ const LoveFunction love_mouse_functions[] = {
     {"mouse", "isRelativeSupported", is_relative_supported},
     {"mouse", "isCursorSupported", is_cursor_supported},
 #ifndef __ANDROID__
+    {"mouse", "newCursor", new_cursor},
     {"mouse", "getSystemCursor", get_system_cursor},
     {"mouse", "setCursor", set_cursor},
     {"mouse", "getCursor", get_cursor},

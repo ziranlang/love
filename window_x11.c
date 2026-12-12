@@ -1,4 +1,4 @@
-#include "love.h"
+#include "window_platform.h"
 #include "clipboard_x11.h"
 
 #include <EGL/egl.h>
@@ -6,8 +6,13 @@
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/Xcursor/Xcursor.h>
 #include <X11/cursorfont.h>
+#include <X11/extensions/XInput2.h>
+#include <X11/extensions/Xrandr.h>
 #include <X11/keysym.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +28,29 @@ static EGLSurface egl_surface = EGL_NO_SURFACE;
 static EGLContext egl_context = EGL_NO_CONTEXT;
 static int window_width, window_height, focused = 1, open;
 static int pointer_grabbed, pointer_relative, pointer_warping;
+static int mouse_inside, visible, minimized, touch_opcode;
+static int attention_requested;
+static double attention_deadline;
+static int saver_timeout, saver_interval, saver_blanking, saver_exposure, inhibit_sleep;
+static RRCrtc exclusive_crtc;
+static XRRCrtcInfo *exclusive_restore;
+
+static void restore_exclusive(void) {
+  if (!exclusive_restore) {
+    return;
+  }
+  XRRScreenResources *resources =
+      XRRGetScreenResourcesCurrent(display, DefaultRootWindow(display));
+  if (resources) {
+    XRRSetCrtcConfig(display, resources, exclusive_crtc, CurrentTime,
+                     exclusive_restore->x, exclusive_restore->y,
+                     exclusive_restore->mode, exclusive_restore->rotation,
+                     exclusive_restore->outputs, exclusive_restore->noutput);
+    XRRFreeScreenResources(resources);
+  }
+  XRRFreeCrtcInfo(exclusive_restore);
+  exclusive_restore = NULL;
+}
 
 void love_window_mouse_constraint(int grabbed, int relative) {
   pointer_grabbed = grabbed;
@@ -63,15 +91,25 @@ static const unsigned cursor_shapes[] = {
 static Cursor cursors[sizeof cursor_shapes / sizeof *cursor_shapes];
 
 static int cursor_index = -1, cursor_visible = 1;
-static Cursor hidden_cursor;
+static Cursor hidden_cursor, custom_cursor;
+
+static void apply_cursor(void);
 
 void love_window_cursor_visible(int visible) {
   cursor_visible = visible;
-  love_window_set_cursor(cursor_index);
+  apply_cursor();
 }
 
 void love_window_set_cursor(int system) {
   cursor_index = system;
+  if (custom_cursor) {
+    XFreeCursor(display, custom_cursor);
+    custom_cursor = None;
+  }
+  apply_cursor();
+}
+
+static void apply_cursor(void) {
   if (!open) {
     return;
   }
@@ -84,13 +122,15 @@ void love_window_set_cursor(int system) {
       XFreePixmap(display, mask);
     }
     XDefineCursor(display, window, hidden_cursor);
-  } else if (system < 0) {
+  } else if (custom_cursor) {
+    XDefineCursor(display, window, custom_cursor);
+  } else if (cursor_index < 0) {
     XUndefineCursor(display, window);
   } else {
-    if (!cursors[system]) {
-      cursors[system] = XCreateFontCursor(display, cursor_shapes[system]);
+    if (!cursors[cursor_index]) {
+      cursors[cursor_index] = XCreateFontCursor(display, cursor_shapes[cursor_index]);
     }
-    XDefineCursor(display, window, cursors[system]);
+    XDefineCursor(display, window, cursors[cursor_index]);
   }
   XFlush(display);
 }
@@ -113,19 +153,56 @@ static void size_hints(const LoveSettings *s, int width, int height) {
   XFree(hints);
 }
 
-int love_window_set_fullscreen(int enable) {
-  Atom state = XInternAtom(display, "_NET_WM_STATE", False);
-  Atom full = XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", False);
+static void wm_state(int operation, const char *first, const char *second) {
   XEvent event = {0};
   event.type = ClientMessage;
   event.xclient.window = window;
-  event.xclient.message_type = state;
+  event.xclient.message_type = XInternAtom(display, "_NET_WM_STATE", False);
   event.xclient.format = 32;
-  event.xclient.data.l[0] = enable ? 1 : 0;
-  event.xclient.data.l[1] = (long)full;
+  event.xclient.data.l[0] = operation;
+  event.xclient.data.l[1] = (long)XInternAtom(display, first, False);
+  event.xclient.data.l[2] = second ? (long)XInternAtom(display, second, False) : None;
+  event.xclient.data.l[3] = 1;
   XSendEvent(display, DefaultRootWindow(display), False,
              SubstructureRedirectMask | SubstructureNotifyMask, &event);
   XFlush(display);
+}
+
+static int set_urgency(int urgent) {
+  XWMHints *hints = XGetWMHints(display, window);
+  XWMHints empty = {0};
+  XWMHints *updated = hints ? hints : &empty;
+  if (urgent) {
+    updated->flags |= XUrgencyHint;
+  } else {
+    updated->flags &= ~XUrgencyHint;
+  }
+  int ok = XSetWMHints(display, window, updated);
+  if (hints) {
+    XFree(hints);
+  }
+  XFlush(display);
+  if (ok) {
+    attention_requested = urgent;
+    attention_deadline = 0;
+  }
+  return ok;
+}
+
+static int exclusive_mode(void);
+
+int love_window_set_fullscreen(int enable) {
+  if (!display || !window) {
+    return 0;
+  }
+  if (enable && love_settings.fullscreen_exclusive) {
+    if (!exclusive_mode()) {
+      return 0;
+    }
+  } else {
+    restore_exclusive();
+  }
+  wm_state(enable != 0, "_NET_WM_STATE_FULLSCREEN", NULL);
   return 1;
 }
 
@@ -155,6 +232,19 @@ int love_window_open(const LoveSettings *s) {
       XCreateWindow(display, RootWindow(display, screen), x, y, (unsigned)window_width,
                     (unsigned)window_height, 0, CopyFromParent, InputOutput,
                     CopyFromParent, CWEventMask | CWBackPixel, &attributes);
+  int event, error;
+  if (XQueryExtension(display, "XInputExtension", &touch_opcode, &event, &error)) {
+    int major = 2, minor = 2;
+    if (XIQueryVersion(display, &major, &minor) == Success &&
+        (major > 2 || (major == 2 && minor >= 2))) {
+      unsigned char mask[XIMaskLen(XI_LASTEVENT)] = {0};
+      XISetMask(mask, XI_TouchBegin);
+      XISetMask(mask, XI_TouchUpdate);
+      XISetMask(mask, XI_TouchEnd);
+      XIEventMask events = {XIAllMasterDevices, sizeof mask, mask};
+      XISelectEvents(display, window, &events, 1);
+    }
+  }
   unsigned long pid = (unsigned long)getpid();
   XChangeProperty(display, window, XInternAtom(display, "_NET_WM_PID", False),
                   XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&pid, 1);
@@ -177,9 +267,6 @@ int love_window_open(const LoveSettings *s) {
   Bool supported;
   XkbSetDetectableAutoRepeat(display, True, &supported);
   XMapWindow(display, window);
-  if (s->fullscreen) {
-    love_window_set_fullscreen(1);
-  }
   XFlush(display);
 
   egl_display = eglGetDisplay((EGLNativeDisplayType)display);
@@ -222,8 +309,13 @@ int love_window_open(const LoveSettings *s) {
       !eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context)) {
     return 0;
   }
-  eglSwapInterval(egl_display, s->vsync ? 1 : 0);
+  eglSwapInterval(egl_display, s->vsync);
   open = 1;
+  visible = 1;
+  if (s->fullscreen && !love_window_set_fullscreen(1)) {
+    love_window_close();
+    return 0;
+  }
   return 1;
 }
 
@@ -232,6 +324,8 @@ void love_window_close(void) {
     return;
   }
   open = 0;
+  restore_exclusive();
+  love_platform_set_state(WINDOW_SLEEP, 1);
   love_clipboard_close();
   if (egl_display != EGL_NO_DISPLAY) {
     eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -252,7 +346,11 @@ void love_window_close(void) {
   XDestroyWindow(display, window);
   XCloseDisplay(display);
   memset(cursors, 0, sizeof cursors);
-  hidden_cursor = 0;
+  hidden_cursor = custom_cursor = None;
+  visible = minimized = mouse_inside = touch_opcode = 0;
+  attention_requested = 0;
+  attention_deadline = 0;
+  memset(love_touches, 0, sizeof love_touches);
   display = NULL;
 }
 
@@ -293,6 +391,7 @@ void love_window_set_size(int width, int height, const LoveSettings *s) {
   size_hints(s, width, height);
   XResizeWindow(display, window, (unsigned)width, (unsigned)height);
   love_window_set_fullscreen(s->fullscreen);
+  eglSwapInterval(egl_display, s->vsync);
   XFlush(display);
   window_width = width;
   window_height = height;
@@ -452,9 +551,69 @@ static int love_button(unsigned button) {
                              : (int)button;
 }
 
+static double touch_pressure(const XIDeviceEvent *event, double previous) {
+  int count;
+  XIDeviceInfo *devices = XIQueryDevice(display, event->sourceid, &count);
+  if (!devices) {
+    return previous;
+  }
+  Atom pressure = XInternAtom(display, "Abs MT Pressure", False);
+  Atom absolute = XInternAtom(display, "Abs Pressure", False);
+  for (int i = 0; count && i < devices[0].num_classes; i++) {
+    XIAnyClassInfo *item = devices[0].classes[i];
+    if (item->type != XIValuatorClass) {
+      continue;
+    }
+    XIValuatorClassInfo *axis = (XIValuatorClassInfo *)item;
+    if ((axis->label == pressure || axis->label == absolute) && axis->max > axis->min &&
+        axis->number < event->valuators.mask_len * 8 &&
+        XIMaskIsSet(event->valuators.mask, axis->number)) {
+      int offset = 0;
+      for (int j = 0; j < axis->number; j++) {
+        offset += XIMaskIsSet(event->valuators.mask, j) != 0;
+      }
+      previous = fmin(1, fmax(0, (event->valuators.values[offset] - axis->min) /
+                                     (axis->max - axis->min)));
+      break;
+    }
+  }
+  XIFreeDeviceInfo(devices);
+  return previous;
+}
+
+static void x11_touch(ZxRuntime *r, XGenericEventCookie *cookie) {
+  if (cookie->extension != touch_opcode || cookie->evtype < XI_TouchBegin ||
+      cookie->evtype > XI_TouchEnd || !XGetEventData(display, cookie)) {
+    return;
+  }
+  XIDeviceEvent *event = cookie->data;
+  int32_t id = event->detail;
+  double x = event->event_x, y = event->event_y;
+  int begin = cookie->evtype == XI_TouchBegin, end = cookie->evtype == XI_TouchEnd;
+  LoveTouch *point = begin ? love_touch_begin(id, x, y) : love_touch_find(id);
+  if (point) {
+    double dx = x - point->x, dy = y - point->y;
+    double pressure = touch_pressure(event, begin ? 1 : point->pressure);
+    point->x = x;
+    point->y = y;
+    if (end) {
+      point->used = 0;
+    }
+    love_touch_event(r,
+                     begin ? "touchpressed"
+                     : end ? "touchreleased"
+                           : "touchmoved",
+                     id, x, y, dx, dy, pressure);
+  }
+  XFreeEventData(display, cookie);
+}
+
 void love_window_pump(ZxRuntime *r) {
   if (!open) {
     return;
+  }
+  if (attention_deadline && love_time() >= attention_deadline) {
+    set_urgency(0);
   }
   while (XPending(display)) {
     XEvent event;
@@ -551,6 +710,9 @@ void love_window_pump(ZxRuntime *r) {
     case FocusIn:
     case FocusOut: {
       focused = event.type == FocusIn;
+      if (focused && attention_requested) {
+        set_urgency(0);
+      }
       if (input_context) {
         if (focused) {
           XSetICFocus(input_context);
@@ -570,10 +732,23 @@ void love_window_pump(ZxRuntime *r) {
       if (event.type == EnterNotify) {
         love_mouse_set_position(event.xcrossing.x, event.xcrossing.y);
       }
-      ZxValue inside = zx_boolean(event.type == EnterNotify);
+      mouse_inside = event.type == EnterNotify;
+      ZxValue inside = zx_boolean(mouse_inside);
       love_event_push(r, "mousefocus", &inside, 1);
       break;
     }
+    case MapNotify:
+    case UnmapNotify:
+      if (event.xmap.window == window) {
+        visible = event.type == MapNotify;
+        minimized = !visible;
+        ZxValue status = zx_boolean(visible);
+        love_event_push(r, "visible", &status, 1);
+      }
+      break;
+    case GenericEvent:
+      x11_touch(r, &event.xcookie);
+      break;
     case ClientMessage:
       if ((Atom)event.xclient.data.l[0] == delete_atom) {
         love_event_push(r, "quit", NULL, 0);
@@ -612,6 +787,369 @@ void love_window_desktop_size(int *width, int *height) {
   *height = DisplayHeight(display, screen);
 }
 
-void love_window_message_box(const char *title, const char *message) {
-  fprintf(stderr, "%s: %s\n", title, message);
+typedef struct {
+  XRRScreenResources *resources;
+  XRROutputInfo *output;
+  XRRCrtcInfo *crtc;
+} X11Display;
+
+static void release_display(X11Display *info) {
+  if (info->crtc) {
+    XRRFreeCrtcInfo(info->crtc);
+  }
+  if (info->output) {
+    XRRFreeOutputInfo(info->output);
+  }
+  if (info->resources) {
+    XRRFreeScreenResources(info->resources);
+  }
 }
+
+static int scan_displays(int index, X11Display *info) {
+  if (!display) {
+    return 0;
+  }
+  int event, error;
+  if (!XRRQueryExtension(display, &event, &error)) {
+    return 0;
+  }
+  info->resources = XRRGetScreenResourcesCurrent(display, DefaultRootWindow(display));
+  if (!info->resources) {
+    return 0;
+  }
+  int count = 0;
+  for (int i = 0; i < info->resources->noutput; i++) {
+    XRROutputInfo *output =
+        XRRGetOutputInfo(display, info->resources, info->resources->outputs[i]);
+    if (!output) {
+      continue;
+    }
+    if (output->connection == RR_Connected && output->crtc && count++ == index) {
+      info->output = output;
+      info->crtc = XRRGetCrtcInfo(display, info->resources, output->crtc);
+      break;
+    }
+    XRRFreeOutputInfo(output);
+  }
+  return count;
+}
+
+static int exclusive_mode(void) {
+  int x, y;
+  int index = love_platform_get_position(&x, &y);
+  X11Display info = {0};
+  scan_displays(index, &info);
+  int selected = 0;
+  if (info.crtc) {
+    for (int i = 0; i < info.resources->nmode; i++) {
+      const XRRModeInfo *mode = &info.resources->modes[i];
+      if (mode->width != (unsigned)love_settings.width ||
+          mode->height != (unsigned)love_settings.height) {
+        continue;
+      }
+      int mode_available = 0;
+      for (int j = 0; j < info.output->nmode; j++) {
+        mode_available |= info.output->modes[j] == mode->id;
+      }
+      if (!mode_available) {
+        continue;
+      }
+      selected =
+          XRRSetCrtcConfig(display, info.resources, info.output->crtc, CurrentTime,
+                           info.crtc->x, info.crtc->y, mode->id, info.crtc->rotation,
+                           info.crtc->outputs, info.crtc->noutput) == Success;
+      if (selected && !exclusive_restore) {
+        exclusive_crtc = info.output->crtc;
+        exclusive_restore = info.crtc;
+        info.crtc = NULL;
+      }
+      break;
+    }
+  }
+  release_display(&info);
+  return selected;
+}
+
+int love_platform_display_count(void) {
+  X11Display info = {0};
+  int count = scan_displays(-1, &info);
+  release_display(&info);
+  return count ? count : display ? 1 : 0;
+}
+
+int love_platform_display(int index, LoveDisplay *out) {
+  X11Display info = {0};
+  scan_displays(index, &info);
+  int found = info.crtc != NULL;
+  if (found) {
+    XRRCrtcInfo *crtc = info.crtc;
+    out->x = crtc->x;
+    out->y = crtc->y;
+    out->width = crtc->width;
+    out->height = crtc->height;
+    int flipped = (crtc->rotation & (RR_Rotate_180 | RR_Rotate_270)) != 0;
+    out->orientation = love_orientation(out->width, out->height, flipped);
+    snprintf(out->name, sizeof out->name, "%.*s", info.output->nameLen,
+             info.output->name);
+  } else if (display && !index) {
+    out->x = 0;
+    out->y = 0;
+    out->x = out->y = 0;
+    love_window_desktop_size(&out->width, &out->height);
+    out->orientation = DISPLAY_UNKNOWN;
+    snprintf(out->name, sizeof out->name, "%s", DisplayString(display));
+    found = 1;
+  }
+  release_display(&info);
+  return found;
+}
+
+int love_platform_modes(int index, LoveDisplayMode **out) {
+  X11Display info = {0};
+  scan_displays(index, &info);
+  int count = 0;
+  if (info.output && info.crtc) {
+    *out = calloc((size_t)info.output->nmode, sizeof **out);
+    for (int i = 0; *out && i < info.resources->nmode; i++) {
+      XRRModeInfo *mode = &info.resources->modes[i];
+      for (int j = 0; j < info.output->nmode; j++) {
+        if (info.output->modes[j] != mode->id) {
+          continue;
+        }
+        int rotate = info.crtc->rotation & (RR_Rotate_90 | RR_Rotate_270);
+        int width = rotate ? mode->height : mode->width;
+        int height = rotate ? mode->width : mode->height;
+        int k = 0;
+        while (k < count && ((*out)[k].width != width || (*out)[k].height != height)) {
+          k++;
+        }
+        if (k == count) {
+          (*out)[count++] = (LoveDisplayMode){width, height};
+        }
+        break;
+      }
+    }
+  }
+  if (!info.output && !index && display && (*out = malloc(sizeof **out))) {
+    love_window_desktop_size(&(*out)->width, &(*out)->height);
+    count = 1;
+  }
+  release_display(&info);
+  return count;
+}
+
+static int has_wm_state(const char *state) {
+  Atom property = XInternAtom(display, "_NET_WM_STATE", False);
+  Atom sought = XInternAtom(display, state, False), type;
+  unsigned long count, remaining;
+  unsigned char *data = NULL;
+  int format, found = 0;
+  if (XGetWindowProperty(display, window, property, 0, 64, False, XA_ATOM, &type,
+                         &format, &count, &remaining, &data) == Success &&
+      data && format == 32) {
+    const Atom *states = (const Atom *)data;
+    for (unsigned long i = 0; i < count; i++) {
+      found |= states[i] == sought;
+    }
+  }
+  if (data) {
+    XFree(data);
+  }
+  return found;
+}
+
+int love_platform_get_state(int state) {
+  if (state == WINDOW_SLEEP_ENABLED) {
+    return !inhibit_sleep;
+  }
+  if (!open) {
+    return 0;
+  }
+  switch (state) {
+  case WINDOW_MOUSE_FOCUS: {
+    Window root, child;
+    int rx, ry, x, y;
+    unsigned mask;
+    return visible &&
+           XQueryPointer(display, window, &root, &child, &rx, &ry, &x, &y, &mask) &&
+           x >= 0 && x < window_width && y >= 0 && y < window_height;
+  }
+  case WINDOW_VISIBLE: {
+    XWindowAttributes attr;
+    return XGetWindowAttributes(display, window, &attr) && attr.map_state == IsViewable;
+  }
+  case WINDOW_MAXIMIZED:
+    return has_wm_state("_NET_WM_STATE_MAXIMIZED_HORZ") &&
+           has_wm_state("_NET_WM_STATE_MAXIMIZED_VERT");
+  case WINDOW_MINIMIZED:
+    return minimized || has_wm_state("_NET_WM_STATE_HIDDEN");
+  default:
+    return 0;
+  }
+}
+
+int love_platform_set_state(int action, int value) {
+  if (action == WINDOW_SLEEP && display) {
+    if (!value && !inhibit_sleep) {
+      XGetScreenSaver(display, &saver_timeout, &saver_interval, &saver_blanking,
+                      &saver_exposure);
+      XSetScreenSaver(display, 0, saver_interval, saver_blanking, saver_exposure);
+      XResetScreenSaver(display);
+      inhibit_sleep = 1;
+    } else if (value && inhibit_sleep) {
+      XSetScreenSaver(display, saver_timeout, saver_interval, saver_blanking,
+                      saver_exposure);
+      inhibit_sleep = 0;
+    }
+    XFlush(display);
+    return 1;
+  }
+  if (!open) {
+    return 0;
+  }
+  switch (action) {
+  case WINDOW_MAXIMIZE:
+  case WINDOW_RESTORE:
+    wm_state(action == WINDOW_MAXIMIZE, "_NET_WM_STATE_MAXIMIZED_HORZ",
+             "_NET_WM_STATE_MAXIMIZED_VERT");
+    if (action == WINDOW_RESTORE) {
+      XMapRaised(display, window);
+      XFlush(display);
+    }
+    return 1;
+  case WINDOW_MINIMIZE:
+    return XIconifyWindow(display, window, DefaultScreen(display));
+  case WINDOW_ATTENTION: {
+    Window input;
+    int revert;
+    XGetInputFocus(display, &input, &revert);
+    if (input == window) {
+      return 1;
+    }
+    int ok = set_urgency(1);
+    if (ok && !value) {
+      attention_deadline = love_time() + 1;
+    }
+    return ok;
+  }
+  case WINDOW_VSYNC:
+    return value >= 0 && eglSwapInterval(egl_display, value);
+  default:
+    return 0;
+  }
+}
+
+int love_platform_get_position(int *x, int *y) {
+  if (!display || !window) {
+    *x = *y = 0;
+    return 0;
+  }
+  Window child;
+  XTranslateCoordinates(display, window, DefaultRootWindow(display), 0, 0, x, y,
+                        &child);
+  Atom type;
+  int format;
+  unsigned long length, remaining;
+  unsigned char *data = NULL;
+  Atom extents = XInternAtom(display, "_NET_FRAME_EXTENTS", False);
+  if (XGetWindowProperty(display, window, extents, 0, 4, False, XA_CARDINAL, &type,
+                         &format, &length, &remaining, &data) == Success &&
+      data && format == 32 && length == 4) {
+    const unsigned long *borders = (const unsigned long *)data;
+    *x -= (int)borders[0];
+    *y -= (int)borders[2];
+  }
+  if (data) {
+    XFree(data);
+  }
+  int count = love_platform_display_count();
+  int index = 0;
+  LoveDisplay monitor;
+  for (int i = 0; i < count; i++) {
+    if (love_platform_display(i, &monitor) && *x >= monitor.x && *y >= monitor.y &&
+        *x < monitor.x + monitor.width && *y < monitor.y + monitor.height) {
+      *x -= monitor.x;
+      *y -= monitor.y;
+      index = i;
+      break;
+    }
+  }
+  return index;
+}
+
+void love_platform_move(int x, int y, int index) {
+  LoveDisplay monitor;
+  if (open && love_platform_display(index, &monitor)) {
+    XMoveWindow(display, window, monitor.x + x, monitor.y + y);
+    XSync(display, False);
+  }
+}
+
+int love_platform_warp(int x, int y) {
+  if (!open) {
+    return 0;
+  }
+  if (!pointer_relative) {
+    XWarpPointer(display, None, window, 0, 0, 0, 0, x, y);
+    XFlush(display);
+  }
+  return 1;
+}
+
+static unsigned long rgba_argb(const unsigned char *rgba) {
+  return (unsigned long)rgba[3] << 24 | (unsigned long)rgba[0] << 16 |
+         (unsigned long)rgba[1] << 8 | rgba[2];
+}
+
+int love_platform_icon(const LoveImageData *data) {
+  size_t count = (size_t)data->width * data->height;
+  if (!open || count > (size_t)XMaxRequestSize(display) - 16 || count > INT_MAX - 2) {
+    return 0;
+  }
+  unsigned long *pixels = malloc((2 + count) * sizeof *pixels);
+  if (!pixels) {
+    return 0;
+  }
+  pixels[0] = data->width;
+  pixels[1] = data->height;
+  for (size_t i = 0; i < count; i++) {
+    pixels[i + 2] = rgba_argb(data->pixels + 4 * i);
+  }
+  XChangeProperty(display, window, XInternAtom(display, "_NET_WM_ICON", False),
+                  XA_CARDINAL, 32, PropModeReplace, (unsigned char *)pixels,
+                  (int)count + 2);
+  free(pixels);
+  XFlush(display);
+  return 1;
+}
+
+int love_platform_cursor(const LoveImageData *data, int x, int y) {
+  if (!open) {
+    return 0;
+  }
+  XcursorImage *image = XcursorImageCreate(data->width, data->height);
+  if (!image) {
+    return 0;
+  }
+  image->xhot = x;
+  image->yhot = y;
+  for (size_t i = 0; i < (size_t)data->width * data->height; i++) {
+    const unsigned char *p = data->pixels + i * 4;
+    unsigned char pm[] = {p[0] * p[3] / 255, p[1] * p[3] / 255, p[2] * p[3] / 255,
+                          p[3]};
+    image->pixels[i] = rgba_argb(pm);
+  }
+  Cursor loaded = XcursorImageLoadCursor(display, image);
+  XcursorImageDestroy(image);
+  if (!loaded) {
+    return 0;
+  }
+  if (custom_cursor) {
+    XFreeCursor(display, custom_cursor);
+  }
+  custom_cursor = loaded;
+  apply_cursor();
+  return 1;
+}
+
+#include "window_x11_dialog.h"

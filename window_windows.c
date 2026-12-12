@@ -1,8 +1,9 @@
-#include "love.h"
+#include "window_platform.h"
 #include "platform/windows/host.h"
 
 #include <GL/gl.h>
 #include <GL/wglext.h>
+#include <commctrl.h>
 #include <imm.h>
 #include <windowsx.h>
 #include <stdio.h>
@@ -14,13 +15,17 @@ static HWND window;
 static HDC display;
 static HGLRC context;
 static HCURSOR cursor;
+static HCURSOR custom_cursor;
+static HICON window_icon;
 static WINDOWPLACEMENT placement = {.length = sizeof placement};
 static int window_width, window_height, fullscreen, focused, mouse_inside;
 static int pointer_grabbed, pointer_relative, cursor_visible = 1, text_enabled = 1;
 static int close_requested;
+static int display_sleep_inhibited, was_visible;
 static WCHAR high_surrogate;
 static ZxRuntime *dispatch_runtime;
 static PFNWGLSWAPINTERVALEXTPROC swap_interval;
+static WCHAR exclusive_display[CCHDEVICENAME];
 
 static DWORD window_style(const LoveSettings *s) {
   return s->borderless  ? WS_POPUP
@@ -86,6 +91,10 @@ void love_window_set_cursor(int system) {
   cursor = LoadCursorW(NULL, MAKEINTRESOURCEW(cursors[system]));
   if (mouse_inside && cursor_visible) {
     SetCursor(cursor);
+  }
+  if (custom_cursor) {
+    DestroyCursor(custom_cursor);
+    custom_cursor = NULL;
   }
 }
 
@@ -241,6 +250,37 @@ static void button_event(ZxRuntime *r, UINT event, WPARAM state, LPARAM position
   love_event_push(r, down ? "mousepressed" : "mousereleased", args, 5);
 }
 
+static void touch_input(ZxRuntime *r, HWND hwnd, UINT count, HTOUCHINPUT handle) {
+  TOUCHINPUT *input = r && count ? calloc(count, sizeof *input) : NULL;
+  if (input && GetTouchInputInfo(handle, count, input, sizeof *input)) {
+    for (UINT i = 0; i < count; i++) {
+      TOUCHINPUT *event = &input[i];
+      int32_t id = (int32_t)event->dwID;
+      int begin = event->dwFlags & TOUCHEVENTF_DOWN,
+          end = event->dwFlags & TOUCHEVENTF_UP;
+      POINT position = {0};
+      ClientToScreen(hwnd, &position);
+      double x = event->x / 100.0 - position.x, y = event->y / 100.0 - position.y;
+      LoveTouch *point = begin ? love_touch_begin(id, x, y) : love_touch_find(id);
+      if (point) {
+        double dx = x - point->x, dy = y - point->y;
+        point->x = x;
+        point->y = y;
+        if (end) {
+          point->used = 0;
+        }
+        love_touch_event(r,
+                         begin ? "touchpressed"
+                         : end ? "touchreleased"
+                               : "touchmoved",
+                         id, x, y, dx, dy, 1);
+      }
+    }
+  }
+  CloseTouchInputHandle(handle);
+  free(input);
+}
+
 static LRESULT CALLBACK window_event(HWND hwnd, UINT event, WPARAM a, LPARAM b) {
   if (event == WM_CLOSE) {
     close_requested = 1;
@@ -259,6 +299,10 @@ static LRESULT CALLBACK window_event(HWND hwnd, UINT event, WPARAM a, LPARAM b) 
     return TRUE;
   }
   ZxRuntime *r = dispatch_runtime;
+  if (event == WM_TOUCH) {
+    touch_input(r, hwnd, LOWORD(a), (HTOUCHINPUT)b);
+    return 0;
+  }
   if (!r) {
     return DefWindowProcW(hwnd, event, a, b);
   }
@@ -429,10 +473,12 @@ int love_window_open(const LoveSettings *s) {
   swap_interval = (PFNWGLSWAPINTERVALEXTPROC)(void (*)(void))wglGetProcAddress(
       "wglSwapIntervalEXT");
   if (swap_interval) {
-    swap_interval(s->vsync ? 1 : 0);
+    swap_interval(s->vsync);
   }
   love_window_set_cursor(-1);
+  RegisterTouchWindow(window, 0);
   ShowWindow(window, SW_SHOW);
+  was_visible = 1;
   if (s->fullscreen) {
     love_window_set_fullscreen(1);
   }
@@ -441,6 +487,13 @@ int love_window_open(const LoveSettings *s) {
 }
 
 void love_window_close(void) {
+  if (exclusive_display[0]) {
+    ChangeDisplaySettingsExW(exclusive_display, NULL, NULL, 0, NULL);
+    exclusive_display[0] = 0;
+  }
+  if (display_sleep_inhibited) {
+    love_platform_set_state(WINDOW_SLEEP, 1);
+  }
   if (pointer_relative || pointer_grabbed) {
     ClipCursor(NULL);
   }
@@ -450,10 +503,20 @@ void love_window_close(void) {
     context = NULL;
   }
   if (window) {
+    UnregisterTouchWindow(window);
     ReleaseDC(window, display);
     DestroyWindow(window);
     window = NULL;
   }
+  if (custom_cursor) {
+    DestroyCursor(custom_cursor);
+  }
+  if (window_icon) {
+    DestroyIcon(window_icon);
+  }
+  custom_cursor = NULL;
+  window_icon = NULL;
+  memset(love_touches, 0, sizeof love_touches);
   swap_interval = NULL;
   display = NULL;
   fullscreen = focused = mouse_inside = close_requested = 0;
@@ -498,7 +561,7 @@ void love_window_set_size(int width, int height, const LoveSettings *s) {
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   }
   if (swap_interval) {
-    swap_interval(s->vsync ? 1 : 0);
+    swap_interval(s->vsync);
   }
 }
 
@@ -517,6 +580,12 @@ void love_window_pump(ZxRuntime *r) {
   if (close_requested) {
     close_requested = 0;
     love_event_push(r, "quit", NULL, 0);
+  }
+  int visible = love_platform_get_state(WINDOW_VISIBLE);
+  if (visible != was_visible) {
+    was_visible = visible;
+    ZxValue value = zx_boolean(visible);
+    love_event_push(r, "visible", &value, 1);
   }
   int active = love_window_has_focus();
   if (active != focused) {
@@ -545,8 +614,30 @@ void love_window_pump(ZxRuntime *r) {
 }
 
 int love_window_set_fullscreen(int enabled) {
-  if (!window || fullscreen == enabled) {
-    return window != NULL;
+  if (!window) {
+    return 0;
+  }
+  int exclusive = enabled && love_settings.fullscreen_exclusive;
+  if (exclusive_display[0] && !exclusive) {
+    ChangeDisplaySettingsExW(exclusive_display, NULL, NULL, 0, NULL);
+    exclusive_display[0] = 0;
+  }
+  if (exclusive) {
+    MONITORINFOEXW monitor = {.cbSize = sizeof monitor};
+    DEVMODEW selected = {.dmSize = sizeof selected,
+                         .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT,
+                         .dmPelsWidth = love_settings.width,
+                         .dmPelsHeight = love_settings.height};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                         (MONITORINFO *)&monitor) ||
+        ChangeDisplaySettingsExW(monitor.szDevice, &selected, NULL, CDS_FULLSCREEN,
+                                 NULL) != DISP_CHANGE_SUCCESSFUL) {
+      return 0;
+    }
+    wcsncpy(exclusive_display, monitor.szDevice, CCHDEVICENAME - 1);
+  }
+  if (fullscreen == enabled) {
+    return 1;
   }
   if (enabled) {
     MONITORINFO monitor = {.cbSize = sizeof monitor};
@@ -579,12 +670,7 @@ void love_window_desktop_size(int *width, int *height) {
   *height = GetSystemMetrics(SM_CYSCREEN);
 }
 
-void love_window_message_box(const char *title, const char *message) {
-  WCHAR *caption = zx_windows_wide(title), *text = zx_windows_wide(message);
-  MessageBoxW(window, text, caption, MB_OK | MB_ICONINFORMATION);
-  free(text);
-  free(caption);
-}
+#include "window_windows_platform.h"
 
 void love_window_text_input(int enabled) {
   text_enabled = enabled;

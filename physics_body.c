@@ -1178,7 +1178,26 @@ const LoveFunction world_methods[] = {ENTRY(destroy, world_destroy),
                                       ENTRY(queryBoundingBox, query_box),
                                       ENTRY(rayCast, query_ray),
                                       END_METHODS};
-const LoveFunction love_dynamics_functions[] = {{"physics", "newWorld", new_world},
-                                                {"physics", "newBody", new_body},
-                                                {"physics", "newFixture", new_fixture},
-                                                END_METHODS};
+
+LOVE_NATIVE(distance_between) {
+  Fixture *a = FIXTURE(), *b = live(args, n, 1, &fixture_class);
+  ZpVec x, y;
+  double d = zp_distance(love_shape(a->shape), a->body->state.pose,
+                         love_shape(b->shape), b->body->state.pose, &x, &y);
+  if (d < 0) {
+    zx_error("Invalid fixture geometry");
+  }
+  double units = UNITS;
+  return love_values(r,
+                     (ZxValue[]){zx_number(d * units), zx_number(x.x * units),
+                                 zx_number(x.y * units), zx_number(y.x * units),
+                                 zx_number(y.y * units)},
+                     5);
+}
+
+const LoveFunction love_dynamics_functions[] = {
+    {"physics", "getDistance", distance_between},
+    {"physics", "newWorld", new_world},
+    {"physics", "newBody", new_body},
+    {"physics", "newFixture", new_fixture},
+    END_METHODS};

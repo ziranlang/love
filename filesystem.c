@@ -1,5 +1,7 @@
 #include "love.h"
 #include "file.h"
+#include "../zip/archive.h"
+#include "zx/lua_ops.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -135,11 +137,19 @@ static int fused_path(char path[PATH_MAX]) {
 
 enum { MAX_DIRECTORY_MOUNTS = 16 };
 
-static struct {
+static int symlinks_enabled;
+static char source_override[PATH_MAX];
+
+typedef struct {
+  ZiranZipArchive archive;
+  unsigned char *bytes;
+  char key[PATH_MAX];
   char directory[PATH_MAX];
   char point[PATH_MAX];
   int append;
-} mounts[MAX_DIRECTORY_MOUNTS];
+} Mount;
+
+static Mount mounts[MAX_DIRECTORY_MOUNTS];
 
 static size_t mount_count;
 
@@ -167,6 +177,9 @@ static const char *app_data(void) {
 }
 
 const char *love_source_directory(void) {
+  if (source_override[0]) {
+    return source_override;
+  }
 #ifdef _WIN32
   static char source[4096];
   if (!source[0]) {
@@ -418,6 +431,84 @@ static unsigned char *read_whole(const char *path, size_t *length) {
   return bytes;
 }
 
+static Mount *archive_path(size_t index, const char *path, const char **relative) {
+  if (index == mount_count || index == mount_count + 1) {
+    return NULL;
+  }
+  int append = index > mount_count;
+  Mount *m = mounts + (append ? index - mount_count - 2 : index);
+  if (!m->bytes || m->append != append) {
+    return NULL;
+  }
+  size_t n = strlen(m->point);
+  if (n && (strncmp(path, m->point, n) || (path[n] && path[n] != '/'))) {
+    return NULL;
+  }
+  *relative = path + n;
+  if (**relative == '/') {
+    (*relative)++;
+  }
+  return m;
+}
+
+static int archive_lookup(Mount *m, const char *relative, struct stat *status,
+                          size_t *entry) {
+  size_t n = strlen(relative);
+  memset(status, 0, sizeof *status);
+  status->st_mode = S_IFDIR;
+  if (!n) {
+    return 1;
+  }
+  for (size_t i = 0; i < m->archive.count; i++) {
+    ZiranZipEntry *e = m->archive.entries + i;
+    if (strncmp(e->name, relative, n)) {
+      continue;
+    }
+    if (e->name[n] == '/') {
+      return 1;
+    }
+    if (!e->name[n]) {
+      *entry = i;
+      status->st_mode = e->directory ? S_IFDIR : S_IFREG;
+      status->st_size = e->size;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int allow_links(const char *base, const char *path) {
+#ifndef _WIN32
+  if (!symlinks_enabled) {
+    char full[PATH_MAX];
+    int n = snprintf(full, sizeof full, "%s/%s", base, path);
+    if (n < 0 || (size_t)n >= sizeof full) {
+      return 0;
+    }
+    for (char *at = full + strlen(base) + 1;; at++) {
+      if (*at && *at != '/') {
+        continue;
+      }
+      char saved = *at;
+      *at = 0;
+      struct stat st;
+      int link = !lstat(full, &st) && S_ISLNK(st.st_mode);
+      *at = saved;
+      if (link) {
+        return 0;
+      }
+      if (!saved) {
+        break;
+      }
+    }
+  }
+#else
+  (void)base;
+  (void)path;
+#endif
+  return 1;
+}
+
 static int search_path(size_t index, const char *path, char out[PATH_MAX]) {
 #ifndef __ANDROID__
   if (index == mount_count + 1 && love_fused()) {
@@ -431,11 +522,14 @@ static int search_path(size_t index, const char *path, char out[PATH_MAX]) {
 #endif
   if (index == mount_count || index == mount_count + 1) {
     const char *base = index == mount_count ? save_root() : love_source_directory();
+    if (!allow_links(base, path)) {
+      return 0;
+    }
     full_path(out, PATH_MAX, base, path);
     return 1;
   }
   size_t mount = index < mount_count ? index : index - mount_count - 2;
-  if (mounts[mount].append != (index >= mount_count + 2)) {
+  if (mounts[mount].bytes || mounts[mount].append != (index >= mount_count + 2)) {
     return 0;
   }
   const char *base = mounts[mount].directory;
@@ -446,6 +540,9 @@ static int search_path(size_t index, const char *path, char out[PATH_MAX]) {
     return 0;
   }
   const char *relative = path + prefix;
+  if (!allow_links(base, relative)) {
+    return 0;
+  }
   char joined[PATH_MAX];
   int length = snprintf(joined, sizeof joined, "%s/%s", base, relative);
   if (length < 0 || (size_t)length >= sizeof joined || !path_canonical(joined, out)) {
@@ -462,6 +559,19 @@ unsigned char *love_read_file(const char *path, size_t *length) {
   }
   for (size_t i = 0; i < mount_count * 2 + 2; i++) {
     char full[PATH_MAX];
+    const char *relative;
+    Mount *m = archive_path(i, path, &relative);
+    if (m) {
+      size_t entry = 0;
+      struct stat st;
+      if (archive_lookup(m, relative, &st, &entry) && S_ISREG(st.st_mode)) {
+        if (length) {
+          *length = st.st_size;
+        }
+        return ziran_zip_read(&m->archive, entry);
+      }
+      continue;
+    }
     unsigned char *bytes = NULL;
 #ifndef __ANDROID__
     if (i == mount_count + 1 && love_fused()) {
@@ -510,6 +620,16 @@ static int locate_in(const char *path, char *out, size_t size, struct stat *stat
       return 1;
     }
 #endif
+    const char *relative;
+    Mount *m = archive_path(i, path, &relative);
+    size_t entry;
+    if (m && archive_lookup(m, relative, status, &entry)) {
+      if (directory) {
+        *directory = m->key;
+      }
+      snprintf(out, size, "zip:%s", path);
+      return 1;
+    }
     if (search_path(i, path, full) && !path_stat(full, status)) {
       if (directory) {
         if (i == mount_count || i == mount_count + 1) {
@@ -548,7 +668,8 @@ FILE *love_open_read(const char *name, unsigned char **entry, size_t *length) {
   if (!locate(name, full, sizeof full, &status) || !S_ISREG(status.st_mode)) {
     return NULL;
   }
-  if (!strncmp(full, "fused:", 6) || !strncmp(full, "asset:", 6)) {
+  if (!strncmp(full, "zip:", 4) || !strncmp(full, "fused:", 6) ||
+      !strncmp(full, "asset:", 6)) {
     *entry = love_read_file(name, length);
     return NULL;
   }
@@ -594,9 +715,21 @@ LOVE_NATIVE(get_info) {
     free(filter);
     return zx_void();
   }
-  const char *type = S_ISDIR(status.st_mode)   ? "directory"
-                     : S_ISREG(status.st_mode) ? "file"
-                                               : "other";
+#ifndef _WIN32
+  if (symlinks_enabled && found) {
+    struct stat link;
+    if (!lstat(full, &link) && S_ISLNK(link.st_mode)) {
+      status = link;
+    }
+  }
+#endif
+  const char *type =
+#ifndef _WIN32
+      S_ISLNK(status.st_mode) ? "symlink" :
+#endif
+      S_ISDIR(status.st_mode)   ? "directory"
+      : S_ISREG(status.st_mode) ? "file"
+                                : "other";
   ZxValue info = love_argument(args, n, filter ? 2 : 1);
   int match = !filter || !strcmp(filter, type);
   free(filter);
@@ -895,6 +1028,20 @@ LOVE_NATIVE(get_directory_items) {
       love_fused_items(path, add_item, &list);
     }
 #endif
+    const char *relative;
+    Mount *m = archive_path(i, path, &relative);
+    if (m) {
+      size_t len = strlen(relative);
+      for (size_t j = 0; j < m->archive.count; j++) {
+        const char *key = m->archive.entries[j].name;
+        if (len && (strncmp(key, relative, len) || key[len] != '/')) {
+          continue;
+        }
+        key += len + (len != 0);
+        add_item(&list, key, strcspn(key, "/"));
+      }
+      continue;
+    }
     if (!search_path(i, path, full)) {
       continue;
     }
@@ -1050,6 +1197,7 @@ LOVE_NATIVE(mount_full_path) {
     }
   }
   if (ok) {
+    mounts[mount_count] = (Mount){0};
     strcpy(mounts[mount_count].directory, resolved);
     strcpy(mounts[mount_count].point, target);
     mounts[mount_count].append = love_boolean(args, n, 3, 0);
@@ -1068,7 +1216,7 @@ LOVE_NATIVE(unmount_full_path) {
   int ok = path_canonical(path, resolved) != NULL;
   const char *directory = ok ? resolved : path;
   for (size_t i = 0; i < mount_count; i++) {
-    if (!strcmp(mounts[i].directory, directory)) {
+    if (!mounts[i].bytes && !strcmp(mounts[i].directory, directory)) {
       memmove(&mounts[i], &mounts[i + 1], (mount_count - i - 1) * sizeof mounts[0]);
       mount_count--;
       free(path);
@@ -1109,7 +1257,186 @@ LOVE_NATIVE(is_fused) {
 #endif
 }
 
+LOVE_NATIVE(mount_virtual) {
+  size_t length = 0;
+  const uint8_t *data = love_data_bytes(love_argument(args, n, 0), &length);
+  size_t offset = data ? 1 : 0;
+  char *key = love_string(r, args, n, offset, NULL, "mount"),
+       *point = love_string(r, args, n, offset + 1, NULL, "mount");
+  if (!strcmp(point, "/")) {
+    *point = 0;
+  }
+  int ok = mount_count < MAX_DIRECTORY_MOUNTS && safe(key) && strlen(key) < PATH_MAX &&
+           strlen(point) < PATH_MAX && (!*point || safe(point));
+  for (size_t i = 0; ok && i < mount_count; i++) {
+    if (!strcmp(mounts[i].key, key)) {
+      ok = 0;
+    }
+  }
+  if (ok) {
+    Mount *m = mounts + mount_count;
+    *m = (Mount){0};
+    struct stat st;
+    char full[PATH_MAX];
+    if (!data && locate(key, full, sizeof full, &st) && S_ISDIR(st.st_mode)) {
+      ok = path_canonical(full, m->directory) != NULL;
+    } else {
+      if (data) {
+        m->bytes = malloc(length ? length : 1);
+        if (m->bytes) {
+          memcpy(m->bytes, data, length);
+        }
+      } else {
+        m->bytes = love_read_file(key, &length);
+      }
+      ok = m->bytes && ziran_zip_parse(&m->archive, m->bytes, length);
+      if (!ok) {
+        ziran_zip_clear(&m->archive);
+        free(m->bytes);
+        *m = (Mount){0};
+      }
+    }
+    if (ok) {
+      strcpy(m->key, key);
+      strcpy(m->point, point);
+      m->append = love_boolean(args, n, offset + 2, 0);
+      mount_count++;
+    }
+  }
+  free(key);
+  free(point);
+  return zx_boolean(ok);
+}
+
+LOVE_NATIVE(unmount_virtual) {
+  char *key = love_string(r, args, n, 0, NULL, "unmount");
+  int ok = 0;
+  for (size_t i = 0; *key && i < mount_count; i++) {
+    if (!strcmp(mounts[i].key, key)) {
+      Mount *m = mounts + i;
+      ziran_zip_clear(&m->archive);
+      free(m->bytes);
+      memmove(m, m + 1, (mount_count - i - 1) * sizeof *m);
+      mount_count--;
+      ok = 1;
+      break;
+    }
+  }
+  free(key);
+  return zx_boolean(ok);
+}
+
+LOVE_NATIVE(get_links) {
+  return zx_boolean(symlinks_enabled);
+}
+
+LOVE_NATIVE(set_links) {
+  if (!n || args[0].type != ZX_BOOLEAN) {
+    zx_error("Expected boolean");
+  }
+  symlinks_enabled = zx_lua_truth(args[0]);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(set_source_path) {
+  char *path = love_string(r, args, n, 0, NULL, "setSource");
+  char resolved[PATH_MAX];
+  struct stat st;
+  int ok = path_canonical(path, resolved) && !path_stat(resolved, &st) &&
+           S_ISDIR(st.st_mode);
+  if (ok) {
+    strcpy(source_override, resolved);
+  }
+  free(path);
+  return zx_boolean(ok);
+}
+
+LOVE_NATIVE(init_filesystem) {
+  char *name = love_string(r, args, n, 0, NULL, "init");
+  if (!*name) {
+    free(name);
+    zx_error("Expected executable path");
+  }
+  free(name);
+  love_set_registry(r, "love.filesystem.executable", args[0]);
+  save_root();
+  return love_nothing(r);
+}
+
+static ZxValue package_path(ZxRuntime *r, const char *field, ZxValue value) {
+  ZxValue package = love_field(r, zx_lua_globals(r), "package");
+  if (package.type != ZX_TABLE) {
+    zx_error("Lua package library unavailable");
+  }
+  if (value.type != ZX_VOID) {
+    if (value.type != ZX_STRING) {
+      zx_error("Expected path string");
+    }
+    zx_table_set(r, package, love_text(r, field), value);
+    return love_nothing(r);
+  }
+  return love_field(r, package, field);
+}
+
+LOVE_NATIVE(require_path) {
+  return package_path(r, "path", zx_void());
+}
+
+LOVE_NATIVE(c_require_path) {
+  return package_path(r, "cpath", zx_void());
+}
+
+LOVE_NATIVE(set_require_path) {
+  if (!n) {
+    zx_error("Expected path");
+  }
+  return package_path(r, "path", args[0]);
+}
+
+LOVE_NATIVE(set_c_require_path) {
+  if (!n) {
+    zx_error("Expected path");
+  }
+  return package_path(r, "cpath", args[0]);
+}
+
+ZxValue love_compile_chunk(ZxRuntime *r, const char *data, size_t length,
+                           const char *name) {
+  ZxValue loader = love_field(r, zx_lua_globals(r), "loadstring");
+  if (loader.type != ZX_FUNCTION) {
+    zx_error("Lua compiler unavailable");
+  }
+  return zx_lua_call(r, ZX_LUA_KEEP, loader,
+                     (ZxValue[]){zx_lua_string(r, data, length), love_text(r, name)},
+                     2);
+}
+
+LOVE_NATIVE(load_chunk) {
+  char *name = love_string(r, args, n, 0, NULL, "load");
+  size_t size;
+  uint8_t *data = love_read_file(name, &size);
+  if (!data) {
+    free(name);
+    return love_file_error(r, "Unable to read Lua file");
+  }
+  ZxValue result = love_compile_chunk(r, (char *)data, size, name);
+  free(data);
+  free(name);
+  return result;
+}
+
 const LoveFunction love_filesystem_functions[] = {
+    {"filesystem", "mount", mount_virtual},
+    {"filesystem", "unmount", unmount_virtual},
+    {"filesystem", "init", init_filesystem},
+    {"filesystem", "load", load_chunk},
+    {"filesystem", "setSource", set_source_path},
+    {"filesystem", "areSymlinksEnabled", get_links},
+    {"filesystem", "setSymlinksEnabled", set_links},
+    {"filesystem", "getRequirePath", require_path},
+    {"filesystem", "getCRequirePath", c_require_path},
+    {"filesystem", "setRequirePath", set_require_path},
+    {"filesystem", "setCRequirePath", set_c_require_path},
     {"filesystem", "getInfo", get_info},
     {"filesystem", "exists", exists},
     {"filesystem", "isDirectory", is_directory},

@@ -13,30 +13,44 @@
     }
   },
   "dependencies": {
-    "ziran/audio": "5b54b0612d77cebc175a2a2c4ac8e499222e3445",
-    "ziran/host": "32610904aa4c9768dc6b66f5831da312c4396a56",
-    "ziran/math": "621d501583677dc2d356dd67c78e506dc5ee5e20"
+    "ziran/audio": "8c894f155a9fb10454ccbb653c54ef065e7e21d3",
+    "ziran/bytes": "0886d9a8bfe23f20ee2cdc208f69f264ac8462d8",
+    "ziran/crypto": "bd9b9632fb496d56ea3d3450482178903a7fe535",
+    "ziran/files": "bbd41d80e7a515b2463c15860e89d2ad268708e9",
+    "ziran/host": "f5316f787fccd628b9b097276ca3917a27f82851",
+    "ziran/math": "537fcff081a020ded5c210dc7555707594384be9",
+    "ziran/raster": "e0bb50e3aa6467f7609849dd4cd59d1b658a6f46",
+    "ziran/zip": "cdfe05df7b676158fd513cfa6856554ef95b5ece"
   },
   "hosts": {
     "native": "native.json",
     "include": [
+      "assets/fonts/LICENSE-Vera.txt",
+      "assets/fonts/README.md",
+      "assets/fonts/Vera.ttf",
+      "assets/fonts/VeraMono.ttf",
+      "bitmap_loader.h",
       "clipboard_x11.h",
       "compressed.h",
       "file.h",
       "fused.h",
+      "joystick.h",
+      "keyboard_state.h",
       "love.h",
+      "love_ui.h",
       "physics_bridge.h",
       "physics_objects.h",
-      "keyboard_state.h",
-      "love_ui.h",
-      "sound.h",
+      "pixel_gl.h",
       "raster.h",
+      "shader_gl.h",
+      "sound.h",
       "stroke.h",
+      "texture_gl.h",
       "vendor/stb_image.h",
       "vendor/stb_truetype.h",
-      "assets/fonts/Vera.ttf",
-      "assets/fonts/LICENSE-Vera.txt",
-      "assets/fonts/README.md"
+      "window_platform.h",
+      "window_windows_platform.h",
+      "window_x11_dialog.h"
     ]
   }
 }

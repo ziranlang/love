@@ -52,25 +52,38 @@ protected Lua errors.
 
 Fullscreen and clipboard access are subject to browser permissions and user gestures.
 
-## Implemented
+## API highlights
 
 | Module | Functions |
 | --- | --- |
 | `love` | `load`, `update`, `draw`, `quit`, `keypressed`, `keyreleased`, `textinput`, `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, `focus`, `mousefocus` callbacks; `love.conf`; custom `love.run`; `getVersion` |
 | `graphics` | `setColor`, `setBackgroundColor`, `clear`, `present`, `origin`, `translate`, `rotate`, `scale`, `shear`, `push`, `pop`, `transformPoint`, `inverseTransformPoint`, `setLineWidth`, `setPointSize`, `setBlendMode`, `setScissor`, `intersectScissor`, `getWidth`, `getHeight`, `getDimensions`, `setDefaultFilter`, `rectangle` (rounded), `circle`, `ellipse`, `arc`, `line`, `polygon`, `points`, `applyTransform`, `replaceTransform`, `getColorMask`, `setColorMask`, `getRendererInfo`, `getSystemLimits`, `newParticleSystem`, `draw` with particles and quads, `newImage`, `newQuad`, `newCanvas`, `setCanvas`, `newMesh` (editable vertices, maps, ranges, points, fan, strip and triangles), `newSpriteBatch`, `newText`, stencil actions, depth tests, winding and cull modes, `newFont` (without a file, the system sans-serif with missing glyphs from other system fonts), `setFont`, `setNewFont`, `getFont`, `print` and `printf` (coloredtext, wrapping, alignment) |
 | `image` | `newImageData` (RGBA8, including raw byte strings) with `getPixel`, `setPixel`, `getFormat`, `getSize`, `getString`, independent `clone`, callback-based `mapPixel` and clipped `paste` |
-| `window` | `setTitle`, `setMode`, `getMode`, `setFullscreen`, `getDimensions`, `getDesktopDimensions`, `hasFocus`, `close`, `getSafeArea` (the area the Android keyboard and system bars leave visible) |
+| `window` | Modes, displays and orientation, title and icon, focus, safe area, position, minimization, maximization, attention and message boxes |
+| `data` | Byte buffers, views, hashing, compression, encoding and binary packing |
+| `video` | Ogg Theora playback, indexed seeking and texture drawing on Linux and the browser |
+| `thread` | Compiled Lua workers, named and anonymous channels, acknowledgements, atomic operations and error events |
+| `touch` | Active contacts, positions, pressure and touch events |
 | `event` | `push`, `quit`, `poll`, `pump`, `wait`, `clear` |
 | `keyboard`, `mouse` | `isDown` and `isScancodeDown` validate the complete LÖVE 11.5 vocabularies, accept variadic names or one flat table, and track held keys by physical scancode; `setKeyRepeat`, `hasKeyRepeat`, `setTextInput`, `hasTextInput`; `getPosition`, `getX`, `getY`, `setVisible`, Linux system cursors through `isCursorSupported`, `getSystemCursor`, `setCursor`, and `getCursor`; `hasScreenKeyboard`, `showScreenKeyboard`, `hideScreenKeyboard` on Android and the browser; `setGrabbed`, `getGrabbed`, `isGrabSupported`, `setRelativeMode`, `getRelativeMode`, `isRelativeSupported` (the desktop keeps the pointer recentered, the browser uses pointer lock) |
 | `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
 | `filesystem` | `newFile`, `newFileData`, `read`, `write`, `append`, `getInfo`, `exists`, `isDirectory`, `isFile`, `getRealDirectory`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getIdentity`, `getSaveDirectory`, `getSource`, `getSourceBaseDirectory`, `getWorkingDirectory`, `getUserDirectory`, `getAppdataDirectory`, `isFused`, `flush`, `isReady` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `getRandomSeed`, `getRandomState`, `setRandomState`, `newTransform` (composition, inverse and matrix layouts), `newBezierCurve` (editable controls, evaluation, derivatives, segments and render subdivision), `noise`, `colorFromBytes`, `colorToBytes`, `isConvex`, `triangulate` (flattened triangle components), `gammaToLinear`, `linearToGamma` (with an optional base), `newRandom` returning a `Random` object with `random`, `randomNormal`, `setSeed`, `getSeed`, `getState` and `setState` |
-| `font` | TrueType rasterizers, glyph metrics and independent LA8 glyph bitmaps |
-| `joystick` | Set, retrieve, load and save SDL-style controller mappings |
+| `font` | TrueType rasterizers, hinting, BMFont and image fonts, glyph metrics, fallbacks and independent glyph bitmaps |
+| `joystick` | SDL and browser controller input, SDL-style mappings, virtual controllers, input events and vibration where supported |
 | `physics` | Worlds, rigid bodies, fixtures, contact callbacks, queries, eleven joint types, meter scale and circle, convex polygon, rectangle, edge and chain shapes. Query vertices, neighboring edges, transformed bounds, mass, inertia, point containment and ray intersections. |
 | `sound` | `newSoundData` and `newDecoder` for interleaved 8-bit and 16-bit PCM WAV. Supports channel access, block decoding, seeking and independent decoder copies. |
-| `audio` | `newSource` (static SoundData, WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
-| `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText`, `getClipboardText` and `hasClipboardText` (X11; the browser answers reads and queries with empty text or `false` when clipboard access is blocked) |
+| `audio` | Static, streaming and queued sources, playback control, positional sound, distance models, filters, effect buses and recording |
+| `system` | OS, processor count, locales, URLs, clipboard, vibration and power information |
+
+The renderer also supports shaders, multiple render targets, layered textures,
+instanced draws and screenshot callbacks. `ImageData:encode` writes PNG, BMP
+and TGA images, plus JPEG on Linux and the browser. ZIP archives and directories
+can be mounted on the virtual search path.
+
+`love.system.getPowerInfo()` queries the local host. Ziran also accepts a Linux
+power-supply uevent string as an optional argument to decode a separate device's
+power state, percentage and remaining time without changing the host reading.
 
 Files are read from the save directory (`~/.local/share/love/<identity>`)
 first and then from the game's folder; writes go to the save directory.
@@ -164,7 +177,11 @@ black.
 ## Reusable C interfaces
 
 `ziran/math` owns geometry, dynamics, collision detection, constraints and affine
-batch primitives. `ziran/host` owns controller mapping and input sampling.
+batch primitives. `ziran/host` owns controller mapping, input sampling,
+power-supply parsing and channel queues. `ziran/raster` handles font and image
+codecs and Theora streams. Binary layouts, compression and hashing live in
+`ziran/bytes`, `ziran/zip` and `ziran/crypto`. `ziran/audio` owns the mixer,
+listener, filters, effects and recording buffers.
 The compatibility layer handles pixel-to-metre conversion, runtime objects,
 callbacks and GPU submission. Include `raster.h` to extract glyphs from a
 TrueType face without initializing the window or a Lua runtime.
@@ -172,8 +189,14 @@ TrueType face without initializing the window or a Lua runtime.
 The solver resolves one contact point per convex pair. Bullet motion uses
 bounded substeps. Dense stacks and high-speed impacts can differ from Box2D.
 
-## Not implemented yet
+## Scope
 
-Ogg Vorbis and MP3 sounds, pitch, shaders, custom mesh formats, `love.thread`,
-physical joystick enumeration and polling, the Android clipboard
-and screenshots.
+The [coverage report](https://ziran-lang.org/coverage#love) tracks the pinned
+11.5 API inventory. An exercised entry can have additional variants. The
+measured hosts are Linux and Chromium. Canvas targets are 2D, editable image
+pixels use RGBA8, and screenshot destinations accept callbacks or filenames.
+Lua workers use cooperative fibers with separate environments and share the
+runtime. They do not execute CPU-intensive Lua code in parallel. Browser audio
+requires trusted activation and microphone permission for recording. The
+recording API currently exposes the default input. Each source can route a
+single filtered send to one of the shared effect buses.

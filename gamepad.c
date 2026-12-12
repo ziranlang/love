@@ -7,6 +7,7 @@
 typedef struct {
   ZxPadMapping *maps;
   size_t count, capacity;
+  unsigned next_id;
 } Database;
 
 static void release(void *p) {
@@ -177,7 +178,11 @@ LOVE_NATIVE(save_mappings) {
   return result;
 }
 
+#include "joystick.h"
 const LoveFunction love_gamepad_functions[] = {
+    {"joystick", "getJoysticks", pads_list},
+    {"joystick", "getJoystickCount", pads_count},
+    {"joystick", "newVirtualJoystick", new_virtual},
     {"joystick", "setGamepadMapping", set_mapping},
     {"joystick", "getGamepadMappingString", get_mapping},
     {"joystick", "loadGamepadMappings", load_mappings},

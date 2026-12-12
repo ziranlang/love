@@ -1,4 +1,5 @@
 #include "love.h"
+#include "power_supply.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -6,9 +7,12 @@
 #include "platform/windows/host.h"
 #include <shellapi.h>
 #else
+#include <dirent.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #endif
+#include <ctype.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -35,6 +39,20 @@ EM_JS(char *, browser_url_parameter, (const char *name), {
 });
 EM_JS(void, browser_vibrate, (double seconds), {
   if (navigator.vibrate) navigator.vibrate(Math.max(0, seconds * 1000));
+});
+EM_ASYNC_JS(int, browser_power, (double *percent, double *seconds, int present,
+    int charging, int charged, int discharging), {
+  if (!navigator.getBattery) return 0;
+  try {
+    const battery = await navigator.getBattery();
+    HEAPF64[percent / 8] = Math.round(battery.level * 100);
+    if (!battery.charging && Number.isFinite(battery.dischargingTime)) {
+      HEAPF64[seconds / 8] = battery.dischargingTime;
+    }
+    return present | (battery.charging ? (battery.level === 1 ? charged : charging) : discharging);
+  } catch (_) {
+    return 0;
+  }
 });
 // clang-format on
 #endif
@@ -81,33 +99,33 @@ LOVE_NATIVE(has_clipboard_text) {
 
 LOVE_NATIVE(open_url) {
   (void)self;
+  char *url = love_string(r, args, n, 0, NULL, "openURL");
+  const unsigned char *p = (const unsigned char *)url;
+  if (isalpha(*p)) {
+    do {
+      p++;
+    } while (isalnum(*p) || *p == '+' || *p == '-' || *p == '.');
+  }
+  if (*p != ':' || p == (const unsigned char *)url || !p[1]) {
+    free(url);
+    return zx_boolean(0);
+  }
 #ifdef __EMSCRIPTEN__
-  char *url = love_string(r, args, n, 0, NULL, "openURL");
   int ok = browser_open_url(url);
-  free(url);
-  return zx_boolean(ok);
 #elif defined(__ANDROID__)
-  char *url = love_string(r, args, n, 0, NULL, "openURL");
   int ok = love_android_open_url(url);
-  free(url);
-  return zx_boolean(ok);
 #elif defined(_WIN32)
-  char *url = love_string(r, args, n, 0, NULL, "openURL");
   WCHAR *wide = zx_windows_wide(url);
   int ok = wide &&
            (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) > 32;
   free(wide);
-  free(url);
-  return zx_boolean(ok);
 #else
-  char *url = love_string(r, args, n, 0, NULL, "openURL");
   char *argv[] = {"xdg-open", url, NULL};
   pid_t pid;
   int ok = posix_spawnp(&pid, "xdg-open", NULL, NULL, argv, environ) == 0;
+#endif
   free(url);
   return zx_boolean(ok);
-
-#endif
 }
 
 LOVE_NATIVE(get_preferred_locales) {
@@ -178,21 +196,119 @@ LOVE_NATIVE(get_url_parameter) {
   return value;
 }
 
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+static ZxPowerReading linux_power(void) {
+  DIR *devices = opendir("/sys/class/power_supply");
+  ZxPowerReading result = {0, -1, -1};
+  if (!devices) {
+    return result;
+  }
+  int batteries = 0, counted = 0, full = 0, incomplete = 0;
+  double capacities = 0, time = -1;
+  struct dirent *device;
+  while ((device = readdir(devices))) {
+    if (device->d_name[0] == '.') {
+      continue;
+    }
+    char path[512];
+    snprintf(path, sizeof path, "/sys/class/power_supply/%s/uevent", device->d_name);
+    FILE *file = fopen(path, "r");
+    if (!file) {
+      incomplete = 1;
+      continue;
+    }
+    char text[4096];
+    size_t length = fread(text, 1, sizeof text, file);
+    int valid = !ferror(file) && length < sizeof text;
+    fclose(file);
+    if (!valid) {
+      incomplete = 1;
+      continue;
+    }
+    ZxPowerReading reading = zx_power_parse_uevent(text, length);
+    result.flags |= reading.flags;
+    if (reading.flags & ZX_POWER_PRESENT) {
+      batteries++;
+      full += !!(reading.flags & ZX_POWER_INPUT_CHARGED);
+      if (reading.percent >= 0) {
+        capacities += reading.percent;
+        counted++;
+      }
+      time = reading.seconds;
+    }
+  }
+  closedir(devices);
+  if (!batteries) {
+    result.flags = incomplete ? 0 : ZX_POWER_ABSENT;
+    return result;
+  }
+  if (counted == batteries && !incomplete) {
+    result.percent = round(capacities / counted);
+  }
+  if (batteries == 1 && !incomplete) {
+    result.seconds = time;
+  }
+  if (full != batteries && !(result.flags & ZX_POWER_ONLINE)) {
+    result.flags &= ~ZX_POWER_INPUT_CHARGED;
+  } else if (result.flags & ZX_POWER_ONLINE) {
+    result.flags |= ZX_POWER_INPUT_CHARGED;
+  }
+  return result;
+}
+#endif
+
 LOVE_NATIVE(get_power_info) {
-  (void)self;
-  (void)args;
-  (void)n;
-  ZxValue values[] = {love_text(r, "unknown"), zx_void(), zx_void()};
+  static const char *const states[] = {"unknown", "battery", "nobattery", "charging",
+                                       "charged"};
+  ZxPowerReading reading = {0, -1, -1};
+  if (!love_is_nil(love_argument(args, n, 0))) {
+    size_t length;
+    char *record = love_string(r, args, n, 0, &length, "getPowerInfo");
+    reading = zx_power_parse_uevent(record, length);
+    free(record);
+  } else {
+#ifdef __EMSCRIPTEN__
+    reading.flags = (unsigned)browser_power(
+        &reading.percent, &reading.seconds, ZX_POWER_PRESENT, ZX_POWER_INPUT_CHARGING,
+        ZX_POWER_INPUT_CHARGED, ZX_POWER_INPUT_DISCHARGING);
+#elif defined(_WIN32)
+    SYSTEM_POWER_STATUS power;
+    if (GetSystemPowerStatus(&power) && power.BatteryFlag != 255) {
+      reading.flags = power.BatteryFlag & 128 ? ZX_POWER_ABSENT : ZX_POWER_PRESENT;
+      reading.flags |= power.BatteryFlag & 8 ? ZX_POWER_INPUT_CHARGING : 0;
+      reading.flags |= power.ACLineStatus == 1 ? ZX_POWER_INPUT_CHARGED : 0;
+      reading.flags |= power.ACLineStatus == 0 ? ZX_POWER_INPUT_DISCHARGING : 0;
+      reading.percent = power.BatteryLifePercent <= 100 ? power.BatteryLifePercent : -1;
+      reading.seconds =
+          power.BatteryLifeTime != (DWORD)-1 ? power.BatteryLifeTime : -1.0;
+    }
+#else
+    reading = linux_power();
+#endif
+  }
+  ZxPowerState state = zx_power_state(reading.flags);
+  ZxValue values[] = {love_text(r, states[state]),
+                      reading.percent < 0 || state == ZX_POWER_NONE
+                          ? zx_void()
+                          : zx_number(reading.percent),
+                      reading.seconds < 0 || state != ZX_POWER_BATTERY
+                          ? zx_void()
+                          : zx_number(floor(reading.seconds))};
   return zx_lua_pack(r, values, 3);
+}
+
+LOVE_NATIVE(has_background_music) {
+  return zx_boolean(0);
 }
 
 LOVE_NATIVE(vibrate) {
   (void)self;
+  double seconds = love_optional(args, n, 0, 0.5, "vibrate");
+  if (!isfinite(seconds) || seconds < 0) {
+    zx_error("Invalid vibration duration");
+  }
 #ifdef __EMSCRIPTEN__
-  browser_vibrate(love_optional(args, n, 0, 0.5, "vibrate"));
-#else
-  (void)args;
-  (void)n;
+  browser_vibrate(seconds);
 #endif
   return love_nothing(r);
 }
@@ -217,6 +333,7 @@ LOVE_NATIVE(get_clipboard_text) {
 const LoveFunction love_system_functions[] = {
     {"system", "getOS", get_os},
     {"system", "getProcessorCount", get_processor_count},
+    {"system", "hasBackgroundMusic", has_background_music},
     {"system", "openURL", open_url},
     {"system", "getPreferredLocales", get_preferred_locales},
     {"system", "getURLParameter", get_url_parameter},

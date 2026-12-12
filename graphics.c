@@ -1,6 +1,8 @@
 #include "love.h"
 #include "compressed.h"
+#include "file.h"
 #include "stroke.h"
+#include "texture_gl.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -8,6 +10,9 @@
 #include <GL/glext.h>
 #else
 #include <GLES3/gl3.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/html5_webgl.h>
+#endif
 #endif
 #include <math.h>
 #include <stdio.h>
@@ -59,11 +64,43 @@
   X(PFNGLGENRENDERBUFFERSPROC, glGenRenderbuffers)                                     \
   X(PFNGLRENDERBUFFERSTORAGEPROC, glRenderbufferStorage)                               \
   X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, glRenderbufferStorageMultisample)         \
+  X(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog)                                   \
+  X(PFNGLGETACTIVEUNIFORMPROC, glGetActiveUniform)                                     \
+  X(PFNGLUNIFORM1FVPROC, glUniform1fv)                                                 \
+  X(PFNGLUNIFORM2FVPROC, glUniform2fv)                                                 \
+  X(PFNGLUNIFORM3FVPROC, glUniform3fv)                                                 \
+  X(PFNGLUNIFORM4FVPROC, glUniform4fv)                                                 \
+  X(PFNGLUNIFORM1IVPROC, glUniform1iv)                                                 \
+  X(PFNGLUNIFORM2IVPROC, glUniform2iv)                                                 \
+  X(PFNGLUNIFORM3IVPROC, glUniform3iv)                                                 \
+  X(PFNGLUNIFORM4IVPROC, glUniform4iv)                                                 \
+  X(PFNGLUNIFORMMATRIX2FVPROC, glUniformMatrix2fv)                                     \
+  X(PFNGLUNIFORMMATRIX3FVPROC, glUniformMatrix3fv)                                     \
+  X(PFNGLUNIFORMMATRIX2X3FVPROC, glUniformMatrix2x3fv)                                 \
+  X(PFNGLUNIFORMMATRIX3X2FVPROC, glUniformMatrix3x2fv)                                 \
+  X(PFNGLUNIFORMMATRIX2X4FVPROC, glUniformMatrix2x4fv)                                 \
+  X(PFNGLUNIFORMMATRIX4X2FVPROC, glUniformMatrix4x2fv)                                 \
+  X(PFNGLUNIFORMMATRIX3X4FVPROC, glUniformMatrix3x4fv)                                 \
+  X(PFNGLUNIFORMMATRIX4X3FVPROC, glUniformMatrix4x3fv)                                 \
+  X(PFNGLGETATTRIBLOCATIONPROC, glGetAttribLocation)                                   \
+  X(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation)                                 \
+  X(PFNGLVERTEXATTRIBDIVISORPROC, glVertexAttribDivisor)                               \
+  X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, glDisableVertexAttribArray)                     \
+  X(PFNGLVERTEXATTRIB4FPROC, glVertexAttrib4f)                                         \
+  X(PFNGLDRAWARRAYSINSTANCEDPROC, glDrawArraysInstanced)                               \
+  X(PFNGLTEXIMAGE3DPROC, glTexImage3D)                                                 \
+  X(PFNGLTEXSUBIMAGE3DPROC, glTexSubImage3D)                                           \
+  X(PFNGLFRAMEBUFFERTEXTURELAYERPROC, glFramebufferTextureLayer)                       \
+  X(PFNGLDRAWBUFFERSPROC, glDrawBuffers)                                               \
+  X(PFNGLGENERATEMIPMAPPROC, glGenerateMipmap)                                         \
+  X(PFNGLGETRENDERBUFFERPARAMETERIVPROC, glGetRenderbufferParameteriv)                 \
+  X(PFNGLGETSTRINGIPROC, glGetStringi)                                                 \
   X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer)
 
 #define DECLARE_GL(type, name) static type name;
 LOVE_GL_FUNCTIONS(DECLARE_GL)
 #undef DECLARE_GL
+static PFNGLINVALIDATEFRAMEBUFFERPROC glInvalidateFramebuffer;
 
 static void load_gl(void) {
 #define LOAD_GL(type, name)                                                            \
@@ -73,6 +110,8 @@ static void load_gl(void) {
   }
   LOVE_GL_FUNCTIONS(LOAD_GL)
 #undef LOAD_GL
+  glInvalidateFramebuffer = (PFNGLINVALIDATEFRAMEBUFFERPROC)(void (*)(
+      void))wglGetProcAddress("glInvalidateFramebuffer");
 }
 
 #define LOVE_GLSL_VERSION "#version 330 core\n"
@@ -82,8 +121,10 @@ static void load_gl(void) {
 #define LOVE_GLSL_PRECISION "precision mediump float;\n"
 #endif
 
-/* A batched 2D renderer: one shader, vertices with position, texture
-   coordinate and color, flushed when the texture or render state changes. */
+#ifndef GL_STENCIL_INDEX
+#define GL_STENCIL_INDEX 0x1901
+#endif
+#include "pixel_gl.h"
 
 typedef ZmVertex Vertex;
 
@@ -94,6 +135,7 @@ typedef struct {
   int mask;
   int compare_depth, write_depth, compare_stencil, reference, cull, clockwise;
   int blend, premultiplied, scissor, scissor_rect[4], pushed_all, rough_line;
+  int line_join, wireframe;
 } State;
 
 enum {
@@ -111,12 +153,20 @@ static const char *const blend_names[] = {"alpha",    "add",     "subtract",
                                           "multiply", "replace", "screen",
                                           "lighten",  "darken",  NULL};
 
-static GLuint program, vertex_buffer, vertex_array;
+static GLuint program, vertex_buffer, vertex_array, mesh_array, mesh_buffer;
+static GLint point_uniform;
 static GLint projection_uniform;
 static LoveTexture white;
 static Vertex *vertices;
 static size_t vertex_count, vertex_capacity;
 static GLuint batch_texture;
+static int batch_type, batch_layer;
+static int draw_calls, batched_draws, shader_switches, canvas_switches;
+static int canvas_count, image_count;
+static ZxRuntime *screenshot_runtime;
+static size_t screenshot_count;
+static size_t texture_memory;
+static int format_support[LOVE_PIXEL_FORMATS][2];
 static GLint tint_uniform;
 static float target_projection[16];
 static int window_width, window_height;
@@ -127,7 +177,7 @@ static float target_width, target_height;
 static float dpi_scale = 1;
 static int surface_width, surface_height, inset_top, inset_bottom;
 static int view_x, view_y, view_width, view_height, view_flipped;
-static int started, default_nearest;
+static int started, default_nearest, float_color, norm16_color;
 static LoveColor background = {0, 0, 0, 1};
 static State states[64];
 static int depth;
@@ -135,11 +185,33 @@ static GLuint current_framebuffer;
 
 typedef struct {
   LoveTexture texture;
-  GLuint framebuffer, depth_stencil;
+  GLuint framebuffer, depth_stencil, resolve_framebuffer, color_buffer;
+  const LovePixelFormat *format;
+  int samples, mipmap, dirty;
+  float dpi;
 } LoveCanvas;
 
 static LoveTexture *canvas_texture;
 static LoveCanvas *target_canvas;
+
+enum { LOVE_TARGETS = 8 };
+
+static LoveCanvas *targets[LOVE_TARGETS], *depth_target;
+static size_t target_count;
+static GLuint targets_framebuffer;
+
+static int texture_is_target(const LoveTexture *texture) {
+  if (texture == canvas_texture ||
+      (depth_target && texture == &depth_target->texture)) {
+    return 1;
+  }
+  for (size_t i = 0; i < target_count; i++) {
+    if (texture == &targets[i]->texture) {
+      return 1;
+    }
+  }
+  return 0;
+}
 
 #ifdef _WIN32
 /* Render the window into a multisample target and resolve onto the swap
@@ -220,7 +292,8 @@ static GLuint compile(GLenum type, const char *source) {
 static const char *vertex_source =
     LOVE_GLSL_VERSION "uniform mat4 projection;\n"
                       "uniform vec4 modulation;\n"
-                      "layout(location = 0) in vec2 position;\n"
+                      "layout(location = 0) in vec4 position;\n"
+                      "uniform float pointSize;\n"
                       "layout(location = 1) in vec2 texcoord;\n"
                       "layout(location = 2) in vec4 color;\n"
                       "out vec2 uv;\n"
@@ -228,7 +301,8 @@ static const char *vertex_source =
                       "void main() {\n"
                       "  uv = texcoord;\n"
                       "  tint = color * modulation;\n"
-                      "  gl_Position = projection * vec4(position, 0.0, 1.0);\n"
+                      "  gl_Position = projection * position;\n"
+                      "  gl_PointSize = pointSize;\n"
                       "}\n";
 
 static const char *fragment_source =
@@ -251,6 +325,7 @@ static void projection(float width, float height, int flip, int x, int y, int pi
   m[13] = flip ? -1 : 1;
   m[15] = 1;
   memcpy(target_projection, m, sizeof target_projection);
+  glUseProgram(program);
   glUniformMatrix4fv(projection_uniform, 1, GL_FALSE, m);
   glViewport(x, y, pixels_w, pixels_h);
   target_width = width;
@@ -337,32 +412,145 @@ static void apply_scissor(void) {
             right - x, bottom - top);
 }
 
-static LoveTexture begin_texture(int width, int height, int nearest) {
+static const GLenum texture_targets[] = {GL_TEXTURE_2D, GL_TEXTURE_2D_ARRAY,
+                                         GL_TEXTURE_CUBE_MAP, GL_TEXTURE_3D};
+static const char *const texture_types[] = {"2d", "array", "cube", "volume"};
+
+static int mip_count(int width, int height, int depth) {
+  int count = 1;
+  while (width > 1 || height > 1 || depth > 1) {
+    width >>= 1;
+    height >>= 1;
+    depth >>= 1;
+    count++;
+  }
+  return count;
+}
+
+static int mip_size(int size, int level) {
+  size >>= level;
+  return size > 0 ? size : 1;
+}
+
+static LoveTexture begin_texture(int type, int width, int height, int nearest) {
   love_graphics_flush();
-  LoveTexture t = {.levels = 1,
+  LoveTexture t = {.type = type,
+                   .levels = 1,
+                   .slices = 1,
                    .width = width,
                    .height = height,
                    .min_nearest = nearest,
                    .mag_nearest = nearest};
+  GLenum target = texture_targets[type];
   glGenTextures(1, &t.id);
-  glBindTexture(GL_TEXTURE_2D, t.id);
+  glBindTexture(target, t.id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                  nearest ? GL_NEAREST : GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-                  nearest ? GL_NEAREST : GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexParameteri(target, GL_TEXTURE_MIN_FILTER, nearest ? GL_NEAREST : GL_LINEAR);
+  glTexParameteri(target, GL_TEXTURE_MAG_FILTER, nearest ? GL_NEAREST : GL_LINEAR);
+  glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  if (type != LOVE_TEXTURE_2D) {
+    glTexParameteri(target, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+  }
   batch_texture = 0;
   return t;
 }
 
+static void texture_bytes(LoveTexture *t, size_t bytes) {
+  texture_memory -= t->bytes;
+  t->bytes = bytes;
+  texture_memory += bytes;
+}
+
 LoveTexture love_texture_create(int width, int height, const unsigned char *rgba,
                                 int nearest) {
-  LoveTexture t = begin_texture(width, height, nearest);
+  LoveTexture t = begin_texture(LOVE_TEXTURE_2D, width, height, nearest);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                rgba);
+  texture_bytes(&t, (size_t)width * height * 4);
   return t;
+}
+
+void love_texture_replace(LoveTexture *t, int slice, int level, int x, int y, int width,
+                          int height, const unsigned char *pixels, int regenerate) {
+  love_graphics_flush();
+  GLenum target = texture_targets[t->type];
+  glBindTexture(target, t->id);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  if (t->type == LOVE_TEXTURE_2D || t->type == LOVE_TEXTURE_CUBE) {
+    GLenum face =
+        t->type == LOVE_TEXTURE_CUBE ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + slice : target;
+    glTexSubImage2D(face, level, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
+                    pixels);
+  } else {
+    glTexSubImage3D(target, level, x, y, slice, width, height, 1, GL_RGBA,
+                    GL_UNSIGNED_BYTE, pixels);
+  }
+  if (regenerate && t->levels > 1) {
+    glGenerateMipmap(target);
+  }
+  batch_texture = 0;
+}
+
+LoveTexture love_texture_slices(int type, int width, int height, int count,
+                                const unsigned char *const *pixels, int mipmaps,
+                                int linear) {
+  static const GLenum limits[] = {GL_MAX_TEXTURE_SIZE, GL_MAX_TEXTURE_SIZE,
+                                  GL_MAX_CUBE_MAP_TEXTURE_SIZE, GL_MAX_3D_TEXTURE_SIZE};
+  GLint limit = 0, layers = 1;
+  glGetIntegerv(limits[type], &limit);
+  if (type == LOVE_TEXTURE_ARRAY) {
+    glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layers);
+  } else if (type == LOVE_TEXTURE_CUBE) {
+    layers = 6;
+  } else if (type == LOVE_TEXTURE_VOLUME) {
+    layers = limit;
+  }
+  if (width > limit || height > limit || count > layers ||
+      (type == LOVE_TEXTURE_CUBE && (count != 6 || width != height))) {
+    return (LoveTexture){0};
+  }
+  LoveTexture t = begin_texture(type, width, height, default_nearest);
+  t.slices = count;
+  t.linear = linear;
+  t.mipmap = mipmaps ? LOVE_MIPMAP_AUTO : LOVE_MIPMAP_NONE;
+  t.mip_filter = mipmaps ? 1 : 0;
+  GLenum target = texture_targets[type];
+  if (type == LOVE_TEXTURE_2D || type == LOVE_TEXTURE_CUBE) {
+    for (int i = 0; i < count; i++) {
+      GLenum face =
+          type == LOVE_TEXTURE_CUBE ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + i : target;
+      glTexImage2D(face, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                   pixels[i]);
+    }
+  } else {
+    glTexImage3D(target, 0, GL_RGBA8, width, height, count, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, NULL);
+    for (int i = 0; i < count; i++) {
+      glTexSubImage3D(target, 0, 0, 0, i, width, height, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                      pixels[i]);
+    }
+  }
+  if (mipmaps) {
+    t.levels = mip_count(width, height, type == LOVE_TEXTURE_VOLUME ? count : 1);
+    glGenerateMipmap(target);
+    love_texture_filters(&t, t.min_nearest, t.mag_nearest);
+  }
+  if (glGetError() != GL_NO_ERROR) {
+    love_texture_destroy(&t);
+    return (LoveTexture){0};
+  }
+  size_t bytes = 0;
+  for (int level = 0; level < t.levels; level++) {
+    int slices = type == LOVE_TEXTURE_VOLUME ? mip_size(count, level) : count;
+    bytes += (size_t)mip_size(width, level) * mip_size(height, level) * slices * 4;
+  }
+  texture_bytes(&t, bytes);
+  return t;
+}
+
+void love_graphics_image_count(int change) {
+  image_count += change;
 }
 
 /* The active context decides which compressed images can be uploaded. The
@@ -436,7 +624,7 @@ LoveTexture love_texture_compressed(const LoveCompressedImage *data, int nearest
   if (!supported) {
     return (LoveTexture){0};
   }
-  LoveTexture t = begin_texture(base->width, base->height, nearest);
+  LoveTexture t = begin_texture(LOVE_TEXTURE_2D, base->width, base->height, nearest);
   t.compressed_format = data->format->name;
   t.levels = data->levels;
   for (int i = 0; i < t.levels; i++) {
@@ -448,6 +636,11 @@ LoveTexture love_texture_compressed(const LoveCompressedImage *data, int nearest
       return (LoveTexture){0};
     }
   }
+  size_t bytes = 0;
+  for (int level = 0; level < t.levels; level++) {
+    bytes += data->mip[level].size;
+  }
+  texture_bytes(&t, bytes);
   return t;
 }
 
@@ -463,11 +656,17 @@ void love_texture_update(LoveTexture *t, int x, int y, int width, int height,
 
 void love_texture_filters(LoveTexture *t, int min_nearest, int mag_nearest) {
   love_graphics_flush();
-  glBindTexture(GL_TEXTURE_2D, t->id);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                  min_nearest ? GL_NEAREST : GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-                  mag_nearest ? GL_NEAREST : GL_LINEAR);
+  GLenum target = texture_targets[t->type];
+  glBindTexture(target, t->id);
+  GLint min = min_nearest ? GL_NEAREST : GL_LINEAR;
+  if (t->mip_filter && t->levels > 1) {
+    static const GLint modes[2][2] = {
+        {GL_LINEAR_MIPMAP_LINEAR, GL_NEAREST_MIPMAP_LINEAR},
+        {GL_LINEAR_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_NEAREST}};
+    min = modes[t->mip_filter - 1][min_nearest];
+  }
+  glTexParameteri(target, GL_TEXTURE_MIN_FILTER, min);
+  glTexParameteri(target, GL_TEXTURE_MAG_FILTER, mag_nearest ? GL_NEAREST : GL_LINEAR);
   t->min_nearest = min_nearest;
   t->mag_nearest = mag_nearest;
   batch_texture = 0;
@@ -478,12 +677,15 @@ void love_texture_destroy(LoveTexture *t) {
     love_graphics_flush();
     glDeleteTextures(1, &t->id);
   }
+  texture_bytes(t, 0);
   t->id = 0;
 }
 
 int love_default_nearest(void) {
   return default_nearest;
 }
+
+#include "shader_gl.h"
 
 static void create_batch(GLuint *array, GLuint *buffer) {
   glGenVertexArrays(1, array);
@@ -508,6 +710,13 @@ void love_graphics_start(int width, int height) {
 #ifdef _WIN32
   load_gl();
 #endif
+#ifdef __EMSCRIPTEN__
+  EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_get_current_context();
+  float_color = emscripten_webgl_enable_extension(context, "EXT_color_buffer_float");
+  norm16_color = emscripten_webgl_enable_extension(context, "EXT_texture_norm16");
+#else
+  float_color = norm16_color = 1;
+#endif
   started = 1;
   surface_width = width;
   surface_height = height;
@@ -528,7 +737,26 @@ void love_graphics_start(int width, int height) {
   projection_uniform = glGetUniformLocation(program, "projection");
   glUniform1i(glGetUniformLocation(program, "image"), 0);
   tint_uniform = glGetUniformLocation(program, "modulation");
+  point_uniform = glGetUniformLocation(program, "pointSize");
+#ifdef _WIN32
+  glEnable(GL_PROGRAM_POINT_SIZE);
+#endif
   glUniform4f(tint_uniform, 1, 1, 1, 1);
+  static const char array_effect[] =
+      "uniform ArrayImage LayeredTex; uniform float love_Layer;\n"
+      "void effect() { love_PixelColor = Texel(LayeredTex, "
+      "vec3(VaryingTexCoord.xy, love_Layer)) * VaryingColor; }\n";
+  array_shader.id = shader_link(array_effect, NULL, array_shader.warnings);
+  if (!array_shader.id) {
+    zx_error("love: array shader failed: %s", array_shader.warnings);
+  }
+  array_shader.projection =
+      glGetUniformLocation(array_shader.id, "TransformProjectionMatrix");
+  array_shader.modulation = glGetUniformLocation(array_shader.id, "ConstantColor");
+  array_shader.layer = glGetUniformLocation(array_shader.id, "love_Layer");
+  array_shader.screen = -1;
+  array_shader.point_size = -1;
+  array_shader.main_texture = glGetUniformLocation(array_shader.id, "LayeredTex");
   create_batch(&vertex_array, &vertex_buffer);
   unsigned char pixel[] = {255, 255, 255, 255};
   white = love_texture_create(1, 1, pixel, 1);
@@ -593,13 +821,20 @@ static int option(ZxRuntime *r, const ZxValue *args, size_t n, size_t at,
 /* Color-only canvases pay no depth/stencil storage cost. Attach once, on
  * first use, while the requested framebuffer is bound. */
 static void attach_tests(LoveCanvas *canvas) {
-  if (!canvas || canvas->depth_stencil) {
+  if (!canvas || canvas->depth_stencil ||
+      canvas->format->attachment != GL_COLOR_ATTACHMENT0) {
     return;
   }
   glGenRenderbuffers(1, &canvas->depth_stencil);
   glBindRenderbuffer(GL_RENDERBUFFER, canvas->depth_stencil);
-  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, canvas->texture.width,
-                        canvas->texture.height);
+  if (canvas->samples) {
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, canvas->samples,
+                                     GL_DEPTH24_STENCIL8, canvas->texture.width,
+                                     canvas->texture.height);
+  } else {
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, canvas->texture.width,
+                          canvas->texture.height);
+  }
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
                             GL_RENDERBUFFER, canvas->depth_stencil);
   glBindRenderbuffer(GL_RENDERBUFFER, 0);
@@ -625,8 +860,13 @@ static int needs_tests(void) {
 }
 
 static void apply_tests(void) {
-  if (needs_tests() && target_canvas && canvas_texture == &target_canvas->texture) {
+  if (needs_tests() && !depth_target && target_canvas &&
+      canvas_texture == &target_canvas->texture) {
     attach_tests(target_canvas);
+    if (current_framebuffer == targets_framebuffer) {
+      glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+                                GL_RENDERBUFFER, target_canvas->depth_stencil);
+    }
   }
   glDepthMask(STATE.write_depth);
   if (STATE.compare_depth || STATE.write_depth) {
@@ -769,6 +1009,7 @@ static void apply_mask(void) {
 
 void love_graphics_reset(void) {
   depth = 0;
+  active_shader = NULL;
   STATE.transform = (LoveMatrix){1, 0, 0, 1, 0, 0};
   STATE.color = (LoveColor){1, 1, 1, 1};
   STATE.mask = 15;
@@ -776,6 +1017,8 @@ void love_graphics_reset(void) {
       STATE.cull = STATE.clockwise = 0;
   STATE.line_width = 1;
   STATE.rough_line = 0;
+  STATE.line_join = LOVE_JOIN_MITER;
+  STATE.wireframe = 0;
   STATE.point_size = 1;
   STATE.blend = BLEND_ALPHA;
   STATE.premultiplied = 0;
@@ -795,18 +1038,35 @@ void love_graphics_flush(void) {
     vertex_count = 0;
     return;
   }
-  glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, batch_texture);
-  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(vertex_count * sizeof(Vertex)), vertices,
-               GL_STREAM_DRAW);
-  glDrawArrays(GL_TRIANGLES, 0, (GLsizei)vertex_count);
+  size_t count = vertex_count;
   vertex_count = 0;
+  glActiveTexture(GL_TEXTURE0);
+  use_draw_shader(batch_type, (float)batch_layer, target_projection,
+                  (LoveColor){1, 1, 1, 1});
+  glBindTexture(texture_targets[batch_type], batch_texture);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * sizeof(Vertex)), vertices,
+               GL_STREAM_DRAW);
+  if (STATE.wireframe) {
+    for (size_t i = 0; i + 2 < count; i += 3) {
+      glDrawArrays(GL_LINE_LOOP, (GLint)i, 3);
+      draw_calls++;
+    }
+  } else {
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)count);
+    draw_calls++;
+  }
+  glUseProgram(program);
 }
 
-static void reserve(size_t count, GLuint texture) {
-  if (texture != batch_texture) {
+static void reserve_layer(size_t count, GLuint texture, int type, int layer) {
+  if (texture != batch_texture || batch_type != type || batch_layer != layer) {
     love_graphics_flush();
     batch_texture = texture;
+    batch_type = type;
+    batch_layer = layer;
+  }
+  if (vertex_count && count) {
+    batched_draws++;
   }
   if (vertex_count + count > vertex_capacity) {
     size_t capacity = vertex_capacity ? vertex_capacity * 2 : 4096;
@@ -819,6 +1079,10 @@ static void reserve(size_t count, GLuint texture) {
     }
     vertex_capacity = capacity;
   }
+}
+
+static void reserve(size_t count, GLuint texture) {
+  reserve_layer(count, texture, LOVE_TEXTURE_2D, 0);
 }
 
 static void vertex(float x, float y, float u, float v, LoveColor c) {
@@ -932,17 +1196,29 @@ void love_graphics_stop(void) {
     love_texture_destroy(&white);
     glDeleteBuffers(1, &vertex_buffer);
     glDeleteVertexArrays(1, &vertex_array);
+    glDeleteVertexArrays(1, &mesh_array);
+    glDeleteBuffers(1, &mesh_buffer);
+    mesh_array = mesh_buffer = 0;
     glDeleteProgram(program);
+    glDeleteProgram(array_shader.id);
+    glDeleteFramebuffers(1, &targets_framebuffer);
+    targets_framebuffer = 0;
   }
   free(vertices);
   vertices = NULL;
   vertex_capacity = 0;
   batch_texture = current_framebuffer = 0;
   vertex_buffer = vertex_array = program = 0;
-  target_canvas = NULL;
+  target_canvas = depth_target = NULL;
+  target_count = 0;
   canvas_texture = NULL;
   memset(layers, 0, sizeof layers);
   layer_depth = 0;
+  memset(format_support, 0, sizeof format_support);
+  screenshot_runtime = NULL;
+  screenshot_count = 0;
+  active_shader = NULL;
+  memset(&array_shader, 0, sizeof array_shader);
   started = 0;
 }
 
@@ -1060,7 +1336,118 @@ void love_graphics_begin_frame(void) {
   apply_scissor();
 }
 
+static const char *screenshot_format(ZxRuntime *r, ZxValue filename) {
+  char *path = love_string(r, &filename, 1, 0, NULL, "captureScreenshot");
+  char *extension = strrchr(path, '.');
+  const char *format = NULL;
+  if (extension) {
+    extension++;
+    for (char *p = extension; *p; p++) {
+      *p = (char)tolower((unsigned char)*p);
+    }
+    static const char *const formats[] = {"png", "bmp", "tga", "jpg"};
+    for (size_t i = 0; i < sizeof formats / sizeof *formats; i++) {
+      if (!strcmp(formats[i], extension)) {
+        format = formats[i];
+      }
+    }
+  }
+  free(path);
+  if (!format) {
+    zx_error("Unsupported screenshot filename extension");
+  }
+  return format;
+}
+
+LOVE_NATIVE(capture_screenshot) {
+  love_boot(r);
+  ZxValue destination = love_argument(args, n, 0);
+  if (destination.type != ZX_FUNCTION && destination.type != ZX_STRING) {
+    zx_error("Expected a filename or screenshot callback");
+  }
+  if (destination.type == ZX_STRING) {
+    screenshot_format(r, destination);
+  }
+  if (screenshot_runtime && screenshot_runtime != r) {
+    zx_error("A screenshot is pending in another runtime");
+  }
+  ZxValue queue = love_registry(r, "graphics.screenshots");
+  if (!screenshot_count) {
+    queue = zx_table(r, 0, 0);
+    love_set_registry(r, "graphics.screenshots", queue);
+  }
+  screenshot_runtime = r;
+  zx_table_set(r, queue, zx_number(++screenshot_count), destination);
+  return love_nothing(r);
+}
+
+static void deliver_screenshots(int x, int y, int width, int height) {
+  if (!screenshot_count) {
+    return;
+  }
+  ZxRuntime *r = screenshot_runtime;
+  size_t count = screenshot_count;
+  ZxValue values[] = {love_registry(r, "graphics.screenshots"), zx_void(), zx_void(),
+                      zx_void()};
+  ZxRoots roots = {r->roots, values, sizeof values / sizeof *values};
+  r->roots = &roots;
+  screenshot_runtime = NULL;
+  screenshot_count = 0;
+  love_set_registry(r, "graphics.screenshots", zx_void());
+  if (width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4 / (size_t)height) {
+    zx_error("Invalid screenshot dimensions");
+  }
+  size_t stride = (size_t)width * 4;
+  unsigned char *pixels = malloc(stride * height);
+  unsigned char *row = malloc(stride);
+  if (!pixels || !row) {
+    free(pixels);
+    free(row);
+    zx_error("out of memory");
+  }
+  glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+  if (glGetError() != GL_NO_ERROR) {
+    free(pixels);
+    free(row);
+    zx_error("Could not read screenshot pixels");
+  }
+  for (int i = 0; i < height / 2; i++) {
+    unsigned char *top = pixels + stride * i;
+    unsigned char *bottom = pixels + stride * (height - 1 - i);
+    memcpy(row, top, stride);
+    memcpy(top, bottom, stride);
+    memcpy(bottom, row, stride);
+  }
+  free(row);
+  for (int i = 0; i < height; i++) {
+    for (size_t j = 3; j < stride; j += 4) {
+      pixels[stride * i + j] = 255;
+    }
+  }
+  values[1] = love_image_data(r, width, height, pixels);
+  for (size_t i = 1; i <= count; i++) {
+    ZxValue destination = zx_table_get(values[0], zx_number(i));
+    int ok;
+    if (destination.type == ZX_FUNCTION) {
+      ok = zx_protected_call(r, destination, values + 1, 1, &values[3]);
+    } else {
+      values[2] = love_text(r, screenshot_format(r, destination));
+      ZxValue encoder = zx_lua_index(r, values[1], love_text(r, "encode"));
+      ZxValue encode_args[] = {values[1], values[2], destination};
+      ok = zx_protected_call(r, encoder, encode_args, 3, &values[3]);
+    }
+    if (!ok) {
+      r->roots = roots.parent;
+      zx_throw(r, values[3]);
+    }
+  }
+  r->roots = roots.parent;
+}
+
 void love_graphics_present(void) {
+  if (canvas_texture) {
+    zx_error("Cannot present while a Canvas is active");
+  }
   love_graphics_flush();
 #ifdef _WIN32
   if (window_framebuffer && surface_width > 0 && surface_height > 0) {
@@ -1073,7 +1460,17 @@ void love_graphics_present(void) {
     apply_scissor();
   }
 #endif
+  if (screenshot_count) {
+#ifdef _WIN32
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+#endif
+    deliver_screenshots(view_x, view_y, view_width, view_height);
+#ifdef _WIN32
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, current_framebuffer);
+#endif
+  }
   love_window_present();
+  draw_calls = batched_draws = shader_switches = canvas_switches = 0;
 }
 
 /* Drawing parameters */
@@ -1134,11 +1531,44 @@ LOVE_NATIVE(clear) {
   love_boot(r);
   love_graphics_flush();
   LoveColor c = background;
-  if (n && !love_is_nil(args[0]) && args[0].type != ZX_BOOLEAN) {
+  int has_color = n && !love_is_nil(args[0]) && args[0].type != ZX_BOOLEAN;
+  if (has_color) {
     c = color_arguments(args, n, "clear");
   }
+  size_t tests_at = has_color && args[0].type != ZX_TABLE ? 4 : 1;
+  ZxValue stencil = love_argument(args, n, tests_at);
+  ZxValue clear_depth = love_argument(args, n, tests_at + 1);
+  int stencil_value = stencil.type == ZX_NUMBER
+                          ? love_image_integer(&stencil, 1, 0, "clear stencil")
+                          : 0;
+  double depth_value = clear_depth.type == ZX_NUMBER ? clear_depth.number : 1;
+  if (!isfinite(depth_value)) {
+    zx_error("Invalid depth clear value");
+  }
+  GLbitfield mask = !n || args[0].type != ZX_BOOLEAN || zx_lua_truth(args[0])
+                        ? GL_COLOR_BUFFER_BIT
+                        : 0;
+  mask |=
+      stencil.type != ZX_BOOLEAN || zx_lua_truth(stencil) ? GL_STENCIL_BUFFER_BIT : 0;
+  mask |= clear_depth.type != ZX_BOOLEAN || zx_lua_truth(clear_depth)
+              ? GL_DEPTH_BUFFER_BIT
+              : 0;
   glClearColor(c.r, c.g, c.b, c.a);
-  clear_buffers();
+  glClearStencil(stencil_value);
+#ifdef _WIN32
+  glClearDepth(depth_value);
+#else
+  glClearDepthf((GLfloat)depth_value);
+#endif
+  glDepthMask(GL_TRUE);
+  glClear(mask);
+  glDepthMask(STATE.write_depth);
+  glClearStencil(0);
+#ifdef _WIN32
+  glClearDepth(1);
+#else
+  glClearDepthf(1);
+#endif
   return love_nothing(r);
 }
 
@@ -1217,6 +1647,9 @@ LOVE_NATIVE(push) {
   STATE.pushed_all = all;
   if (all) {
     love_set_registry(r, "pushed_font", love_registry(r, "font"));
+    char key[40];
+    snprintf(key, sizeof key, "graphics.pushed_shader.%d", depth);
+    love_set_registry(r, key, love_registry(r, "graphics.shader"));
   }
   return love_nothing(r);
 }
@@ -1240,6 +1673,11 @@ LOVE_NATIVE(pop) {
     return love_nothing(r);
   }
   love_set_registry(r, "font", love_registry(r, "pushed_font"));
+  char key[40];
+  snprintf(key, sizeof key, "graphics.pushed_shader.%d", depth);
+  ZxValue shader = love_registry(r, key);
+  set_shader(r, self, &shader, 1);
+  love_set_registry(r, key, zx_void());
   love_graphics_flush();
   depth--;
   apply_tests();
@@ -1323,11 +1761,29 @@ LOVE_NATIVE(set_line_style) {
   return love_nothing(r);
 }
 
+static const char *const line_joins[] = {"miter", "bevel", "none", NULL};
+
 LOVE_NATIVE(set_line_join) {
-  (void)self;
-  (void)args;
-  (void)n;
+  STATE.line_join = option(r, args, n, 0, line_joins, "setLineJoin");
   return love_nothing(r);
+}
+
+LOVE_NATIVE(get_line_join) {
+  return love_text(r, line_joins[STATE.line_join]);
+}
+
+int love_line_join(void) {
+  return STATE.line_join;
+}
+
+LOVE_NATIVE(set_wireframe) {
+  love_graphics_flush();
+  STATE.wireframe = love_boolean(args, n, 0, 0);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(is_wireframe) {
+  return zx_boolean(STATE.wireframe);
 }
 
 LOVE_NATIVE(get_line_style) {
@@ -1341,6 +1797,18 @@ LOVE_NATIVE(set_blend_mode) {
   (void)self;
   char *name = love_string(r, args, n, 0, NULL, "setBlendMode");
   int mode = -1;
+  int legacy_premultiplied = 0;
+  if (!strcmp(name, "additive")) {
+    mode = BLEND_ADD;
+  } else if (!strcmp(name, "subtractive")) {
+    mode = BLEND_SUBTRACT;
+  } else if (!strcmp(name, "multiplicative")) {
+    mode = BLEND_MULTIPLY;
+    legacy_premultiplied = 1;
+  } else if (!strcmp(name, "premultiplied")) {
+    mode = BLEND_ALPHA;
+    legacy_premultiplied = 1;
+  }
   for (int i = 0; blend_names[i]; i++) {
     if (!strcmp(name, blend_names[i])) {
       mode = i;
@@ -1353,7 +1821,7 @@ LOVE_NATIVE(set_blend_mode) {
   char *alpha = love_is_nil(love_argument(args, n, 1))
                     ? NULL
                     : love_string(r, args, n, 1, NULL, "setBlendMode");
-  int premultiplied = alpha && !strcmp(alpha, "premultiplied");
+  int premultiplied = alpha ? !strcmp(alpha, "premultiplied") : legacy_premultiplied;
   int valid = !alpha || premultiplied || !strcmp(alpha, "alphamultiply");
   free(alpha);
   if (!valid) {
@@ -1550,6 +2018,12 @@ LOVE_NATIVE(reset) {
   (void)args;
   (void)n;
   love_graphics_flush();
+  for (int i = 1; i <= depth; i++) {
+    char key[40];
+    snprintf(key, sizeof key, "graphics.pushed_shader.%d", i);
+    love_set_registry(r, key, zx_void());
+  }
+  love_set_registry(r, "graphics.shader", zx_void());
   love_graphics_reset();
   return love_nothing(r);
 }
@@ -1557,6 +2031,51 @@ LOVE_NATIVE(reset) {
 /* love.graphics.draw(drawable, [quad], x, y, r, sx, sy, ox, oy, kx, ky) */
 /* Meshes: polygons from vertex tables {x, y, u, v, r, g, b, a}, drawn as a
    fan, a strip or separate triangles, textured by an Image or Canvas. */
+
+enum { LOVE_MAX_ATTRIBUTES = 16 };
+
+typedef struct {
+  char *name;
+  unsigned char components, kind;
+} MeshAttribute;
+
+typedef struct {
+  ZxValue mesh;
+  int attribute, per_instance, disabled;
+  char *name;
+} AttachedAttribute;
+
+typedef struct {
+  AttachedAttribute values[LOVE_MAX_ATTRIBUTES];
+  int count;
+} MeshAttachments;
+
+static const char *const attribute_kinds[] = {"float", "byte", "unorm16", NULL};
+static const char *const attribute_steps[] = {"pervertex", "perinstance", NULL};
+static const char *const attributes[] = {"VertexPosition", "VertexTexCoord",
+                                         "VertexColor", NULL};
+
+static void attachments_free(MeshAttachments *attachments) {
+  for (int i = 0; i < attachments->count; i++) {
+    free(attachments->values[i].name);
+  }
+}
+
+static void attachments_trace(MeshAttachments *attachments, void (*mark)(ZxValue)) {
+  for (int i = 0; i < attachments->count; i++) {
+    mark(attachments->values[i].mesh);
+  }
+}
+
+static AttachedAttribute *attached_attribute(MeshAttachments *attachments,
+                                             const char *name) {
+  for (int i = 0; i < attachments->count; i++) {
+    if (!strcmp(attachments->values[i].name, name)) {
+      return &attachments->values[i];
+    }
+  }
+  return NULL;
+}
 
 typedef struct {
   float *xy, *uv;
@@ -1566,6 +2085,10 @@ typedef struct {
   size_t *indices, mapped;
   ZmRange range;
   ZxValue texture;
+  MeshAttribute format[LOVE_MAX_ATTRIBUTES];
+  int attributes;
+  float *custom;
+  MeshAttachments attached;
 } LoveMesh;
 
 static void mesh_finalize(void *data) {
@@ -1574,11 +2097,18 @@ static void mesh_finalize(void *data) {
   free(mesh->xy);
   free(mesh->uv);
   free(mesh->colors);
+  for (int i = 0; i < mesh->attributes; i++) {
+    free(mesh->format[i].name);
+  }
+  free(mesh->custom);
+  attachments_free(&mesh->attached);
   free(mesh);
 }
 
 static void mesh_trace(void *data, void (*mark)(ZxValue)) {
-  mark(((LoveMesh *)data)->texture);
+  LoveMesh *mesh = data;
+  mark(mesh->texture);
+  attachments_trace(&mesh->attached, mark);
 }
 
 const ZxClass love_mesh_class = {
@@ -1624,8 +2154,6 @@ LOVE_NATIVE(mesh_get_vertex_count) {
 }
 
 static const char *const topologies[] = {"fan", "strip", "triangles", "points", NULL};
-static const char *const attributes[] = {"VertexPosition", "VertexTexCoord",
-                                         "VertexColor", NULL};
 
 static size_t checked_index(double x, size_t count) {
   if (!(x >= 1 && x <= (double)count && x == floor(x))) {
@@ -1644,6 +2172,27 @@ static ZmRange draw_range(const ZxValue *args, size_t n) {
 }
 
 static void set_components(LoveMesh *m, size_t i, int a, const ZxValue *v, size_t n) {
+  if (m->attributes) {
+    int first = a ? a - 1 : 0, end = a ? a : m->attributes;
+    float *destination = m->custom + (i * m->attributes + first) * 4;
+    int input = 0;
+    for (int attr = first; attr < end; attr++, destination += 4) {
+      const MeshAttribute *entry = &m->format[attr];
+      destination[3] = 1;
+      for (int component = 0; component < entry->components; component++, input++) {
+        double default_value = entry->kind ? 1 : 0;
+        double value = n && v->type == ZX_TABLE
+                           ? mesh_component(v[0], input + 1, default_value)
+                           : love_optional(v, n, input, default_value, "setVertex");
+        if (entry->kind) {
+          double units = entry->kind == 1 ? 255 : 65535;
+          value = floor(fmin(1, fmax(0, value)) * units) / units;
+        }
+        destination[component] = (float)value;
+      }
+    }
+    return;
+  }
   int start = a == 2   ? 2
               : a == 3 ? 4
                        : 0,
@@ -1676,6 +2225,18 @@ static void set_components(LoveMesh *m, size_t i, int a, const ZxValue *v, size_
 }
 
 static ZxValue get_components(ZxRuntime *r, LoveMesh *m, size_t i, int a) {
+  if (m->attributes) {
+    ZxValue values[LOVE_MAX_ATTRIBUTES * 4];
+    size_t count = 0;
+    int first = a ? a - 1 : 0, end = a ? a : m->attributes;
+    for (int index = first; index < end; index++) {
+      const float *source = m->custom + (i * m->attributes + index) * 4;
+      for (int j = 0; j < m->format[index].components; j++) {
+        values[count++] = zx_number(source[j]);
+      }
+    }
+    return love_values(r, values, count);
+  }
   LoveColor c = m->colors[i];
   ZxValue v[] = {zx_number(m->xy[2 * i]), zx_number(m->xy[2 * i + 1]),
                  zx_number(m->uv[2 * i]), zx_number(m->uv[2 * i + 1]),
@@ -1686,7 +2247,10 @@ static ZxValue get_components(ZxRuntime *r, LoveMesh *m, size_t i, int a) {
 
 #define MESH LoveMesh *m = love_check(args, n, 0, &love_mesh_class, "Mesh")
 #define VERTEX checked_index(love_number(args, n, 1, "Mesh"), m->count)
-#define ATTRIBUTE (int)checked_index(love_number(args, n, 2, "Mesh"), 3) + 1
+#define ATTRIBUTE                                                                      \
+  (int)checked_index(love_number(args, n, 2, "Mesh"),                                  \
+                     m->attributes ? m->attributes : 3) +                              \
+      1
 
 LOVE_NATIVE(mesh_mode) {
   MESH;
@@ -1765,16 +2329,90 @@ LOVE_NATIVE(mesh_set_vertices) {
   return love_nothing(r);
 }
 
+static int mesh_attribute_index(const LoveMesh *m, const char *name) {
+  int count = m->attributes ? m->attributes : 3;
+  for (int i = 0; i < count; i++) {
+    const char *attribute = m->attributes ? m->format[i].name : attributes[i];
+    if (!strcmp(attribute, name)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+static void attach_attribute(ZxRuntime *r, MeshAttachments *attachments,
+                             const ZxValue *args, size_t n, const char *method,
+                             int sprite) {
+  LoveMesh *source = love_check(args, n, 2, &love_mesh_class, method);
+  int per_instance = !sprite && !love_is_nil(love_argument(args, n, 3))
+                         ? option(r, args, n, 3, attribute_steps, method)
+                         : 0;
+  char *name = love_string(r, args, n, 1, NULL, method);
+  char *source_name = !sprite && !love_is_nil(love_argument(args, n, 4))
+                          ? love_string(r, args, n, 4, NULL, method)
+                          : NULL;
+  int attribute = mesh_attribute_index(source, source_name ? source_name : name);
+  free(source_name);
+  AttachedAttribute *previous = attached_attribute(attachments, name);
+  if (attribute < 0 || (!previous && attachments->count == LOVE_MAX_ATTRIBUTES)) {
+    free(name);
+    zx_error("Invalid or unavailable source mesh attribute");
+  }
+  if (previous) {
+    free(previous->name);
+  } else {
+    previous = &attachments->values[attachments->count++];
+  }
+  *previous = (AttachedAttribute){args[2], attribute, per_instance, 0, name};
+}
+
+LOVE_NATIVE(mesh_attach) {
+  MESH;
+  attach_attribute(r, &m->attached, args, n, "attachAttribute", 0);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(mesh_detach) {
+  MESH;
+  char *name = love_string(r, args, n, 1, NULL, "detachAttribute");
+  AttachedAttribute *attribute = attached_attribute(&m->attached, name);
+  free(name);
+  if (attribute) {
+    free(attribute->name);
+    memmove(attribute, attribute + 1,
+            (size_t)(&m->attached.values[--m->attached.count] - attribute) *
+                sizeof *attribute);
+  }
+  return zx_boolean(attribute != NULL);
+}
+
+static int mesh_attribute_bit(ZxRuntime *r, LoveMesh *m, const ZxValue *args, size_t n,
+                              AttachedAttribute **link) {
+  char *name = love_string(r, args, n, 1, NULL, "Mesh attribute");
+  *link = attached_attribute(&m->attached, name);
+  int index = mesh_attribute_index(m, name);
+  free(name);
+  if (!*link && index < 0) {
+    zx_error("Unknown mesh attribute");
+  }
+  return index < 0 ? 0 : 1 << index;
+}
+
 LOVE_NATIVE(mesh_enabled) {
   MESH;
-  int a = option(r, args, n, 1, attributes, "isAttributeEnabled");
-  return zx_boolean(!(m->disabled & (1 << a)));
+  AttachedAttribute *link;
+  int bit = mesh_attribute_bit(r, m, args, n, &link);
+  return zx_boolean(link ? !link->disabled : !(m->disabled & bit));
 }
 
 LOVE_NATIVE(mesh_enable) {
   MESH;
-  int bit = 1 << option(r, args, n, 1, attributes, "setAttributeEnabled");
-  if (love_boolean(args, n, 2, 1)) {
+  AttachedAttribute *link;
+  int bit = mesh_attribute_bit(r, m, args, n, &link);
+  int enabled = love_boolean(args, n, 2, 1);
+  if (link) {
+    link->disabled = !enabled;
+  } else if (enabled) {
     m->disabled &= ~bit;
   } else {
     m->disabled |= bit;
@@ -1783,19 +2421,26 @@ LOVE_NATIVE(mesh_enable) {
 }
 
 LOVE_NATIVE(mesh_format) {
-  love_check(args, n, 0, &love_mesh_class, "getVertexFormat");
-  ZxValue out = zx_table(r, 3, 0);
-  ZxRoots roots = {r->roots, &out, 1};
+  MESH;
+  int count = m->attributes ? m->attributes : 3;
+  ZxValue values[] = {zx_table(r, count, 0), zx_void()};
+  ZxRoots roots = {r->roots, values, 2};
   r->roots = &roots;
-  for (int i = 0; i < 3; i++) {
-    ZxValue t = zx_table(r, 3, 0);
-    zx_table_set(r, out, zx_number(i + 1), t);
-    zx_table_set(r, t, zx_number(1), love_text(r, attributes[i]));
-    zx_table_set(r, t, zx_number(2), love_text(r, i == 2 ? "byte" : "float"));
-    zx_table_set(r, t, zx_number(3), zx_number(i == 2 ? 4 : 2));
+  for (int i = 0; i < count; i++) {
+    const MeshAttribute *entry = &m->format[i];
+    values[1] = zx_table(r, 3, 0);
+    zx_table_set(r, values[1], zx_number(1),
+                 love_text(r, m->attributes ? entry->name : attributes[i]));
+    zx_table_set(r, values[1], zx_number(2),
+                 love_text(r, attribute_kinds[m->attributes ? entry->kind : i == 2]));
+    zx_table_set(r, values[1], zx_number(3),
+                 zx_number(m->attributes ? entry->components
+                           : i == 2      ? 4
+                                         : 2));
+    zx_table_set(r, values[0], zx_number(i + 1), values[1]);
   }
   r->roots = roots.parent;
-  return out;
+  return values[0];
 }
 
 LOVE_NATIVE(mesh_map) {
@@ -1813,6 +2458,42 @@ LOVE_NATIVE(mesh_map) {
 LOVE_NATIVE(mesh_set_map) {
   MESH;
   ZxValue v = love_argument(args, n, 1);
+  if (v.type == ZX_STRING || v.type == ZX_USERDATA) {
+    static const char *const types[] = {"uint16", "uint32", NULL};
+    int size = option(r, args, n, 2, types, "setVertexMap") ? 4 : 2;
+    size_t bytes = 0;
+    char *owned =
+        v.type == ZX_STRING ? love_string(r, &v, 1, 0, &bytes, "setVertexMap") : NULL;
+    const unsigned char *raw =
+        owned ? (const unsigned char *)owned : love_file_data_bytes(v, &bytes);
+    if (!raw || !bytes || bytes % size || bytes / size > INT_MAX / 6) {
+      free(owned);
+      zx_error("Invalid vertex map byte length");
+    }
+    size_t count = bytes / size;
+    size_t *indices = malloc(count * sizeof *indices);
+    if (!indices) {
+      free(owned);
+      zx_error("out of memory");
+    }
+    for (size_t i = 0; i < count; i++) {
+      uint32_t index = 0;
+      for (int j = 0; j < size; j++) {
+        index |= (uint32_t)raw[i * size + j] << (j * 8);
+      }
+      if (index >= m->count) {
+        free(owned);
+        free(indices);
+        zx_error("Vertex map index out of range");
+      }
+      indices[i] = index;
+    }
+    free(owned);
+    free(m->indices);
+    m->indices = indices;
+    m->mapped = count;
+    return love_nothing(r);
+  }
   int table = v.type == ZX_TABLE;
   size_t count = love_is_nil(v) ? 0 : table ? zx_table_length(v) : n - 1;
   for (size_t i = 0; i < count; i++) {
@@ -1844,6 +2525,8 @@ LOVE_NATIVE(mesh_flush) {
 #undef ATTRIBUTE
 
 static const LoveFunction mesh_methods[] = {
+    {"Mesh", "attachAttribute", mesh_attach},
+    {"Mesh", "detachAttribute", mesh_detach},
     {"Mesh", "getDrawMode", mesh_mode},
     {"Mesh", "setDrawMode", mesh_set_mode},
     {"Mesh", "getDrawRange", mesh_range},
@@ -1867,28 +2550,58 @@ static const LoveFunction mesh_methods[] = {
 LOVE_NATIVE(new_mesh) {
   (void)self;
   love_boot(r);
-  ZxValue vertices = love_argument(args, n, 0);
+  ZxValue format = love_argument(args, n, 0);
+  ZxValue head =
+      format.type == ZX_TABLE ? zx_table_get(format, zx_number(1)) : zx_void();
+  int custom =
+      head.type == ZX_TABLE && zx_table_get(head, zx_number(1)).type == ZX_STRING;
+  ZxValue vertices = love_argument(args, n, custom);
   if (vertices.type != ZX_TABLE && vertices.type != ZX_NUMBER) {
-    zx_error("bad argument #1 to 'newMesh' (table expected, got %s)",
-             zx_type_name(vertices));
+    zx_error("bad argument to 'newMesh' (table or vertex count expected)");
   }
-  int mode = love_is_nil(love_argument(args, n, 1))
+  int mode = love_is_nil(love_argument(args, n, 1 + custom))
                  ? 0
-                 : option(r, args, n, 1, topologies, "newMesh");
+                 : option(r, args, n, 1 + custom, topologies, "newMesh");
   size_t count = vertices.type == ZX_NUMBER
                      ? checked_index(vertices.number, INT32_MAX / 6) + 1
                      : zx_table_length(vertices);
-  if (!count || count > INT32_MAX / 6) {
-    zx_error("Invalid mesh size");
+  size_t attribute_count = custom ? zx_table_length(format) : 0;
+  if (!count || count > INT32_MAX / 6 || attribute_count > LOVE_MAX_ATTRIBUTES ||
+      (attribute_count && count > SIZE_MAX / sizeof(float) / 4 / attribute_count)) {
+    zx_error("Invalid mesh size or vertex format");
   }
   LoveMesh *mesh = calloc(1, sizeof *mesh);
-  if (mesh) {
+  if (!mesh) {
+    zx_error("out of memory");
+  }
+  ZxValue object = love_object(r, &love_mesh_class, mesh, "Mesh", mesh_methods);
+  ZxRoots roots = {r->roots, &object, 1};
+  r->roots = &roots;
+  mesh->attributes = (int)attribute_count;
+  if (custom) {
+    mesh->custom = calloc(count * attribute_count * 4, sizeof *mesh->custom);
+    if (!mesh->custom) {
+      zx_error("out of memory");
+    }
+    for (size_t i = 0; i < attribute_count; i++) {
+      ZxValue entry = zx_table_get(format, zx_number(i + 1));
+      ZxValue fields[] = {zx_table_get(entry, zx_number(1)),
+                          zx_table_get(entry, zx_number(2)),
+                          zx_table_get(entry, zx_number(3))};
+      MeshAttribute *attr = &mesh->format[i];
+      attr->kind = (unsigned char)option(r, fields, 3, 1, attribute_kinds,
+                                         "newMesh vertex format");
+      attr->components =
+          (unsigned char)(checked_index(love_number(fields, 3, 2, "newMesh"), 4) + 1);
+      attr->name = love_string(r, fields, 3, 0, NULL, "newMesh attribute name");
+    }
+  } else {
     mesh->xy = malloc(count * 2 * sizeof *mesh->xy);
     mesh->uv = malloc(count * 2 * sizeof *mesh->uv);
     mesh->colors = malloc(count * sizeof *mesh->colors);
-  }
-  if (!mesh || !mesh->xy || !mesh->uv || !mesh->colors) {
-    zx_error("out of memory");
+    if (!mesh->xy || !mesh->uv || !mesh->colors) {
+      zx_error("out of memory");
+    }
   }
   for (size_t i = 0; i < count; i++) {
     if (vertices.type == ZX_NUMBER) {
@@ -1904,19 +2617,196 @@ LOVE_NATIVE(new_mesh) {
   mesh->count = count;
   mesh->mode = mode;
   mesh->texture = zx_null();
-  return love_object(r, &love_mesh_class, mesh, "Mesh", mesh_methods);
+  r->roots = roots.parent;
+  return object;
+}
+
+static int attribute_location(const char *name) {
+  for (int i = 0; i < 3; i++) {
+    if (!strcmp(name, attributes[i])) {
+      return i;
+    }
+  }
+  return active_shader ? glGetAttribLocation(active_shader->id, name) : -1;
+}
+
+static void read_mesh_attribute(const LoveMesh *m, int attribute, size_t index,
+                                float out[4]) {
+  if (m->attributes) {
+    memcpy(out, m->custom + (index * m->attributes + attribute) * 4, 4 * sizeof *out);
+  } else if (attribute == 2) {
+    LoveColor color = m->colors[index];
+    out[0] = color.r;
+    out[1] = color.g;
+    out[2] = color.b;
+    out[3] = color.a;
+  } else {
+    const float *pair = (attribute == 0 ? m->xy : m->uv) + index * 2;
+    out[0] = pair[0];
+    out[1] = pair[1];
+    out[2] = 0;
+    out[3] = 1;
+  }
+}
+
+typedef struct {
+  const LoveMesh *mesh;
+  int attribute, per_instance, location;
+} MeshBinding;
+
+static void mesh_matrix(float output[16], LoveMatrix matrix) {
+  const float *p = target_projection;
+  const float composed[] = {p[0] * matrix.a,
+                            p[5] * matrix.b,
+                            0,
+                            0,
+                            p[0] * matrix.c,
+                            p[5] * matrix.d,
+                            0,
+                            0,
+                            0,
+                            0,
+                            p[10],
+                            0,
+                            p[0] * matrix.e + p[12],
+                            p[5] * matrix.f + p[13],
+                            0,
+                            1};
+  memcpy(output, composed, sizeof composed);
+}
+
+static void begin_culling(void) {
+  if (STATE.cull) {
+    glEnable(GL_CULL_FACE);
+    glCullFace(STATE.cull == 1 ? GL_BACK : GL_FRONT);
+    glFrontFace(STATE.clockwise != view_flipped ? GL_CW : GL_CCW);
+  }
+}
+
+static void draw_mesh_instanced(const LoveMesh *mesh, LoveMatrix matrix,
+                                const LoveTexture *texture, size_t count,
+                                int instances) {
+  MeshBinding bindings[LOVE_MAX_ATTRIBUTES * 2];
+  int size = 0;
+  for (int i = 0; i < (mesh->attributes ? mesh->attributes : 3); i++) {
+    const char *name = mesh->attributes ? mesh->format[i].name : attributes[i];
+    int location = attribute_location(name);
+    if (location >= 0 && !(mesh->disabled & (1 << i)) &&
+        !attached_attribute((MeshAttachments *)&mesh->attached, name)) {
+      bindings[size++] = (MeshBinding){mesh, i, 0, location};
+    }
+  }
+  size_t required = mesh->range.first + count;
+  if (mesh->indices) {
+    required = 0;
+    for (size_t i = 0; i < count; i++) {
+      size_t index = mesh->indices[mesh->range.first + i];
+      required = index >= required ? index + 1 : required;
+    }
+  }
+  for (int i = 0; i < mesh->attached.count; i++) {
+    const AttachedAttribute *link = &mesh->attached.values[i];
+    int location = attribute_location(link->name);
+    if (location < 0 || link->disabled) {
+      continue;
+    }
+    LoveMesh *source = zx_userdata_data(link->mesh, &love_mesh_class);
+    if (source->count < (link->per_instance ? (size_t)instances : required)) {
+      zx_error("Attached mesh attribute has too few vertices");
+    }
+    bindings[size++] =
+        (MeshBinding){source, link->attribute, link->per_instance, location};
+  }
+  size_t total = 0;
+  for (int i = 0; i < size; i++) {
+    size_t length = bindings[i].per_instance ? (size_t)instances : count;
+    if (length > SIZE_MAX / 4 / sizeof(float) - total) {
+      zx_error("Mesh draw is too large");
+    }
+    total += length;
+  }
+  GLenum target = texture_targets[texture->type];
+  float projection[16];
+  mesh_matrix(projection, matrix);
+  love_graphics_flush();
+  use_draw_shader(texture->type, 0, projection, STATE.color);
+  float *values = total ? malloc(total * 4 * sizeof *values) : NULL;
+  if (total && !values) {
+    glUseProgram(program);
+    zx_error("out of memory");
+  }
+  glBindTexture(target, texture->id);
+  if (!mesh_array) {
+    glGenVertexArrays(1, &mesh_array);
+  }
+  if (!mesh_buffer) {
+    glGenBuffers(1, &mesh_buffer);
+  }
+  glBindVertexArray(mesh_array);
+  glBindBuffer(GL_ARRAY_BUFFER, mesh_buffer);
+  glVertexAttrib4f(0, 0, 0, 0, 1);
+  glVertexAttrib4f(1, 0, 0, 0, 1);
+  glVertexAttrib4f(2, 1, 1, 1, 1);
+  float *next = values;
+  for (int i = 0; i < size; i++) {
+    MeshBinding binding = bindings[i];
+    size_t length = binding.per_instance ? (size_t)instances : count;
+    for (size_t j = 0; j < length; j++) {
+      size_t index = binding.per_instance ? j : mesh->range.first + j;
+      if (!binding.per_instance && mesh->indices) {
+        index = mesh->indices[index];
+      }
+      read_mesh_attribute(binding.mesh, binding.attribute, index, next + j * 4);
+    }
+    glEnableVertexAttribArray(binding.location);
+    glVertexAttribPointer(binding.location, 4, GL_FLOAT, GL_FALSE, 0,
+                          (void *)(uintptr_t)((next - values) * sizeof *values));
+    glVertexAttribDivisor(binding.location, binding.per_instance ? 1 : 0);
+    next += length * 4;
+  }
+  glBufferData(GL_ARRAY_BUFFER, total * 4 * sizeof *values, values, GL_STREAM_DRAW);
+  free(values);
+  static const GLenum modes[] = {GL_TRIANGLE_FAN, GL_TRIANGLE_STRIP, GL_TRIANGLES,
+                                 GL_POINTS};
+  if (mesh->mode != ZM_POINTS) {
+    begin_culling();
+  }
+  if (STATE.wireframe && mesh->mode != ZM_POINTS && mesh->mode == ZM_TRIANGLES) {
+    for (size_t i = 0; i + 2 < count; i += 3) {
+      glDrawArraysInstanced(GL_LINE_LOOP, (GLint)i, 3, instances);
+      draw_calls++;
+    }
+  } else {
+    glDrawArraysInstanced(modes[mesh->mode], 0, (GLsizei)count, instances);
+    draw_calls++;
+  }
+  glDisable(GL_CULL_FACE);
+  for (int i = 0; i < size; i++) {
+    glVertexAttribDivisor(bindings[i].location, 0);
+    glDisableVertexAttribArray(bindings[i].location);
+  }
+  glBindVertexArray(vertex_array);
+  glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer);
+  glUseProgram(program);
 }
 
 static ZxValue draw_mesh(ZxRuntime *r, const LoveMesh *mesh, const ZxValue *args,
-                         size_t n) {
-  LoveMatrix m = zm_concat(STATE.transform, love_local_matrix(args, n, 1));
+                         size_t n, size_t at, int instances) {
+  LoveMatrix m = zm_concat(STATE.transform, love_local_matrix(args, n, at));
   size_t count = zm_visible(mesh->range, mesh->indices ? mesh->mapped : mesh->count);
-  if (!count || (mesh->disabled & 1)) {
+  if (!count || !instances) {
     return love_nothing(r);
   }
   const LoveTexture *texture = love_drawable_texture(mesh->texture);
-  if (texture && texture == canvas_texture) {
-    zx_error("Cannot draw a Canvas into itself");
+  if (texture && (texture_is_target(texture) || texture->unreadable)) {
+    zx_error("Cannot draw this Canvas");
+  }
+  if (mesh->attributes || mesh->attached.count || instances != 1 || active_shader) {
+    draw_mesh_instanced(mesh, m, texture ? texture : &white, count, instances);
+    return love_nothing(r);
+  }
+  if (mesh->disabled & 1) {
+    return love_nothing(r);
   }
   int points = mesh->mode == ZM_POINTS;
   size_t total = points                       ? count * 6
@@ -1958,6 +2848,16 @@ static ZxValue draw_mesh(ZxRuntime *r, const LoveMesh *mesh, const ZxValue *args
   return love_nothing(r);
 }
 
+LOVE_NATIVE(draw_instanced) {
+  love_boot(r);
+  LoveMesh *mesh = love_check(args, n, 0, &love_mesh_class, "drawInstanced");
+  int instances = love_image_integer(args, n, 1, "drawInstanced");
+  if (instances < 0) {
+    zx_error("Invalid number of mesh instances");
+  }
+  return draw_mesh(r, mesh, args, n, 2, instances);
+}
+
 LoveMatrix love_local_matrix(const ZxValue *args, size_t n, size_t at) {
   if (love_argument(args, n, at).type == ZX_USERDATA) {
     return love_transform_matrix(args + at, n - at);
@@ -1976,6 +2876,8 @@ LoveMatrix love_local_matrix(const ZxValue *args, size_t n, size_t at) {
 typedef struct {
   ZxValue texture;
   Vertex *items;
+  int *layers;
+  MeshAttachments attached;
   GLuint array, buffer;
   size_t allocated, dirty_first, dirty_end;
   size_t count, capacity;
@@ -1985,7 +2887,9 @@ typedef struct {
 } Sprites;
 
 static void sprite_trace(void *p, void (*mark)(ZxValue)) {
-  mark(((Sprites *)p)->texture);
+  Sprites *s = p;
+  mark(s->texture);
+  attachments_trace(&s->attached, mark);
 }
 
 static void sprite_free(void *p) {
@@ -1995,6 +2899,8 @@ static void sprite_free(void *p) {
     glDeleteBuffers(1, &s->buffer);
   }
   free(s->items);
+  free(s->layers);
+  attachments_free(&s->attached);
   free(p);
 }
 
@@ -2005,22 +2911,40 @@ static void sprite_reserve(Sprites *s, size_t count) {
   if (count > INT32_MAX / 6) {
     zx_error("Too many sprites");
   }
+  size_t previous = s->capacity;
   Vertex *items = zm_reserve(s->items, &s->capacity, count, 6 * sizeof(*items));
   if (!items) {
     zx_error("out of memory");
   }
   s->items = items;
+  if (s->capacity != previous) {
+    int *layers = realloc(s->layers, s->capacity * sizeof *layers);
+    if (!layers) {
+      s->capacity = previous;
+      zx_error("out of memory");
+    }
+    s->layers = layers;
+  }
 }
 
 #define SPRITES Sprites *s = love_check(args, n, 0, &sprite_class, "SpriteBatch")
 
-static ZxValue sprite_store(ZxRuntime *r, const ZxValue *args, size_t n, int update) {
+static ZxValue sprite_store(ZxRuntime *r, const ZxValue *args, size_t n, int update,
+                            int layered) {
   SPRITES;
   size_t i =
       update ? checked_index(love_number(args, n, 1, "set"), s->count) : s->count;
   size_t at = update ? 2 : 1;
-  LoveQuad *q = zx_userdata_data(love_argument(args, n, at), &love_quad_class);
   const LoveTexture *t = love_drawable_texture(s->texture);
+  int layer = 0;
+  if (layered) {
+    if (t->type != LOVE_TEXTURE_ARRAY) {
+      zx_error("SpriteBatch does not use an array texture");
+    }
+    layer =
+        (int)checked_index(love_number(args, n, at++, "SpriteBatch layer"), t->slices);
+  }
+  LoveQuad *q = zx_userdata_data(love_argument(args, n, at), &love_quad_class);
   ZmSprite item = {love_local_matrix(args, n, at + !!q), s->color,
                    q ? *q : (LoveQuad){0, 0, t->width, t->height, t->width, t->height}};
   if (!update) {
@@ -2028,6 +2952,7 @@ static ZxValue sprite_store(ZxRuntime *r, const ZxValue *args, size_t n, int upd
     s->count++;
   }
   zm_sprite_vertices(&item, s->items + i * 6);
+  s->layers[i] = layer;
   if (!s->dirty_end || i < s->dirty_first) {
     s->dirty_first = i;
   }
@@ -2038,11 +2963,25 @@ static ZxValue sprite_store(ZxRuntime *r, const ZxValue *args, size_t n, int upd
 }
 
 LOVE_NATIVE(sprite_add) {
-  return sprite_store(r, args, n, 0);
+  return sprite_store(r, args, n, 0, 0);
 }
 
 LOVE_NATIVE(sprite_set) {
-  return sprite_store(r, args, n, 1);
+  return sprite_store(r, args, n, 1, 0);
+}
+
+LOVE_NATIVE(sprite_add_layer) {
+  return sprite_store(r, args, n, 0, 1);
+}
+
+LOVE_NATIVE(sprite_set_layer) {
+  return sprite_store(r, args, n, 1, 1);
+}
+
+LOVE_NATIVE(sprite_attach) {
+  SPRITES;
+  attach_attribute(r, &s->attached, args, n, "SpriteBatch attachAttribute", 1);
+  return love_nothing(r);
 }
 
 LOVE_NATIVE(sprite_clear) {
@@ -2087,8 +3026,15 @@ LOVE_NATIVE(sprite_texture) {
 
 LOVE_NATIVE(sprite_set_texture) {
   SPRITES;
-  if (!love_drawable_texture(love_argument(args, n, 1))) {
-    zx_error("Expected a texture");
+  const LoveTexture *texture = love_drawable_texture(love_argument(args, n, 1));
+  const LoveTexture *before = love_drawable_texture(s->texture);
+  if (!texture || texture->unreadable || texture->type != before->type) {
+    zx_error("Expected a texture of the same type");
+  }
+  for (size_t i = 0; i < s->count; i++) {
+    if (s->layers[i] >= texture->slices) {
+      zx_error("Texture has too few layers for the SpriteBatch");
+    }
   }
   s->texture = args[1];
   return love_nothing(r);
@@ -2130,6 +3076,9 @@ LOVE_NATIVE(sprite_flush) {
 #undef SPRITES
 static const LoveFunction sprite_methods[] = {
     {"SpriteBatch", "add", sprite_add},
+    {"SpriteBatch", "addLayer", sprite_add_layer},
+    {"SpriteBatch", "setLayer", sprite_set_layer},
+    {"SpriteBatch", "attachAttribute", sprite_attach},
     {"SpriteBatch", "set", sprite_set},
     {"SpriteBatch", "getBufferSize", sprite_size},
     {"SpriteBatch", "getCount", sprite_count},
@@ -2144,7 +3093,9 @@ static const LoveFunction sprite_methods[] = {
 
 LOVE_NATIVE(new_batch) {
   static const char *const hints[] = {"dynamic", "static", "stream", NULL};
-  if (!love_drawable_texture(love_argument(args, n, 0))) {
+  const LoveTexture *texture = love_drawable_texture(love_argument(args, n, 0));
+  if (!texture || texture->unreadable ||
+      (texture->type != LOVE_TEXTURE_2D && texture->type != LOVE_TEXTURE_ARRAY)) {
     zx_error("Expected a texture");
   }
   size_t capacity =
@@ -2169,33 +3120,93 @@ static int draw_sprites(ZxValue value, LoveMatrix m, LoveColor color) {
     return 0;
   }
   const LoveTexture *texture = love_drawable_texture(s->texture);
-  if (texture == canvas_texture) {
-    zx_error("Cannot draw a Canvas into itself");
+  if (texture_is_target(texture) || texture->unreadable) {
+    zx_error("Cannot draw this Canvas");
   }
   size_t count = zm_visible(s->range, s->count);
   if (!count) {
     return 1;
   }
+  size_t first = s->range.first, end = first + count;
+  int locations[LOVE_MAX_ATTRIBUTES], slots[LOVE_MAX_ATTRIBUTES], bindings = 0;
+  for (int i = 0; i < s->attached.count; i++) {
+    AttachedAttribute *link = &s->attached.values[i];
+    int location = attribute_location(link->name);
+    if (location < 0) {
+      continue;
+    }
+    LoveMesh *source = zx_userdata_data(link->mesh, &love_mesh_class);
+    if (source->count < end * 4 || location < 3) {
+      zx_error("Invalid SpriteBatch mesh attribute");
+    }
+    slots[bindings] = i;
+    locations[bindings++] = location;
+  }
   love_graphics_flush();
+  float matrix[16];
+  mesh_matrix(matrix, m);
+  use_draw_shader(texture->type, (float)s->layers[first], matrix, color);
   sprite_upload(s);
   glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, texture->id);
+  glBindTexture(texture_targets[texture->type], texture->id);
   glBindVertexArray(s->array);
-  float *p = target_projection;
-  float matrix[16] = {
-      p[0] * m.a, p[5] * m.b, 0,     0, p[0] * m.c,         p[5] * m.d,         0, 0,
-      0,          0,          p[10], 0, p[0] * m.e + p[12], p[5] * m.f + p[13], 0, 1};
-  glUniformMatrix4fv(projection_uniform, 1, GL_FALSE, matrix);
-  int tint = color.r != 1 || color.g != 1 || color.b != 1 || color.a != 1;
-  if (tint) {
-    glUniform4f(tint_uniform, color.r, color.g, color.b, color.a);
+  if (bindings) {
+    static const unsigned char corners[] = {0, 1, 2, 0, 2, 3};
+    if (end > SIZE_MAX / (size_t)bindings / 24 / sizeof(float)) {
+      zx_error("SpriteBatch attributes are too large");
+    }
+    size_t stride = end * 24;
+    float *values = calloc(stride * bindings, sizeof *values);
+    if (!values) {
+      zx_error("out of memory");
+    }
+    if (!mesh_buffer) {
+      glGenBuffers(1, &mesh_buffer);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, mesh_buffer);
+    for (int i = 0; i < bindings; i++) {
+      AttachedAttribute *link = &s->attached.values[slots[i]];
+      LoveMesh *source = zx_userdata_data(link->mesh, &love_mesh_class);
+      for (size_t sprite = first; sprite < end; sprite++) {
+        for (size_t j = 0; j < sizeof corners; j++) {
+          read_mesh_attribute(source, link->attribute, sprite * 4 + corners[j],
+                              values + stride * i + sprite * 24 + 4 * j);
+        }
+      }
+      glEnableVertexAttribArray(locations[i]);
+      glVertexAttribPointer(locations[i], 4, GL_FLOAT, GL_FALSE, 0,
+                            (void *)(uintptr_t)(stride * i * sizeof *values));
+    }
+    glBufferData(GL_ARRAY_BUFFER, stride * bindings * sizeof *values, values,
+                 GL_STREAM_DRAW);
+    free(values);
   }
-  glDrawArrays(GL_TRIANGLES, (GLint)(6 * s->range.first), (GLsizei)(6 * count));
-  glUniformMatrix4fv(projection_uniform, 1, GL_FALSE, target_projection);
-  if (tint) {
-    glUniform4f(tint_uniform, 1, 1, 1, 1);
+  for (size_t i = first; i < end;) {
+    int layer = s->layers[i];
+    size_t run = i + 1;
+    while (run < end && s->layers[run] == layer) {
+      run++;
+    }
+    if (i != first) {
+      use_draw_shader(texture->type, (float)layer, matrix, color);
+    }
+    if (STATE.wireframe) {
+      for (size_t vertex = i * 6; vertex < run * 6; vertex += 3) {
+        glDrawArrays(GL_LINE_LOOP, (GLint)vertex, 3);
+        draw_calls++;
+      }
+    } else {
+      glDrawArrays(GL_TRIANGLES, (GLint)(6 * i), (GLsizei)(6 * (run - i)));
+      draw_calls++;
+    }
+    i = run;
+  }
+  for (int i = 0; i < bindings; i++) {
+    glDisableVertexAttribArray(locations[i]);
   }
   glBindVertexArray(vertex_array);
+  glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer);
+  glUseProgram(program);
   return 1;
 }
 
@@ -2205,7 +3216,7 @@ LOVE_NATIVE(draw) {
   ZxValue drawable = love_argument(args, n, 0);
   LoveMesh *mesh = zx_userdata_data(drawable, &love_mesh_class);
   if (mesh) {
-    return draw_mesh(r, mesh, args, n);
+    return draw_mesh(r, mesh, args, n, 1, 1);
   }
   const LoveTexture *texture = love_drawable_texture(drawable);
   LoveQuad *quad =
@@ -2216,16 +3227,37 @@ LOVE_NATIVE(draw) {
     love_draw_quad(texture, quad, m, STATE.color);
   } else if (!draw_sprites(drawable, m, STATE.color) &&
              !love_draw_text(drawable, m, STATE.color) &&
-             !love_draw_particles(drawable, m, STATE.color)) {
+             !love_draw_particles(drawable, m, STATE.color)
+#if !defined(__ANDROID__) && !defined(_WIN32)
+             && !love_draw_video(drawable, m, STATE.color)
+#endif
+  ) {
     zx_error("bad argument #1 to 'draw' (Drawable expected, got %s)",
              zx_type_name(drawable));
   }
   return love_nothing(r);
 }
 
-void love_draw_quad(const LoveTexture *texture, const LoveQuad *quad, LoveMatrix m,
-                    LoveColor color) {
-  if (texture == canvas_texture) {
+static void draw_texture_layer(const LoveTexture *, const LoveQuad *, LoveMatrix,
+                               LoveColor, int);
+
+LOVE_NATIVE(draw_layer) {
+  love_boot(r);
+  const LoveTexture *texture = love_drawable_texture(love_argument(args, n, 0));
+  if (!texture || texture->type != LOVE_TEXTURE_ARRAY) {
+    zx_error("drawLayer requires an array texture");
+  }
+  int layer = (int)checked_index(love_number(args, n, 1, "drawLayer"), texture->slices);
+  LoveQuad *quad = zx_userdata_data(love_argument(args, n, 2), &love_quad_class);
+  LoveMatrix matrix =
+      zm_concat(STATE.transform, love_local_matrix(args, n, 2 + !!quad));
+  draw_texture_layer(texture, quad, matrix, STATE.color, layer);
+  return love_nothing(r);
+}
+
+static void draw_texture_layer(const LoveTexture *texture, const LoveQuad *quad,
+                               LoveMatrix m, LoveColor color, int layer) {
+  if (!texture->id || texture->unreadable || texture_is_target(texture)) {
     zx_error("Cannot draw a Canvas into itself");
   }
   LoveQuad full = {
@@ -2233,7 +3265,8 @@ void love_draw_quad(const LoveTexture *texture, const LoveQuad *quad, LoveMatrix
   if (!quad) {
     quad = &full;
   }
-  float w = (float)quad->width, h = (float)quad->height;
+  float dpi = texture->dpi > 0 ? texture->dpi : 1;
+  float w = (float)quad->width / dpi, h = (float)quad->height / dpi;
   float corners[] = {0, 0, w, 0, w, h, 0, h};
   float position[8];
   for (int i = 0; i < 4; i++) {
@@ -2244,7 +3277,24 @@ void love_draw_quad(const LoveTexture *texture, const LoveQuad *quad, LoveMatrix
   float u1 = (float)((quad->x + quad->width) / quad->source_width);
   float v1 = (float)((quad->y + quad->height) / quad->source_height);
   float uv[] = {u0, v0, u1, v0, u1, v1, u0, v1};
-  love_graphics_quad(texture, position, uv, color);
+  if (texture->type == LOVE_TEXTURE_2D) {
+    love_graphics_quad(texture, position, uv, color);
+  } else {
+    static const int order[] = {0, 1, 2, 0, 2, 3};
+    reserve_layer(6, texture->id, texture->type, layer);
+    for (int i = 0; i < 6; i++) {
+      int index = order[i] * 2;
+      vertex(position[index], position[index + 1], uv[index], uv[index + 1], color);
+    }
+  }
+}
+
+void love_draw_quad(const LoveTexture *texture, const LoveQuad *quad, LoveMatrix matrix,
+                    LoveColor color) {
+  if (texture->type == LOVE_TEXTURE_CUBE || texture->type == LOVE_TEXTURE_VOLUME) {
+    zx_error("Cube and volume textures are sampled by shaders");
+  }
+  draw_texture_layer(texture, quad, matrix, color, 0);
 }
 
 /* Canvases render into a framebuffer-backed texture. */
@@ -2253,16 +3303,125 @@ static void canvas_finalize(void *data) {
   LoveCanvas *canvas = data;
   if (started) {
     glDeleteFramebuffers(1, &canvas->framebuffer);
+    glDeleteFramebuffers(1, &canvas->resolve_framebuffer);
     glDeleteRenderbuffers(1, &canvas->depth_stencil);
+    glDeleteRenderbuffers(1, &canvas->color_buffer);
   }
   love_texture_destroy(&canvas->texture);
+  canvas_count--;
   free(canvas);
+}
+
+static void configure_attachment(GLenum attachment) {
+  if (attachment != GL_COLOR_ATTACHMENT0) {
+    GLenum none = GL_NONE;
+    glDrawBuffers(1, &none);
+    glReadBuffer(GL_NONE);
+  }
+}
+
+static int canvas_format_supported(size_t index, int readable) {
+  int *cached = &format_support[index][readable];
+  if (*cached) {
+    return *cached > 0;
+  }
+  const LovePixelFormat *format = &canvas_pixel_formats[index];
+  if ((!float_color &&
+       (format->type == GL_FLOAT || format->type == GL_HALF_FLOAT ||
+        format->internal == GL_R11F_G11F_B10F) &&
+       format->attachment == GL_COLOR_ATTACHMENT0) ||
+      (!norm16_color && format->type == GL_UNSIGNED_SHORT && index >= 5 &&
+       index <= 7)) {
+    *cached = -1;
+    return 0;
+  }
+#ifdef __EMSCRIPTEN__
+  if (readable && format->attachment == GL_STENCIL_ATTACHMENT) {
+    *cached = -1;
+    return 0;
+  }
+#endif
+  love_graphics_flush();
+  GLuint id, framebuffer;
+  glGenFramebuffers(1, &framebuffer);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  if (readable) {
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexImage2D(GL_TEXTURE_2D, 0, format->internal, 1, 1, 0, format->external,
+                 format->type, NULL);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, format->attachment, GL_TEXTURE_2D, id, 0);
+  } else {
+    glGenRenderbuffers(1, &id);
+    glBindRenderbuffer(GL_RENDERBUFFER, id);
+    glRenderbufferStorage(GL_RENDERBUFFER, format->internal, 1, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, format->attachment, GL_RENDERBUFFER, id);
+  }
+  configure_attachment(format->attachment);
+  int supported = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  while (glGetError() != GL_NO_ERROR) {
+    supported = 0;
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
+  glDeleteFramebuffers(1, &framebuffer);
+  if (readable) {
+    glDeleteTextures(1, &id);
+  } else {
+    glDeleteRenderbuffers(1, &id);
+  }
+  *cached = supported ? 1 : -1;
+  return supported;
+}
+
+LOVE_NATIVE(get_canvas_formats) {
+  love_boot(r);
+  ZxValue first = love_argument(args, n, 0);
+  int readable = first.type == ZX_BOOLEAN ? zx_lua_truth(first) : -1;
+  ZxValue table = love_argument(args, n, readable >= 0 ? 1 : 0);
+  if (table.type != ZX_TABLE) {
+    table = zx_table(r, 0, LOVE_PIXEL_FORMATS + 2);
+  }
+  ZxRoots roots = {r->roots, &table, 1};
+  r->roots = &roots;
+  for (size_t i = 0; i < LOVE_PIXEL_FORMATS; i++) {
+    int test_readable = readable < 0
+                            ? canvas_pixel_formats[i].attachment == GL_COLOR_ATTACHMENT0
+                            : readable;
+    int supported = canvas_format_supported(i, test_readable);
+    zx_table_set(r, table, love_text(r, canvas_pixel_formats[i].name),
+                 zx_boolean(supported));
+  }
+  zx_table_set(r, table, love_text(r, "normal"),
+               zx_boolean(canvas_format_supported(0, readable != 0)));
+  zx_table_set(r, table, love_text(r, "hdr"),
+               zx_boolean(canvas_format_supported(1, readable != 0)));
+  r->roots = roots.parent;
+  return table;
+}
+
+static void canvas_finish(LoveCanvas *canvas) {
+  if (!canvas || !canvas->dirty) {
+    return;
+  }
+  if (canvas->resolve_framebuffer) {
+    int w = canvas->texture.width, h = canvas->texture.height;
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, canvas->framebuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, canvas->resolve_framebuffer);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
+    apply_scissor();
+  }
+  if (canvas->mipmap == LOVE_MIPMAP_AUTO) {
+    glBindTexture(GL_TEXTURE_2D, canvas->texture.id);
+    glGenerateMipmap(GL_TEXTURE_2D);
+  }
+  canvas->dirty = 0;
 }
 
 const ZxClass love_canvas_class = {.name = "Canvas", .finalize = canvas_finalize};
 
-/* Both Image and Canvas are single-level 2D RGBA8 textures. Their Lua
-   methods share the same validation and manipulate the same GL sampler. */
+/* Image and Canvas Lua methods share mip and sampler validation. */
 static LoveTexture *check_texture(const ZxValue *args, size_t n, int check_level) {
   LoveTexture *t = love_drawable_texture(love_argument(args, n, 0));
   if (!t) {
@@ -2299,7 +3458,9 @@ LOVE_NATIVE(texture_dimensions) {
 
 LOVE_NATIVE(texture_format) {
   LoveTexture *t = check_texture(args, n, 0);
-  return love_text(r, t->compressed_format ? t->compressed_format : "rgba8");
+  return love_text(r, t->compressed_format ? t->compressed_format
+                      : t->format          ? t->format
+                                           : "rgba8");
 }
 
 LOVE_NATIVE(texture_level_count) {
@@ -2307,23 +3468,27 @@ LOVE_NATIVE(texture_level_count) {
 }
 
 LOVE_NATIVE(texture_type) {
-  check_texture(args, n, 0);
-  return love_text(r, "2d");
+  return love_text(r, texture_types[check_texture(args, n, 0)->type]);
 }
 
 LOVE_NATIVE(texture_readable) {
-  check_texture(args, n, 0);
-  return zx_boolean(1);
+  return zx_boolean(!check_texture(args, n, 0)->unreadable);
 }
 
 LOVE_NATIVE(texture_depth) {
-  check_texture(args, n, 1);
-  return zx_number(1);
+  LoveTexture *t = check_texture(args, n, 1);
+  return zx_number(t->type == LOVE_TEXTURE_VOLUME ? mip_dimension(t->slices, args, n)
+                                                  : 1);
 }
 
-LOVE_NATIVE(texture_unit) {
-  check_texture(args, n, 0);
-  return zx_number(1);
+LOVE_NATIVE(texture_layers) {
+  LoveTexture *t = check_texture(args, n, 0);
+  return zx_number(t->type == LOVE_TEXTURE_ARRAY ? t->slices : 1);
+}
+
+LOVE_NATIVE(texture_dpi) {
+  float dpi = check_texture(args, n, 0)->dpi;
+  return zx_number(dpi > 0 ? dpi : 1);
 }
 
 static int texture_mode(ZxRuntime *r, const ZxValue *args, size_t n, size_t at,
@@ -2341,7 +3506,9 @@ static int texture_mode(ZxRuntime *r, const ZxValue *args, size_t n, size_t at,
 }
 
 static const char *const filters[] = {"linear", "nearest", NULL};
-static const char *const wraps[] = {"clamp", "repeat", "mirroredrepeat", NULL};
+static const char *const wraps[] = {"clamp", "repeat", "mirroredrepeat", "clampzero",
+                                    NULL};
+static int clamp_zero_supported(void);
 
 void love_filter_arguments(ZxRuntime *r, const ZxValue *args, size_t n, int *min,
                            int *mag) {
@@ -2369,8 +3536,69 @@ LOVE_NATIVE(texture_get_filter) {
   return zx_lua_pack(r, result, 3);
 }
 
+LOVE_NATIVE(texture_set_mipmap_filter) {
+  LoveTexture *t = check_texture(args, n, 0);
+  int mode = love_is_nil(love_argument(args, n, 1))
+                 ? 0
+                 : 1 + texture_mode(r, args, n, 1, filters, "setMipmapFilter");
+  float sharpness = love_optional(args, n, 2, 0, "setMipmapFilter");
+  if ((mode && t->levels < 2) || t->unreadable) {
+    zx_error("Texture has no mipmap chain");
+  }
+  if (!isfinite(sharpness)) {
+    zx_error("Invalid mipmap sharpness");
+  }
+  t->mip_filter = mode;
+  love_texture_filters(t, t->min_nearest, t->mag_nearest);
+#ifdef _WIN32
+  GLfloat max_bias;
+  glGetFloatv(GL_MAX_TEXTURE_LOD_BIAS, &max_bias);
+  sharpness = fminf(max_bias, fmaxf(-max_bias, sharpness));
+  glTexParameterf(texture_targets[t->type], GL_TEXTURE_LOD_BIAS, -sharpness);
+  t->mip_sharpness = sharpness;
+#endif
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(texture_get_mipmap_filter) {
+  LoveTexture *t = check_texture(args, n, 0);
+  ZxValue result[] = {t->mip_filter ? love_text(r, filters[t->mip_filter - 1])
+                                    : zx_void(),
+                      zx_number(t->mip_sharpness)};
+  return zx_lua_pack(r, result, 2);
+}
+
+LOVE_NATIVE(texture_set_depth_sample_mode) {
+  LoveTexture *t = check_texture(args, n, 0);
+  int mode = love_is_nil(love_argument(args, n, 1))
+                 ? 0
+                 : 1 + texture_mode(r, args, n, 1, comparisons, "setDepthSampleMode");
+  if (!t->id || !t->format || strncmp(t->format, "depth", 5)) {
+    if (mode) {
+      zx_error("Depth sampling requires a readable depth texture");
+    }
+    return love_nothing(r);
+  }
+  love_graphics_flush();
+  GLenum target = texture_targets[t->type];
+  glBindTexture(target, t->id);
+  glTexParameteri(target, GL_TEXTURE_COMPARE_MODE,
+                  mode ? GL_COMPARE_REF_TO_TEXTURE : GL_NONE);
+  if (mode) {
+    glTexParameteri(target, GL_TEXTURE_COMPARE_FUNC, stencil_ops[mode - 1]);
+  }
+  t->depth_compare = mode;
+  batch_texture = 0;
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(texture_get_depth_sample_mode) {
+  LoveTexture *t = check_texture(args, n, 0);
+  return t->depth_compare ? love_text(r, comparisons[t->depth_compare - 1]) : zx_void();
+}
+
 LOVE_NATIVE(texture_set_wrap) {
-  static const GLint mode[] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT};
+  static const GLint mode[] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, 0x812D};
   LoveTexture *t = check_texture(args, n, 0);
   int x = texture_mode(r, args, n, 1, wraps, "setWrap");
   int y = love_is_nil(love_argument(args, n, 2))
@@ -2379,10 +3607,18 @@ LOVE_NATIVE(texture_set_wrap) {
   int z = love_is_nil(love_argument(args, n, 3))
               ? x
               : texture_mode(r, args, n, 3, wraps, "setWrap");
+  if ((x == 3 || y == 3 || (t->type != LOVE_TEXTURE_2D && z == 3)) &&
+      !clamp_zero_supported()) {
+    return zx_boolean(0);
+  }
   love_graphics_flush();
-  glBindTexture(GL_TEXTURE_2D, t->id);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, mode[x]);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, mode[y]);
+  GLenum target = texture_targets[t->type];
+  glBindTexture(target, t->id);
+  glTexParameteri(target, GL_TEXTURE_WRAP_S, mode[x]);
+  glTexParameteri(target, GL_TEXTURE_WRAP_T, mode[y]);
+  if (t->type != LOVE_TEXTURE_2D) {
+    glTexParameteri(target, GL_TEXTURE_WRAP_R, mode[z]);
+  }
   batch_texture = 0;
   t->wrap_s = x;
   t->wrap_t = y;
@@ -2408,33 +3644,45 @@ const LoveFunction love_texture_methods[] = {
     {"Texture", "getTextureType", texture_type},
     {"Texture", "isReadable", texture_readable},
     {"Texture", "getDepth", texture_depth},
-    {"Texture", "getLayerCount", texture_unit},
-    {"Texture", "getDPIScale", texture_unit},
+    {"Texture", "getLayerCount", texture_layers},
+    {"Texture", "getDPIScale", texture_dpi},
     {"Texture", "getMipmapCount", texture_level_count},
     {"Texture", "setFilter", texture_set_filter},
     {"Texture", "getFilter", texture_get_filter},
+    {"Texture", "setMipmapFilter", texture_set_mipmap_filter},
+    {"Texture", "getMipmapFilter", texture_get_mipmap_filter},
+    {"Texture", "setDepthSampleMode", texture_set_depth_sample_mode},
+    {"Texture", "getDepthSampleMode", texture_get_depth_sample_mode},
     {"Texture", "setWrap", texture_set_wrap},
     {"Texture", "getWrap", texture_get_wrap},
     {NULL, NULL, NULL}};
 
 LOVE_NATIVE(canvas_new_image_data) {
   LoveCanvas *canvas = love_check(args, n, 0, &love_canvas_class, "newImageData");
-  if (canvas_texture == &canvas->texture) {
+  if (texture_is_target(&canvas->texture)) {
     zx_error("Cannot read pixels from the active Canvas");
   }
-  if (love_optional(args, n, 2, 1, "newImageData") != 1) {
+  double level = love_optional(args, n, 2, 1, "newImageData");
+  if (!(level >= 1 && level <= canvas->texture.levels && level == floor(level))) {
     zx_error("Invalid mipmap index");
   }
-  int x = 0, y = 0, width = canvas->texture.width, height = canvas->texture.height;
+  if (canvas->texture.unreadable ||
+      canvas->format->attachment != GL_COLOR_ATTACHMENT0 ||
+      love_optional(args, n, 1, 1, "newImageData") != 1) {
+    zx_error("Canvas pixels cannot be read from this slice");
+  }
+  int mip = (int)level;
+  int full_width = mip_size(canvas->texture.width, mip - 1);
+  int full_height = mip_size(canvas->texture.height, mip - 1);
+  int x = 0, y = 0, width = full_width, height = full_height;
   if (!love_is_nil(love_argument(args, n, 3))) {
     x = love_image_integer(args, n, 3, "newImageData");
     y = love_image_integer(args, n, 4, "newImageData");
     width = love_image_integer(args, n, 5, "newImageData");
     height = love_image_integer(args, n, 6, "newImageData");
   }
-  if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
-      x > canvas->texture.width - width || y > canvas->texture.height - height ||
-      (size_t)width > SIZE_MAX / 4 / (size_t)height) {
+  if (x < 0 || y < 0 || width <= 0 || height <= 0 || x > full_width - width ||
+      y > full_height - height || (size_t)width > SIZE_MAX / 4 / (size_t)height) {
     zx_error("Invalid Canvas rectangle");
   }
   unsigned char *pixels = malloc((size_t)width * (size_t)height * 4);
@@ -2442,11 +3690,35 @@ LOVE_NATIVE(canvas_new_image_data) {
     zx_error("out of memory");
   }
   love_graphics_flush();
-  glBindFramebuffer(GL_FRAMEBUFFER, canvas->framebuffer);
+  canvas_finish(canvas);
+  GLuint framebuffer;
+  glGenFramebuffers(1, &framebuffer);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                         canvas->texture.id, mip - 1);
   /* Canvas projection maps the first logical row to GL row zero. */
   glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+  GLenum error = glGetError();
+  if (error != GL_NO_ERROR &&
+      (canvas->format->type == GL_FLOAT || canvas->format->type == GL_HALF_FLOAT ||
+       canvas->format->internal == GL_R11F_G11F_B10F)) {
+    size_t count = (size_t)width * height * 4;
+    float *values =
+        count <= SIZE_MAX / sizeof *values ? malloc(count * sizeof *values) : NULL;
+    if (values) {
+      glReadPixels(x, y, width, height, GL_RGBA, GL_FLOAT, values);
+      error = glGetError();
+      if (error == GL_NO_ERROR) {
+        for (size_t i = 0; i < count; i++) {
+          pixels[i] = (unsigned char)lroundf(255 * fminf(1, fmaxf(0, values[i])));
+        }
+      }
+      free(values);
+    }
+  }
   glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
-  if (glGetError() != GL_NO_ERROR) {
+  glDeleteFramebuffers(1, &framebuffer);
+  if (error != GL_NO_ERROR) {
     free(pixels);
     zx_error("Could not read Canvas pixels");
   }
@@ -2454,27 +3726,56 @@ LOVE_NATIVE(canvas_new_image_data) {
 }
 
 LOVE_NATIVE(canvas_get_msaa) {
-  love_check(args, n, 0, &love_canvas_class, "getMSAA");
-  return zx_number(0);
+  LoveCanvas *canvas = love_check(args, n, 0, &love_canvas_class, "getMSAA");
+  return zx_number(canvas->samples);
 }
 
+static const char *const mipmap_modes[] = {"none", "auto", "manual", NULL};
+
 LOVE_NATIVE(canvas_get_mipmap_mode) {
-  love_check(args, n, 0, &love_canvas_class, "getMipmapMode");
-  return love_text(r, "none");
+  LoveCanvas *canvas = love_check(args, n, 0, &love_canvas_class, "getMipmapMode");
+  return love_text(r, mipmap_modes[canvas->mipmap]);
+}
+
+LOVE_NATIVE(canvas_generate_mipmaps) {
+  LoveCanvas *canvas = love_check(args, n, 0, &love_canvas_class, "generateMipmaps");
+  if (texture_is_target(&canvas->texture) || !canvas->mipmap ||
+      canvas->texture.unreadable) {
+    zx_error("Cannot generate mipmaps for this Canvas");
+  }
+  love_graphics_flush();
+  canvas_finish(canvas);
+  glBindTexture(GL_TEXTURE_2D, canvas->texture.id);
+  glGenerateMipmap(GL_TEXTURE_2D);
+  if (glGetError() != GL_NO_ERROR) {
+    zx_error("Could not generate Canvas mipmaps");
+  }
+  return love_nothing(r);
 }
 
 static void set_target(LoveCanvas *canvas) {
   love_graphics_flush();
+  canvas_finish(target_canvas);
+  for (size_t i = 1; i < target_count; i++) {
+    canvas_finish(targets[i]);
+  }
+  depth_target = NULL;
+  target_count = 0;
+  if (target_canvas != canvas) {
+    canvas_switches++;
+  }
   if (canvas) {
     glBindFramebuffer(GL_FRAMEBUFFER, canvas->framebuffer);
     if (needs_tests()) {
       attach_tests(canvas);
     }
     target_canvas = canvas;
+    canvas->dirty = 1;
     canvas_texture = &canvas->texture;
     current_framebuffer = canvas->framebuffer;
-    projection((float)canvas->texture.width, (float)canvas->texture.height, 1, 0, 0,
-               canvas->texture.width, canvas->texture.height);
+    projection(canvas->texture.width / canvas->dpi,
+               canvas->texture.height / canvas->dpi, 1, 0, 0, canvas->texture.width,
+               canvas->texture.height);
   } else {
     target_canvas = NULL;
     canvas_texture = NULL;
@@ -2482,6 +3783,120 @@ static void set_target(LoveCanvas *canvas) {
     window_projection();
   }
   apply_scissor();
+}
+
+static void set_target_list(LoveCanvas *const *canvases, size_t count,
+                            LoveCanvas *depth_canvas) {
+  if (!depth_canvas && count <= 1) {
+    set_target(count ? canvases[0] : NULL);
+    return;
+  }
+  LoveCanvas *first = count ? canvases[0] : depth_canvas;
+  int width = first->texture.width, height = first->texture.height;
+  GLint limit = 0;
+  glGetIntegerv(GL_MAX_DRAW_BUFFERS, &limit);
+  if (count > (size_t)limit) {
+    zx_error("Too many Canvas render targets");
+  }
+  for (size_t i = 0; i < count; i++) {
+    LoveCanvas *canvas = canvases[i];
+    if (canvas->samples || canvas->format->attachment != GL_COLOR_ATTACHMENT0 ||
+        canvas->texture.width != width || canvas->texture.height != height) {
+      zx_error(
+          "Canvas color targets must have matching dimensions and no multisampling");
+    }
+    for (size_t j = 0; j < i; j++) {
+      if (canvas == canvases[j]) {
+        zx_error("Canvas render targets must be distinct");
+      }
+    }
+  }
+  if (depth_canvas && (depth_canvas->format->attachment == GL_COLOR_ATTACHMENT0 ||
+                       depth_canvas->samples || depth_canvas->texture.width != width ||
+                       depth_canvas->texture.height != height)) {
+    zx_error("Invalid depth/stencil Canvas attachment");
+  }
+  love_graphics_flush();
+  GLuint framebuffer = 0;
+  glGenFramebuffers(1, &framebuffer);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  GLenum draw_buffers[LOVE_TARGETS] = {GL_NONE};
+  for (size_t i = 0; i < count; i++) {
+    LoveCanvas *canvas = canvases[i];
+    GLenum attachment = (GLenum)(GL_COLOR_ATTACHMENT0 + i);
+    if (canvas->texture.unreadable) {
+      glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment, GL_RENDERBUFFER,
+                                canvas->color_buffer);
+    } else {
+      glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D,
+                             canvas->texture.id, 0);
+    }
+    draw_buffers[i] = attachment;
+  }
+  if (depth_canvas) {
+    GLenum attachment = depth_canvas->format->attachment;
+    if (depth_canvas->texture.unreadable) {
+      glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment, GL_RENDERBUFFER,
+                                depth_canvas->color_buffer);
+    } else {
+      glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D,
+                             depth_canvas->texture.id, 0);
+    }
+  }
+  glDrawBuffers(count ? (GLsizei)count : 1, draw_buffers);
+  glReadBuffer(count ? GL_COLOR_ATTACHMENT0 : GL_NONE);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    zx_error("Unsupported combination of Canvas targets");
+  }
+  canvas_finish(target_canvas);
+  for (size_t i = 1; i < target_count; i++) {
+    canvas_finish(targets[i]);
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  glDeleteFramebuffers(1, &targets_framebuffer);
+  current_framebuffer = targets_framebuffer = framebuffer;
+  target_count = count;
+  memcpy(targets, canvases, count * sizeof *targets);
+  depth_target = depth_canvas;
+  target_canvas = first;
+  canvas_texture = &first->texture;
+  for (size_t i = 0; i < count; i++) {
+    canvases[i]->dirty = 1;
+  }
+  projection(width / first->dpi, height / first->dpi, 1, 0, 0, width, height);
+  apply_tests();
+  apply_scissor();
+  canvas_switches++;
+}
+
+static void set_target_table(ZxRuntime *r, ZxValue table) {
+  LoveCanvas *canvases[LOVE_TARGETS];
+  size_t count = zx_table_length(table);
+  if (count > LOVE_TARGETS) {
+    zx_error("Too many Canvas render targets");
+  }
+  for (size_t i = 0; i < count; i++) {
+    ZxValue item = zx_table_get(table, zx_number(i + 1));
+    canvases[i] = love_check(&item, 1, 0, &love_canvas_class, "setCanvas");
+  }
+  ZxValue depth_value = love_field(r, table, "depthstencil");
+  LoveCanvas *depth_canvas = NULL;
+  if (!love_is_nil(depth_value) && depth_value.type != ZX_BOOLEAN) {
+    depth_canvas =
+        love_check(&depth_value, 1, 0, &love_canvas_class, "setCanvas depthstencil");
+  }
+  set_target_list(canvases, count, depth_canvas);
+  if (!depth_canvas && target_canvas &&
+      (zx_lua_truth(depth_value) || zx_lua_truth(love_field(r, table, "depth")) ||
+       zx_lua_truth(love_field(r, table, "stencil")))) {
+    attach_tests(target_canvas);
+    if (current_framebuffer == targets_framebuffer) {
+      glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+                                GL_RENDERBUFFER, target_canvas->depth_stencil);
+    }
+  }
 }
 
 LOVE_NATIVE(canvas_render_to) {
@@ -2496,7 +3911,11 @@ LOVE_NATIVE(canvas_render_to) {
   set_target(c);
   love_set_registry(r, "canvas", args[0]);
   int ok = zx_protected_call(r, callback, args + 2, n - 2, &saved[1]);
-  set_target(zx_userdata_data(saved[0], &love_canvas_class));
+  if (saved[0].type == ZX_TABLE) {
+    set_target_table(r, saved[0]);
+  } else {
+    set_target(zx_userdata_data(saved[0], &love_canvas_class));
+  }
   love_set_registry(r, "canvas", saved[0]);
   r->roots = roots.parent;
   if (!ok) {
@@ -2509,6 +3928,7 @@ static const LoveFunction canvas_methods[] = {
     {"Canvas", "newImageData", canvas_new_image_data},
     {"Canvas", "getMSAA", canvas_get_msaa},
     {"Canvas", "getMipmapMode", canvas_get_mipmap_mode},
+    {"Canvas", "generateMipmaps", canvas_generate_mipmaps},
     {"Canvas", "renderTo", canvas_render_to},
     {NULL, NULL, NULL}};
 
@@ -2521,22 +3941,127 @@ LOVE_NATIVE(new_canvas) {
   int height = love_is_nil(love_argument(args, n, 1))
                    ? window_height
                    : love_image_integer(args, n, 1, "newCanvas");
-  GLint limit = 0;
+  ZxValue settings = love_argument(args, n, 2);
+  if (!love_is_nil(settings) && settings.type != ZX_TABLE &&
+      settings.type != ZX_OBJECT) {
+    zx_error("Expected a Canvas settings table");
+  }
+  ZxValue requested_type = love_field(r, settings, "type");
+  if (!love_is_nil(requested_type)) {
+    char *type = love_string(r, &requested_type, 1, 0, NULL, "newCanvas type");
+    int supported = !strcmp(type, "2d");
+    free(type);
+    if (!supported) {
+      zx_error("Only 2d Canvas targets are supported");
+    }
+  }
+  ZxValue requested_format = love_field(r, settings, "format");
+  ZxValue requested_dpi = love_field(r, settings, "dpiscale");
+  ZxValue requested_mipmap = love_field(r, settings, "mipmaps");
+  ZxValue requested_samples = love_field(r, settings, "msaa");
+  ZxValue requested_readable = love_field(r, settings, "readable");
+  size_t index = 0;
+  if (!love_is_nil(requested_format)) {
+    char *name = love_string(r, &requested_format, 1, 0, NULL, "newCanvas format");
+    if (!strcmp(name, "hdr")) {
+      index = 1;
+    } else if (strcmp(name, "normal")) {
+      for (index = 0;
+           index < LOVE_PIXEL_FORMATS && strcmp(name, canvas_pixel_formats[index].name);
+           index++) {
+      }
+    }
+    free(name);
+  }
+  if (index == LOVE_PIXEL_FORMATS) {
+    zx_error("Invalid Canvas pixel format");
+  }
+  const LovePixelFormat *format = &canvas_pixel_formats[index];
+  int color = format->attachment == GL_COLOR_ATTACHMENT0;
+  int readable = love_boolean(&requested_readable, 1, 0, color);
+  float dpi =
+      (float)love_optional(&requested_dpi, 1, 0, dpi_scale, "newCanvas dpiscale");
+  int mipmap =
+      love_is_nil(requested_mipmap)
+          ? LOVE_MIPMAP_NONE
+          : option(r, &requested_mipmap, 1, 0, mipmap_modes, "newCanvas mipmaps");
+  int samples = love_is_nil(requested_samples)
+                    ? 0
+                    : love_image_integer(&requested_samples, 1, 0, "newCanvas msaa");
+  GLint limit = 0, max_samples = 0;
   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
-  if (width <= 0 || height <= 0 || width > limit || height > limit) {
+  glGetIntegerv(GL_MAX_SAMPLES, &max_samples);
+  if (width <= 0 || height <= 0 || !(dpi > 0) || width * dpi > limit ||
+      height * dpi > limit) {
     zx_error("Invalid canvas dimensions");
+  }
+  if (samples < 0 || samples > max_samples || (samples > 1 && readable && !color) ||
+      (mipmap && (!readable || !color)) || !canvas_format_supported(index, readable)) {
+    zx_error("Unsupported Canvas format or settings");
+  }
+  width = (int)lroundf(width * dpi);
+  height = (int)lroundf(height * dpi);
+  if (width <= 0 || height <= 0) {
+    zx_error("Canvas pixel dimensions must be positive");
   }
   LoveCanvas *canvas = calloc(1, sizeof *canvas);
   if (!canvas) {
     zx_error("out of memory");
   }
+  canvas_count++;
+  canvas->format = format;
+  canvas->mipmap = mipmap;
+  canvas->dpi = dpi;
   love_graphics_flush();
-  canvas->texture = love_texture_create(width, height, NULL, default_nearest);
   glGenFramebuffers(1, &canvas->framebuffer);
   glBindFramebuffer(GL_FRAMEBUFFER, canvas->framebuffer);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                         canvas->texture.id, 0);
-  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+  if (readable) {
+    canvas->texture = begin_texture(LOVE_TEXTURE_2D, width, height, default_nearest);
+    canvas->texture.levels = mipmap ? mip_count(width, height, 1) : 1;
+    size_t bytes = 0;
+    for (int level = 0; level < canvas->texture.levels; level++) {
+      int w = mip_size(width, level), h = mip_size(height, level);
+      glTexImage2D(GL_TEXTURE_2D, level, format->internal, w, h, 0, format->external,
+                   format->type, NULL);
+      bytes += (size_t)w * h * format->bytes;
+    }
+    texture_bytes(&canvas->texture, bytes);
+    canvas->texture.mipmap = mipmap;
+    canvas->texture.mip_filter = mipmap ? 1 : 0;
+    love_texture_filters(&canvas->texture, default_nearest, default_nearest);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, format->attachment, GL_TEXTURE_2D,
+                           canvas->texture.id, 0);
+    if (samples > 1) {
+      canvas->resolve_framebuffer = canvas->framebuffer;
+      glGenFramebuffers(1, &canvas->framebuffer);
+      glBindFramebuffer(GL_FRAMEBUFFER, canvas->framebuffer);
+    }
+  }
+  if (!readable || samples > 1) {
+    glGenRenderbuffers(1, &canvas->color_buffer);
+    glBindRenderbuffer(GL_RENDERBUFFER, canvas->color_buffer);
+    if (samples > 1) {
+      glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, format->internal,
+                                       width, height);
+      glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES,
+                                   &canvas->samples);
+    } else {
+      glRenderbufferStorage(GL_RENDERBUFFER, format->internal, width, height);
+    }
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, format->attachment, GL_RENDERBUFFER,
+                              canvas->color_buffer);
+  }
+  canvas->texture.width = width;
+  canvas->texture.height = height;
+  canvas->texture.dpi = dpi;
+  canvas->texture.format = format->name;
+  canvas->texture.unreadable = !readable;
+  if (!readable) {
+    canvas->texture.levels = canvas->texture.slices = 1;
+  }
+  configure_attachment(format->attachment);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
+      glGetError() != GL_NO_ERROR) {
     glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
     canvas_finalize(canvas);
     zx_error("Could not create canvas framebuffer");
@@ -2550,25 +4075,51 @@ LOVE_NATIVE(new_canvas) {
 }
 
 LOVE_NATIVE(set_canvas) {
-  (void)self;
+  love_boot(r);
   ZxValue value = love_argument(args, n, 0);
   if (value.type == ZX_TABLE) {
-    value = zx_table_get(value, zx_number(1));
+    set_target_table(r, value);
+  } else if (n > 1) {
+    if (n > LOVE_TARGETS) {
+      zx_error("Too many Canvas render targets");
+    }
+    LoveCanvas *canvases[LOVE_TARGETS];
+    for (size_t i = 0; i < n; i++) {
+      canvases[i] = love_check(args, n, i, &love_canvas_class, "setCanvas");
+    }
+    value = zx_table(r, n, 0);
+    ZxRoots roots = {r->roots, &value, 1};
+    r->roots = &roots;
+    for (size_t i = 0; i < n; i++) {
+      zx_table_set(r, value, zx_number(i + 1), args[i]);
+    }
+    set_target_list(canvases, n, NULL);
+    love_set_registry(r, "canvas", value);
+    r->roots = roots.parent;
+    return love_nothing(r);
+  } else {
+    LoveCanvas *canvas = zx_userdata_data(value, &love_canvas_class);
+    if (!love_is_nil(value) && !canvas) {
+      zx_error("bad argument #1 to 'setCanvas' (Canvas expected)");
+    }
+    set_target(canvas);
   }
-  LoveCanvas *canvas = zx_userdata_data(value, &love_canvas_class);
-  if (!love_is_nil(value) && !canvas) {
-    zx_error("bad argument #1 to 'setCanvas' (Canvas expected)");
-  }
-  set_target(canvas);
-  love_set_registry(r, "canvas", canvas ? value : zx_void());
+  love_set_registry(r, "canvas", value);
   return love_nothing(r);
 }
 
 LOVE_NATIVE(get_canvas) {
-  (void)self;
-  (void)args;
-  (void)n;
-  return love_registry(r, "canvas");
+  ZxValue value = love_registry(r, "canvas");
+  if (value.type != ZX_TABLE || depth_target) {
+    return value;
+  }
+  ZxValue canvases[LOVE_TARGETS];
+  size_t count = zx_table_length(value);
+  count = count > LOVE_TARGETS ? LOVE_TARGETS : count;
+  for (size_t i = 0; i < count; i++) {
+    canvases[i] = zx_table_get(value, zx_number(i + 1));
+  }
+  return count ? love_values(r, canvases, count) : zx_null();
 }
 
 LoveTexture *love_canvas_texture(ZxValue value) {
@@ -2611,6 +4162,130 @@ LOVE_NATIVE(get_mask) {
     values[i] = zx_boolean((STATE.mask & (1 << i)) != 0);
   }
   return love_values(r, values, 4);
+}
+
+static int clamp_zero_supported(void) {
+#ifdef _WIN32
+  return 1;
+#elif defined(__EMSCRIPTEN__)
+  return 0;
+#else
+  GLint count = 0;
+  glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+  for (GLint i = 0; i < count; i++) {
+    const char *name = (const char *)glGetStringi(GL_EXTENSIONS, i);
+    if (name && (!strcmp(name, "GL_EXT_texture_border_clamp") ||
+                 !strcmp(name, "GL_OES_texture_border_clamp"))) {
+      return 1;
+    }
+  }
+  return 0;
+#endif
+}
+
+LOVE_NATIVE(get_supported) {
+  love_boot(r);
+  ZxValue table = love_argument(args, n, 0);
+  if (table.type != ZX_TABLE) {
+    table = zx_table(r, 0, 8);
+  }
+  ZxRoots roots = {r->roots, &table, 1};
+  r->roots = &roots;
+  const char *core[] = {"fullnpot",         "glsl3",
+                        "instancing",       "lighten",
+                        "pixelshaderhighp", "shaderderivatives"};
+  for (size_t i = 0; i < sizeof core / sizeof *core; i++) {
+    zx_table_set(r, table, love_text(r, core[i]), zx_boolean(1));
+  }
+  zx_table_set(r, table, love_text(r, "clampzero"), zx_boolean(clamp_zero_supported()));
+  GLint targets = 0;
+  glGetIntegerv(GL_MAX_DRAW_BUFFERS, &targets);
+  zx_table_set(r, table, love_text(r, "multicanvasformats"), zx_boolean(targets > 1));
+  r->roots = roots.parent;
+  return table;
+}
+
+LOVE_NATIVE(get_texture_types) {
+  love_boot(r);
+  ZxValue table = love_argument(args, n, 0);
+  if (table.type != ZX_TABLE) {
+    table = zx_table(r, 0, 4);
+  }
+  ZxRoots roots = {r->roots, &table, 1};
+  r->roots = &roots;
+  const GLenum keys[] = {GL_MAX_TEXTURE_SIZE, GL_MAX_ARRAY_TEXTURE_LAYERS,
+                         GL_MAX_CUBE_MAP_TEXTURE_SIZE, GL_MAX_3D_TEXTURE_SIZE};
+  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+    GLint limit = 0;
+    glGetIntegerv(keys[i], &limit);
+    zx_table_set(r, table, love_text(r, texture_types[i]), zx_boolean(limit > 0));
+  }
+  r->roots = roots.parent;
+  return table;
+}
+
+LOVE_NATIVE(get_stats) {
+  love_boot(r);
+  ZxValue table = love_argument(args, n, 0);
+  if (table.type != ZX_TABLE) {
+    table = zx_table(r, 0, 8);
+  }
+  ZxRoots roots = {r->roots, &table, 1};
+  r->roots = &roots;
+  const char *names[] = {"drawcalls",      "drawcallsbatched", "shaderswitches",
+                         "canvasswitches", "canvases",         "images",
+                         "texturememory"};
+  double values[] = {
+      draw_calls,   batched_draws, shader_switches,       canvas_switches,
+      canvas_count, image_count,   (double)texture_memory};
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+    zx_table_set(r, table, love_text(r, names[i]), zx_number(values[i]));
+  }
+  r->roots = roots.parent;
+  return table;
+}
+
+LOVE_NATIVE(is_gamma_correct) {
+  /* The window and default textures use a linear RGBA8 framebuffer. */
+  return zx_boolean(0);
+}
+
+LOVE_NATIVE(discard) {
+  love_boot(r);
+#ifdef _WIN32
+  if (!glInvalidateFramebuffer) {
+    zx_error("Framebuffer discard is unsupported by this OpenGL context");
+  }
+#endif
+  love_graphics_flush();
+  GLenum attachments[LOVE_TARGETS + 2];
+  size_t count = 0;
+  ZxValue color = love_argument(args, n, 0);
+  GLenum attachment = depth_target    ? depth_target->format->attachment
+                      : target_canvas ? target_canvas->format->attachment
+                                      : GL_COLOR_ATTACHMENT0;
+  size_t colors = target_count ? target_count : attachment == GL_COLOR_ATTACHMENT0;
+  for (size_t i = 0; i < colors; i++) {
+    int selected = color.type == ZX_TABLE
+                       ? zx_lua_truth(zx_table_get(color, zx_number(i + 1)))
+                       : love_boolean(args, n, 0, 1);
+    if (selected) {
+      attachments[count++] =
+          current_framebuffer ? GL_COLOR_ATTACHMENT0 + (GLenum)i : GL_COLOR;
+    }
+  }
+  if (love_boolean(args, n, 1, 1)) {
+    if (attachment != GL_STENCIL_ATTACHMENT) {
+      attachments[count++] = current_framebuffer ? GL_DEPTH_ATTACHMENT : GL_DEPTH;
+    }
+    if (attachment != GL_DEPTH_ATTACHMENT) {
+      attachments[count++] = current_framebuffer ? GL_STENCIL_ATTACHMENT : GL_STENCIL;
+    }
+  }
+  if (count) {
+    glInvalidateFramebuffer(GL_FRAMEBUFFER, (GLsizei)count, attachments);
+  }
+  return love_nothing(r);
 }
 
 LOVE_NATIVE(system_limits) {
@@ -2659,6 +4334,20 @@ LOVE_NATIVE(renderer_info) {
 
 const LoveFunction love_graphics_functions[] = {
     {"graphics", "getSystemLimits", system_limits},
+    {"graphics", "getSupported", get_supported},
+    {"graphics", "getTextureTypes", get_texture_types},
+    {"graphics", "getStats", get_stats},
+    {"graphics", "getCanvasFormats", get_canvas_formats},
+    {"graphics", "isGammaCorrect", is_gamma_correct},
+    {"graphics", "captureScreenshot", capture_screenshot},
+    {"graphics", "discard", discard},
+    {"graphics", "newShader", new_shader},
+    {"graphics", "validateShader", validate_shader},
+    {"graphics", "setShader", set_shader},
+    {"graphics", "getShader", get_shader},
+    {"graphics", "setWireframe", set_wireframe},
+    {"graphics", "isWireframe", is_wireframe},
+    {"graphics", "getLineJoin", get_line_join},
     {"graphics", "getRendererInfo", renderer_info},
     {"graphics", "applyTransform", apply_transform},
     {"graphics", "replaceTransform", replace_transform},
@@ -2716,6 +4405,8 @@ const LoveFunction love_graphics_functions[] = {
     {"graphics", "isActive", is_active},
     {"graphics", "reset", reset},
     {"graphics", "draw", draw},
+    {"graphics", "drawInstanced", draw_instanced},
+    {"graphics", "drawLayer", draw_layer},
     {"graphics", "newCanvas", new_canvas},
     {"graphics", "newMesh", new_mesh},
     {"graphics", "newSpriteBatch", new_batch},

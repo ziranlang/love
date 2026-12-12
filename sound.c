@@ -23,6 +23,15 @@ static size_t byte_count(LovePcm f) {
   return f.frames * stride(f);
 }
 
+const unsigned char *love_sound_bytes(ZxValue value, size_t *size) {
+  Sound *sound = zx_userdata_data(value, &data_class);
+  if (!sound) {
+    return NULL;
+  }
+  *size = byte_count(sound->format);
+  return sound->samples;
+}
+
 static unsigned read16(const unsigned char *p) {
   return p[0] + 256u * p[1];
 }
@@ -85,8 +94,7 @@ int love_wave_info(const unsigned char *bytes, size_t length, LovePcm *format,
   return 0;
 }
 
-unsigned char *love_sound_wave(ZxValue value, size_t *length) {
-  Sound *data = zx_userdata_data(value, &data_class);
+static unsigned char *wave_bytes(Sound *data, size_t *length) {
   if (!data) {
     return NULL;
   }
@@ -113,6 +121,28 @@ unsigned char *love_sound_wave(ZxValue value, size_t *length) {
   return bytes;
 }
 
+unsigned char *love_sound_wave(ZxValue value, size_t *length) {
+  return wave_bytes(zx_userdata_data(value, &data_class), length);
+}
+
+unsigned char *love_decoder_wave(ZxValue value, size_t *length) {
+  return wave_bytes(zx_userdata_data(value, &decoder_class), length);
+}
+
+int love_sound_stream_info(ZxValue value, LovePcm *format, size_t *cursor) {
+  Sound *s = zx_userdata_data(value, &decoder_class);
+  if (!s) {
+    return 0;
+  }
+  if (format) {
+    *format = s->format;
+  }
+  if (cursor) {
+    *cursor = s->cursor;
+  }
+  return 1;
+}
+
 static Sound *sound(LovePcm f, const unsigned char *samples, size_t block) {
   size_t size = byte_count(f);
   if (size > UINT32_MAX - 64 || size > SIZE_MAX - sizeof(Sound)) {
@@ -136,6 +166,12 @@ static ZxValue wrap(ZxRuntime *r, Sound *s) {
     return love_object(r, &decoder_class, s, "Decoder", decoder_methods);
   }
   return love_object(r, &data_class, s, "SoundData", data_methods);
+}
+
+ZxValue love_new_pcm(ZxRuntime *r, LovePcm format, unsigned char **buffer) {
+  Sound *s = sound(format, NULL, 0);
+  *buffer = s->samples;
+  return wrap(r, s);
 }
 
 static ZxValue load(ZxRuntime *r, const ZxValue *args, size_t n, size_t block) {

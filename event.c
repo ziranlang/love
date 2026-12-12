@@ -81,6 +81,8 @@ LOVE_NATIVE(event_pump) {
   (void)self;
   (void)args;
   (void)n;
+  love_thread_step(r);
+  love_gamepad_step(r);
   love_window_pump(r);
   return love_nothing(r);
 }
@@ -117,6 +119,8 @@ LOVE_NATIVE(event_wait) {
   (void)n;
   ZxValue pack;
   while (!love_event_take(r, &pack)) {
+    love_thread_step(r);
+    love_gamepad_step(r);
     love_window_pump(r);
     if (!love_window_is_open()) {
       return zx_void();

@@ -1,9 +1,6 @@
 {
   "register": "zx_love_register",
-  "dependencies": [
-    "math",
-    "host"
-  ],
+  "dependencies": ["math", "host", "crypto", "zip", "files", "audio"],
   "lua": {
     "global": "love",
     "open": "love.open",
@@ -12,6 +9,10 @@
   "native": {
     "sources": [
       "module.c",
+      "thread.c",
+      "data.c",
+      "encode.c",
+      "video.c",
       "run.c",
       "event.c",
       "window.c",
@@ -30,6 +31,7 @@
       "keyboard.c",
       "keyboard_state.c",
       "mouse.c",
+      "touch.c",
       "gamepad.c",
       "timer.c",
       "filesystem.c",
@@ -38,33 +40,36 @@
       "math.c",
       "math_objects.c",
       "system.c",
-      "audio.c"
+      "audio.c",
+      "audio_scene.c"
     ],
     "packages": [
       "x11",
+      "xcursor",
+      "xrandr",
+      "xi",
       "egl",
       "glesv2",
       "fontconfig",
-      "libwebp"
+      "sdl2",
+      "libwebp",
+      "freetype2",
+      "theoradec",
+      "libjpeg"
     ],
     "load": {
-      "when": [
-        "love.ui.open"
-      ],
+      "when": ["love.ui.open"],
       "ui": true,
-      "sources": [
-        "ui.c",
-        "ui_paint.c",
-        "ui_platform.c"
-      ]
+      "sources": ["ui.c", "ui_paint.c", "ui_platform.c"]
     }
   },
-  "services": [
-    "audio"
-  ],
+  "services": ["audio"],
   "windows": {
     "sources": [
       "module.c",
+      "thread.c",
+      "data.c",
+      "encode.c",
       "run.c",
       "event.c",
       "window.c",
@@ -82,6 +87,7 @@
       "keyboard.c",
       "keyboard_state.c",
       "mouse.c",
+      "touch.c",
       "gamepad.c",
       "timer.c",
       "filesystem.c",
@@ -90,7 +96,8 @@
       "math.c",
       "math_objects.c",
       "system.c",
-      "audio.c"
+      "audio.c",
+      "audio_scene.c"
     ],
     "packages": ["fontconfig", "libwebp"],
     "libraries": ["opengl32", "gdi32", "user32", "imm32", "shell32"],
@@ -104,6 +111,9 @@
   "android": {
     "sources": [
       "module.c",
+      "thread.c",
+      "data.c",
+      "encode.c",
       "run.c",
       "event.c",
       "window_android.c",
@@ -128,25 +138,24 @@
       "math.c",
       "math_objects.c",
       "system.c",
-      "audio.c"
+      "audio.c",
+      "audio_scene.c"
     ],
     "libraries": ["jnigraphics"],
     "packages": [],
     "load": {
-      "when": [
-        "love.ui.open"
-      ],
+      "when": ["love.ui.open"],
       "ui": true,
-      "sources": [
-        "ui.c",
-        "ui_paint.c",
-        "ui_platform.c"
-      ]
+      "sources": ["ui.c", "ui_paint.c", "ui_platform.c"]
     }
   },
   "web": {
     "sources": [
       "module.c",
+      "thread.c",
+      "data.c",
+      "encode.c",
+      "video.c",
       "run.c",
       "event.c",
       "window.c",
@@ -173,19 +182,14 @@
       "system.c",
       "audio.c",
       "touch.c",
-      "window_web.c"
+      "window_web.c",
+      "audio_scene.c"
     ],
-    "packages": [],
+    "packages": ["freetype", "theoradec", "libjpeg"],
     "load": {
-      "when": [
-        "love.ui.open"
-      ],
+      "when": ["love.ui.open"],
       "ui": true,
-      "sources": [
-        "ui.c",
-        "ui_paint.c",
-        "ui_platform.c"
-      ]
+      "sources": ["ui.c", "ui_paint.c", "ui_platform.c"]
     },
     "files": [
       {

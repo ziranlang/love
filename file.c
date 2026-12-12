@@ -1,4 +1,5 @@
 #include "file.h"
+#include "../bytes/binary.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -79,7 +80,7 @@ static const LoveFunction data_methods[] = {
     {NULL, NULL, NULL}};
 
 /* Takes ownership of both the virtual filename and the binary payload. */
-static ZxValue file_data(ZxRuntime *r, char *name, unsigned char *bytes, size_t size) {
+ZxValue love_file_data(ZxRuntime *r, char *name, unsigned char *bytes, size_t size) {
   FileData *data = malloc(sizeof *data);
   if (!data || !name || !bytes) {
     free(name);
@@ -97,7 +98,7 @@ LOVE_NATIVE(data_clone) {
   if (copy) {
     memcpy(copy, data->bytes, data->size);
   }
-  return file_data(r, strdup(data->name), copy, data->size);
+  return love_file_data(r, strdup(data->name), copy, data->size);
 }
 
 static int data_container(ZxRuntime *r, const ZxValue *args, size_t n, size_t index) {
@@ -115,7 +116,7 @@ static ZxValue read_result(ZxRuntime *r, int data, char *name, unsigned char *by
                            size_t length) {
   ZxValue value;
   if (data) {
-    value = file_data(r, name, bytes, length);
+    value = love_file_data(r, name, bytes, length);
   } else {
     value = zx_lua_string(r, (const char *)bytes, length);
     free(name);
@@ -152,17 +153,15 @@ static const unsigned char *write_bytes(ZxRuntime *r, const ZxValue *args, size_
                                         size_t *length, char **owned,
                                         const char *function) {
   double limit = love_optional(args, n, 2, -1, function);
-  FileData *file = zx_userdata_data(love_argument(args, n, 1), &file_data_class);
+  const uint8_t *data = love_data_bytes(love_argument(args, n, 1), length);
   *owned = NULL;
-  if (file) {
-    *length = file->size;
-  } else {
+  if (!data) {
     *owned = love_string(r, args, n, 1, length, function);
   }
   if (limit >= 0 && limit < (double)*length) {
     *length = (size_t)limit;
   }
-  return file ? file->bytes : (const unsigned char *)*owned;
+  return data ? data : (const unsigned char *)*owned;
 }
 
 static ZxValue write_file(ZxRuntime *r, const ZxValue *args, size_t n, const char *mode,
@@ -419,7 +418,7 @@ static ZxValue read_stream(ZxRuntime *r, LoveFile *file, double limit, int data,
     return love_file_error(r, "Could not read file");
   }
   if (single) {
-    return file_data(r, strdup(file->name), bytes, length);
+    return love_file_data(r, strdup(file->name), bytes, length);
   }
   return read_result(r, data, strdup(file->name), bytes, length);
 }
@@ -635,21 +634,35 @@ LOVE_NATIVE(new_file_data) {
       free(path);
       return love_file_error(r, "Could not open file");
     }
-    return file_data(r, path, bytes, length);
+    return love_file_data(r, path, bytes, length);
   }
-  FileData *source = zx_userdata_data(love_argument(args, n, 0), &file_data_class);
+  const uint8_t *source = love_data_bytes(love_argument(args, n, 0), &length);
   unsigned char *bytes;
   if (source) {
-    length = source->size;
     bytes = malloc(length ? length : 1);
     if (bytes) {
-      memcpy(bytes, source->bytes, length);
+      memcpy(bytes, source, length);
     }
   } else {
     bytes = (unsigned char *)love_string(r, args, n, 0, &length, "newFileData");
   }
+  if (!love_is_nil(love_argument(args, n, 2))) {
+    char *format = love_string(r, args, n, 2, NULL, "newFileData");
+    if (!strcmp(format, "base64")) {
+      uint8_t *decoded = bytes ? zb_decode(bytes, length, 0, &length) : NULL;
+      free(bytes);
+      bytes = decoded;
+    } else if (strcmp(format, "file")) {
+      free(bytes);
+      bytes = NULL;
+    }
+    free(format);
+    if (!bytes) {
+      zx_error("Invalid FileData decoder or data");
+    }
+  }
   char *name = love_string(r, args, n, 1, NULL, "newFileData");
-  return file_data(r, name, bytes, length);
+  return love_file_data(r, name, bytes, length);
 }
 
 LOVE_NATIVE(lines) {

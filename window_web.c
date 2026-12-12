@@ -1,4 +1,4 @@
-#include "love.h"
+#include "window_platform.h"
 
 #include <ctype.h>
 #include <emscripten.h>
@@ -41,7 +41,7 @@ typedef struct {
 static WebEvent *first_event, *last_event;
 static WebKey keys[128];
 static EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context;
-static int open, focused, window_width, window_height;
+static int open, focused, mouse_inside, window_width, window_height;
 static unsigned mouse_buttons;
 static double pointer_x, pointer_y;
 static int pointer_grabbed, pointer_relative;
@@ -168,7 +168,7 @@ EM_JS(int, create_canvas, (int width, int height, const char *title), {
   listen(canvas, 'pointerdown', event => {
     if (event.pointerType === 'touch') {
       event.preventDefault();
-      canvas.setPointerCapture(event.pointerId);
+      if (event.isTrusted) canvas.setPointerCapture(event.pointerId);
       touch(event, 0);
     }
     (state.textInput ? input : canvas).focus({preventScroll : true});
@@ -420,7 +420,8 @@ static bool mouse_event(int type, const EmscriptenMouseEvent *event, void *unuse
     point_in_canvas(event->clientX, event->clientY, point);
   }
   if (type == EMSCRIPTEN_EVENT_MOUSEENTER || type == EMSCRIPTEN_EVENT_MOUSELEAVE) {
-    queue_event(WEB_MOUSE_FOCUS)->values[0] = type == EMSCRIPTEN_EVENT_MOUSEENTER;
+    mouse_inside = type == EMSCRIPTEN_EVENT_MOUSEENTER;
+    queue_event(WEB_MOUSE_FOCUS)->values[0] = mouse_inside;
     return false;
   }
   int button = event->button == 1 ? 3 : event->button == 2 ? 2 : event->button + 1;
@@ -489,6 +490,12 @@ static bool resize_event(int type, const EmscriptenUiEvent *event, void *unused)
 }
 
 int love_window_set_fullscreen(int enabled) {
+  if (enabled && love_settings.fullscreen_exclusive) {
+    return 0;
+  }
+  if (enabled && love_window_fullscreen()) {
+    return 1;
+  }
   EMSCRIPTEN_RESULT result = enabled ? emscripten_request_fullscreen(LOVE_CANVAS, true)
                                      : emscripten_exit_fullscreen();
   return result == EMSCRIPTEN_RESULT_SUCCESS || result == EMSCRIPTEN_RESULT_DEFERRED;
@@ -554,6 +561,7 @@ void love_window_close(void) {
     return;
   }
   open = 0;
+  love_platform_set_state(WINDOW_SLEEP, 1);
   emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
   emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, false, NULL);
   emscripten_set_mousedown_callback(LOVE_CANVAS, NULL, false, NULL);
@@ -583,7 +591,7 @@ void love_window_close(void) {
   pumped_mouse_buttons = 0;
   mouse_finger = -1;
   memset(love_touches, 0, sizeof love_touches);
-  focused = 0;
+  focused = mouse_inside = 0;
   love_booted = 0;
 }
 
@@ -643,10 +651,224 @@ void love_window_desktop_size(int *width, int *height) {
   // clang-format on
 }
 
-void love_window_message_box(const char *title, const char *message) {
-  // clang-format off
-  EM_ASM({ alert(UTF8ToString($0) + '\n\n' + UTF8ToString($1)); }, title, message);
-  // clang-format on
+// clang-format off
+EM_JS(int, browser_orientation, (), {
+  return [null, 'landscape-primary', 'landscape-secondary', 'portrait-primary',
+          'portrait-secondary'].indexOf(screen.orientation?.type);
+});
+
+EM_JS(int, browser_geometry, (int *x, int *y), {
+  HEAP32[x / 4] = window.screenX;
+  HEAP32[y / 4] = window.screenY;
+  return 0;
+});
+
+EM_JS(int, browser_visible, (), {
+  return !!Module.zxLoveWindow?.canvas.isConnected && document.visibilityState === 'visible';
+});
+
+EM_JS(int, browser_sleep_enabled, (), {
+  return !Module.zxLoveWindow?.wakeLock || Module.zxLoveWindow.wakeLock.released;
+});
+
+EM_JS(int, browser_set_sleep, (int allow), {
+  const state = Module.zxLoveWindow;
+  if (!state || !navigator.wakeLock) return allow;
+  if (allow) {
+    state.keepAwake = false;
+    state.wakeLock?.release().catch(() => {});
+    return 1;
+  }
+  state.keepAwake = true;
+  if (!state.requestWakeLock) {
+    state.requestWakeLock = async () => {
+      if (!state.keepAwake || document.visibilityState !== 'visible' ||
+          (state.wakeLock && !state.wakeLock.released)) return;
+      try {
+        const lock = await navigator.wakeLock.request('screen');
+        if (state.keepAwake) state.wakeLock = lock;
+        else await lock.release();
+      } catch (_) {}
+    };
+    document.addEventListener('visibilitychange', state.requestWakeLock);
+    state.listeners.push([document, 'visibilitychange', state.requestWakeLock]);
+  }
+  state.requestWakeLock();
+  return 1;
+});
+
+EM_JS(int, browser_attention, (int continuous), {
+  if (!document.hidden || !globalThis.Notification || Notification.permission !== 'granted') return 0;
+  try {
+    new Notification(document.title, {requireInteraction: !!continuous});
+    return 1;
+  } catch (_) { return 0; }
+});
+
+EM_JS(int, browser_set_rgba, (const unsigned char *pixels, int width, int height,
+                             int cursor, int x, int y), {
+  const state = Module.zxLoveWindow;
+  if (!state) return 0;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const rgba = new Uint8ClampedArray(HEAPU8.subarray(pixels, pixels + width * height * 4));
+  canvas.getContext('2d').putImageData(new ImageData(rgba, width, height), 0, 0);
+  const url = canvas.toDataURL();
+  if (cursor) {
+    state.cursor = 'url(' + url + ') ' + x + ' ' + y + ', auto';
+    if (state.cursorVisible) state.canvas.style.cursor = state.cursor;
+  } else {
+    if (!state.icon) {
+      state.icon = document.createElement('link');
+      state.icon.rel = 'icon';
+      document.head.append(state.icon);
+    }
+    state.icon.href = url;
+  }
+  return 1;
+});
+
+EM_ASYNC_JS(int, browser_message, (const char *title, const char *message,
+    const char *const *buttons, int count, int enter, int escape, int kind, int attached), {
+  const dialog = document.createElement('dialog');
+  dialog.dataset.loveMessageBox = ['info', 'warning', 'error'][kind];
+  dialog.style.cssText = 'max-width:min(36rem,85vw);border:1px solid #6b7280;border-radius:8px;padding:1.25rem;';
+  dialog.style.borderTop = '4px solid ' + ['#2563eb', '#ca8a04', '#dc2626'][kind];
+  const heading = document.createElement('strong');
+  heading.textContent = UTF8ToString(title);
+  const text = document.createElement('p');
+  text.style.whiteSpace = 'pre-wrap';
+  text.textContent = UTF8ToString(message);
+  const actions = document.createElement('div');
+  actions.style.cssText = 'display:flex;justify-content:flex-end;gap:0.5rem;flex-wrap:wrap;';
+  for (let i = 0; i < count; i++) {
+    const button = document.createElement('button');
+    button.textContent = UTF8ToString(HEAPU32[buttons / 4 + i]);
+    button.addEventListener('click', () => dialog.close(String(i)));
+    button.autofocus = i === enter;
+    actions.append(button);
+  }
+  dialog.append(heading, text, actions);
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    if (escape >= 0) dialog.close(String(escape));
+  });
+  dialog.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && event.target.tagName !== 'BUTTON' && enter >= 0) {
+      dialog.close(String(enter));
+    }
+  });
+  const target = attached ? document.fullscreenElement || document.body : document.body;
+  target.append(dialog);
+  const result = await new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === "" ? -1 : Number(dialog.returnValue)), {once: true});
+    try { dialog.showModal(); } catch (_) { resolve(-1); }
+  });
+  dialog.remove();
+  return result;
+});
+// clang-format on
+
+int love_platform_display_count(void) {
+  return 1;
+}
+
+int love_platform_display(int index, LoveDisplay *out) {
+  if (index) {
+    return 0;
+  }
+  love_window_desktop_size(&out->width, &out->height);
+  int orientation = browser_orientation();
+  out->orientation = orientation < 0 ? DISPLAY_UNKNOWN : orientation;
+  snprintf(out->name, sizeof out->name, "Screen");
+  return 1;
+}
+
+int love_platform_modes(int index, LoveDisplayMode **out) {
+  LoveDisplayMode *mode = malloc(sizeof *mode);
+  if (index || !mode) {
+    free(mode);
+    return 0;
+  }
+  love_window_desktop_size(&mode->width, &mode->height);
+  *out = mode;
+  return 1;
+}
+
+int love_platform_get_state(int state) {
+  switch (state) {
+  case WINDOW_MOUSE_FOCUS:
+    return open && mouse_inside;
+  case WINDOW_VISIBLE:
+    return open && browser_visible();
+  case WINDOW_MAXIMIZED:
+    return love_window_fullscreen();
+  case WINDOW_SLEEP_ENABLED:
+    return browser_sleep_enabled();
+  default:
+    return 0;
+  }
+}
+
+int love_platform_set_state(int action, int value) {
+  switch (action) {
+  case WINDOW_MAXIMIZE:
+    return love_window_set_fullscreen(1);
+  case WINDOW_RESTORE:
+    return love_window_set_fullscreen(0);
+  case WINDOW_ATTENTION:
+    return browser_attention(value);
+  case WINDOW_SLEEP:
+    return browser_set_sleep(value);
+  case WINDOW_VSYNC:
+    if (value == 0 || value == 1) {
+      love_browser_set_vsync(value);
+      return 1;
+    }
+    return 0;
+  default:
+    return 0;
+  }
+}
+
+int love_platform_get_position(int *x, int *y) {
+  return browser_geometry(x, y);
+}
+
+void love_platform_move(int x, int y, int index) {
+  if (!index) {
+    EM_ASM(
+        {
+          if (window.opener) {
+            window.moveTo($0, $1);
+          }
+        },
+        x, y);
+  }
+}
+
+int love_platform_warp(int x, int y) {
+  (void)x;
+  (void)y;
+  return 0;
+}
+
+int love_platform_icon(const LoveImageData *data) {
+  return browser_set_rgba(data->pixels, data->width, data->height, 0, 0, 0);
+}
+
+int love_platform_cursor(const LoveImageData *data, int x, int y) {
+  if (data->width > 128 || data->height > 128) {
+    return 0;
+  }
+  return browser_set_rgba(data->pixels, data->width, data->height, 1, x, y);
+}
+
+int love_platform_message(const char *title, const char *message,
+                          const char *const *buttons, int count, int enter, int escape,
+                          int kind, int attached) {
+  return browser_message(title, message, buttons, count, enter, escape, kind, attached);
 }
 
 void love_window_text_input(int enabled) {

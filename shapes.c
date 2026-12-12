@@ -73,7 +73,7 @@ static void stroke_quad(const float *a, const float *b, int left, int right,
 
 /* Mitered polylines. Smooth strokes have a one-pixel alpha fringe, shared
    across adjoining segments, instead of depending on host multisampling. */
-static void stroke(const float *xy, size_t points, int closed) {
+static void stroke_miter(const float *xy, size_t points, int closed) {
   float half = love_line_width() / 2;
   if (points < 2 || !(half > 0)) {
     return;
@@ -136,6 +136,109 @@ static void stroke(const float *xy, size_t points, int closed) {
     }
   }
   free(outline.data);
+}
+
+/* Incoming and outgoing cross sections share their inner corner at a bevel.
+   The outer corners meet across a separate fill and antialiasing wedge. */
+typedef struct {
+  float incoming[8], outgoing[8];
+  int outer;
+} StrokeCorner;
+
+static void stroke_edge(float edge[8], float x, float y, float nx, float ny, float half,
+                        int smooth) {
+  const LoveMatrix *m = love_graphics_transform();
+  float scale =
+      hypotf(m->a * nx + m->c * ny, m->b * nx + m->d * ny) * love_graphics_dpi();
+  float fringe = smooth && scale > 0 ? 0.5f / scale : 0;
+  float outer = half + fringe, inner = fmaxf(0, half - fringe);
+  float offsets[] = {outer, inner, -inner, -outer};
+  for (int i = 0; i < 4; i++) {
+    edge[2 * i] = x + nx * offsets[i];
+    edge[2 * i + 1] = y + ny * offsets[i];
+  }
+}
+
+static void stroke_segment(const float a[8], const float b[8], int smooth) {
+  stroke_quad(a, b, 1, 2, 1, 1);
+  if (smooth) {
+    stroke_quad(a, b, 0, 1, 0, 1);
+    stroke_quad(a, b, 2, 3, 1, 0);
+  }
+}
+
+static void stroke(const float *xy, size_t points, int closed) {
+  float half = love_line_width() / 2;
+  if (points < 2 || !(half > 0)) {
+    return;
+  }
+  int join = love_line_join(), smooth = love_line_smooth();
+  if (join == LOVE_JOIN_MITER) {
+    stroke_miter(xy, points, closed);
+    return;
+  }
+  StrokeCorner *corners = calloc(points, sizeof *corners);
+  if (!corners) {
+    zx_error("out of memory");
+  }
+  size_t segments = closed ? points : points - 1;
+  for (size_t i = 0; i < segments; i++) {
+    size_t next = (i + 1) % points;
+    float x = xy[next * 2] - xy[i * 2], y = xy[next * 2 + 1] - xy[i * 2 + 1];
+    float length = hypotf(x, y);
+    if (length == 0) {
+      continue;
+    }
+    stroke_edge(corners[i].outgoing, xy[i * 2], xy[i * 2 + 1], -y / length, x / length,
+                half, smooth);
+    stroke_edge(corners[next].incoming, xy[next * 2], xy[next * 2 + 1], -y / length,
+                x / length, half, smooth);
+  }
+  if (join == LOVE_JOIN_BEVEL) {
+    for (size_t i = closed ? 0 : 1; i < (closed ? points : points - 1); i++) {
+      float x = xy[i * 2], y = xy[i * 2 + 1];
+      StrokeCorner *c = &corners[i];
+      float ax = c->incoming[0] - x, ay = c->incoming[1] - y;
+      float bx = c->outgoing[0] - x, by = c->outgoing[1] - y;
+      float cross = ax * by - ay * bx;
+      float lengths = hypotf(ax, ay) * hypotf(bx, by);
+      if (lengths <= 0 || fabsf(cross) < 1e-5f * lengths) {
+        continue;
+      }
+      int inner = cross > 0 ? 0 : 3;
+      int inner_edge = inner == 0 ? 1 : 2;
+      c->outer = inner == 0 ? 3 : 1;
+      float nx = ax / hypotf(ax, ay) + bx / hypotf(bx, by);
+      float ny = ay / hypotf(ax, ay) + by / hypotf(bx, by);
+      float dot = fmaxf((nx * ax + ny * ay) / hypotf(ax, ay), 0.2f);
+      int ends[] = {inner, inner_edge};
+      for (int k = 0; k < 2; k++) {
+        int at = 2 * ends[k];
+        float distance = hypotf(c->incoming[at] - x, c->incoming[at + 1] - y);
+        float direction = inner == 0 ? 1 : -1;
+        c->incoming[at] = c->outgoing[at] = x + direction * distance * nx / dot;
+        c->incoming[at + 1] = c->outgoing[at + 1] = y + direction * distance * ny / dot;
+      }
+    }
+  }
+  for (size_t i = 0; i < segments; i++) {
+    size_t next = (i + 1) % points;
+    if (xy[i * 2] != xy[next * 2] || xy[i * 2 + 1] != xy[next * 2 + 1]) {
+      stroke_segment(corners[i].outgoing, corners[next].incoming, smooth);
+    }
+    StrokeCorner *c = &corners[next];
+    if (c->outer) {
+      stroke_quad(c->incoming, c->outgoing, 1, 2, 1, 1);
+      if (smooth) {
+        if (c->outer == 1) {
+          stroke_quad(c->incoming, c->outgoing, 0, 1, 0, 1);
+        } else {
+          stroke_quad(c->incoming, c->outgoing, 2, 3, 1, 0);
+        }
+      }
+    }
+  }
+  free(corners);
 }
 
 static void shape(int fill, Points *p, int closed) {

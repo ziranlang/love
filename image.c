@@ -1,6 +1,7 @@
 #include "love.h"
 #include "compressed.h"
 #include "file.h"
+#include "texture_gl.h"
 #include "zx/lua_ops.h"
 
 #include <limits.h>
@@ -31,13 +32,9 @@ typedef struct {
   LoveTexture texture;
 } LoveImage;
 
-typedef struct {
-  int width, height;
-  unsigned char *pixels;
-} LoveImageData;
-
 static void image_finalize(void *data) {
   LoveImage *image = data;
+  love_graphics_image_count(-1);
   love_texture_destroy(&image->texture);
   free(image);
 }
@@ -179,19 +176,33 @@ LOVE_NATIVE(image_replace_pixels) {
   if (image->texture.compressed_format) {
     zx_error("Pixel formats must match");
   }
-  if (love_optional(args, n, 3, 1, "replacePixels") != 1) {
+  LoveTexture *texture = &image->texture;
+  int level = love_is_nil(love_argument(args, n, 3))
+                  ? 1
+                  : love_image_integer(args, n, 3, "replacePixels");
+  if (level < 1 || level > texture->levels) {
     zx_error("Invalid mipmap index for replacePixels");
+  }
+  int width = texture->width >> (level - 1), height = texture->height >> (level - 1);
+  int slices = texture->type == LOVE_TEXTURE_VOLUME ? texture->slices >> (level - 1)
+                                                    : texture->slices;
+  int slice = love_is_nil(love_argument(args, n, 2))
+                  ? 1
+                  : love_image_integer(args, n, 2, "replacePixels");
+  if (slice < 1 || slice > (slices > 0 ? slices : 1)) {
+    zx_error("Invalid slice index for replacePixels");
   }
   int x = 0, y = 0;
   if (!love_is_nil(love_argument(args, n, 4))) {
     x = love_image_integer(args, n, 4, "replacePixels");
     y = love_image_integer(args, n, 5, "replacePixels");
   }
-  if (x < 0 || y < 0 || x > image->texture.width - data->width ||
-      y > image->texture.height - data->height) {
+  if (x < 0 || y < 0 || x > (width > 0 ? width : 1) - data->width ||
+      y > (height > 0 ? height : 1) - data->height) {
     zx_error("ImageData extends outside the image");
   }
-  love_texture_update(&image->texture, x, y, data->width, data->height, data->pixels);
+  love_texture_replace(texture, slice - 1, level - 1, x, y, data->width, data->height,
+                       data->pixels, level == 1 && love_boolean(args, n, 6, 1));
   return love_nothing(r);
 }
 
@@ -229,8 +240,14 @@ LOVE_NATIVE(image_is_compressed) {
   return zx_boolean(image->texture.compressed_format != NULL);
 }
 
+LOVE_NATIVE(image_is_linear) {
+  LoveImage *image = love_check(args, n, 0, &love_image_class, "isFormatLinear");
+  return zx_boolean(image->texture.linear);
+}
+
 static const LoveFunction image_methods[] = {
     {"Image", "isCompressed", image_is_compressed},
+    {"Image", "isFormatLinear", image_is_linear},
     {"Image", "replacePixels", image_replace_pixels},
     {"Image", "type", object_type},
     {"Image", "typeOf", object_type_of},
@@ -285,6 +302,9 @@ LOVE_NATIVE(new_image) {
       }
     }
   }
+  ZxValue settings = love_argument(args, n, 1);
+  int mipmaps = zx_lua_truth(love_field(r, settings, "mipmaps"));
+  int linear = zx_lua_truth(love_field(r, settings, "linear"));
   LoveImage *image = calloc(1, sizeof *image);
   if (!image) {
     stbi_image_free(pixels);
@@ -299,11 +319,103 @@ LOVE_NATIVE(new_image) {
       zx_error("Unsupported compressed texture or incomplete mipmap chain");
     }
   } else {
-    image->texture = love_texture_create(width, height, data ? data->pixels : pixels,
-                                         love_default_nearest());
+    const unsigned char *source_pixels = data ? data->pixels : pixels;
+    image->texture = love_texture_slices(LOVE_TEXTURE_2D, width, height, 1,
+                                         &source_pixels, mipmaps, linear);
     stbi_image_free(pixels);
   }
+  if (!image->texture.id) {
+    free(image);
+    zx_error("Could not allocate image texture");
+  }
+  image->texture.linear = linear;
+  love_graphics_image_count(1);
   return love_object(r, &love_image_class, image, "Image", image_methods);
+}
+
+static ZxValue new_layered_image(ZxRuntime *r, const ZxValue *args, size_t n,
+                                 int type) {
+  love_boot(r);
+  ZxValue source = love_argument(args, n, 0);
+  ZxValue settings = love_argument(args, n, 1);
+  int mipmaps = zx_lua_truth(love_field(r, settings, "mipmaps"));
+  int linear = zx_lua_truth(love_field(r, settings, "linear"));
+  size_t count = source.type == ZX_TABLE ? zx_table_length(source) : 0;
+  if (!count || count > INT_MAX || (type == LOVE_TEXTURE_CUBE && count != 6)) {
+    zx_error("Expected an image slice table");
+  }
+  unsigned char **decoded = calloc(count, sizeof *decoded);
+  const unsigned char **pixels = calloc(count, sizeof *pixels);
+  if (!decoded || !pixels) {
+    free(decoded);
+    free(pixels);
+    zx_error("out of memory");
+  }
+  int width = 0, height = 0, valid = 1;
+  for (size_t i = 0; i < count && valid; i++) {
+    ZxValue item = zx_table_get(source, zx_number(i + 1));
+    LoveImageData *data = zx_userdata_data(item, &love_image_data_class);
+    int w = 0, h = 0;
+    if (data) {
+      w = data->width;
+      h = data->height;
+      pixels[i] = data->pixels;
+    } else {
+      size_t length = 0;
+      unsigned char *owned = NULL;
+      const unsigned char *bytes = love_file_data_bytes(item, &length);
+      const ZxResource *resource = image_resource(r, item);
+      if (resource) {
+        bytes = resource->bytes;
+        length = resource->length;
+      } else if (item.type == ZX_STRING) {
+        char *path = love_string(r, &item, 1, 0, NULL, "new texture");
+        bytes = owned = love_read_for(r, path, &length);
+        free(path);
+      }
+      if (bytes) {
+        const char *reason;
+        pixels[i] = decoded[i] = decode_bytes(bytes, length, &w, &h, &reason);
+      }
+      free(owned);
+    }
+    if (i == 0) {
+      width = w;
+      height = h;
+    }
+    valid = pixels[i] && w == width && h == height;
+  }
+  LoveTexture texture = valid ? love_texture_slices(type, width, height, (int)count,
+                                                    pixels, mipmaps, linear)
+                              : (LoveTexture){0};
+  for (size_t i = 0; i < count; i++) {
+    stbi_image_free(decoded[i]);
+  }
+  free(decoded);
+  free(pixels);
+  if (!texture.id) {
+    zx_error("Invalid or unsupported texture slices");
+  }
+  LoveImage *image = malloc(sizeof *image);
+  if (!image) {
+    love_texture_destroy(&texture);
+    zx_error("out of memory");
+  }
+  image->texture = texture;
+  love_graphics_image_count(1);
+  return love_object(r, &love_image_class, image, "Image", image_methods);
+}
+
+LOVE_NATIVE(new_array_image) {
+  return new_layered_image(r, args, n, LOVE_TEXTURE_ARRAY);
+}
+
+LOVE_NATIVE(new_cube_image) {
+  return new_layered_image(r, args, n, LOVE_TEXTURE_CUBE);
+}
+
+LOVE_NATIVE(new_volume_image) {
+  return new_layered_image(r, args, n, LOVE_TEXTURE_VOLUME);
 }
 
 /* Quad */
@@ -646,7 +758,11 @@ ZxValue love_image_data(ZxRuntime *r, int width, int height, unsigned char *pixe
   return love_object(r, &love_image_data_class, data, "ImageData", image_data_methods);
 }
 
-const LoveFunction love_image_functions[] = {{"graphics", "newImage", new_image},
-                                             {"graphics", "newQuad", new_quad},
-                                             {"image", "newImageData", new_image_data},
-                                             {NULL, NULL, NULL}};
+const LoveFunction love_image_functions[] = {
+    {"graphics", "newImage", new_image},
+    {"graphics", "newQuad", new_quad},
+    {"graphics", "newArrayImage", new_array_image},
+    {"graphics", "newCubeImage", new_cube_image},
+    {"graphics", "newVolumeImage", new_volume_image},
+    {"image", "newImageData", new_image_data},
+    {NULL, NULL, NULL}};

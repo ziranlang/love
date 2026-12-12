@@ -37,6 +37,10 @@ static int id_text(char text[24], int32_t id) {
 
 void love_touch_event(ZxRuntime *r, const char *name, int32_t id, double x, double y,
                       double dx, double dy, double pressure) {
+  LoveTouch *touch = love_touch_find(id);
+  if (touch) {
+    touch->pressure = pressure;
+  }
   char text[24];
   id_text(text, id);
   ZxValue args[] = {love_text(r, text), zx_number(x),  zx_number(y),
@@ -64,10 +68,18 @@ static LoveTouch *touch_argument(ZxRuntime *r, const ZxValue *args, size_t n,
 LOVE_NATIVE(touch_get_position) {
   LoveTouch *touch = touch_argument(r, args, n, "getPosition");
   if (!touch) {
-    return love_nothing(r);
+    zx_error("Unknown active touch");
   }
   ZxValue result[] = {zx_number(touch->x), zx_number(touch->y)};
   return zx_lua_pack(r, result, 2);
+}
+
+LOVE_NATIVE(touch_get_pressure) {
+  LoveTouch *touch = touch_argument(r, args, n, "getPressure");
+  if (!touch) {
+    zx_error("Unknown active touch");
+  }
+  return zx_number(touch->pressure);
 }
 
 LOVE_NATIVE(touch_get_touches) {
@@ -92,6 +104,7 @@ LOVE_NATIVE(touch_is_down) {
 
 const LoveFunction love_touch_functions[] = {
     {"touch", "getPosition", touch_get_position},
+    {"touch", "getPressure", touch_get_pressure},
     {"touch", "getTouches", touch_get_touches},
     {"touch", "isDown", touch_is_down},
     {NULL, NULL, NULL}};

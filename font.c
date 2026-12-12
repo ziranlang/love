@@ -21,6 +21,9 @@
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "raster.h"
+#if !defined(__ANDROID__) && !defined(_WIN32)
+#include "../raster/hinted_font.h"
+#endif
 
 enum { ATLAS_SIZE = 1024, GLYPH_PADDING = 1 };
 
@@ -53,6 +56,12 @@ struct LoveFont {
   float unit;
   LoveFont **fallbacks;
   int fallback_count;
+  ZxValue *custom;
+  size_t custom_count, file_length;
+  ZrBitmapFont bitmap;
+#if !defined(__ANDROID__) && !defined(_WIN32)
+  ZrHintedFont hinted;
+#endif
 };
 
 static void font_finalize(void *data) {
@@ -66,13 +75,26 @@ static void font_finalize(void *data) {
     font_finalize(font->fallbacks[i]);
   }
   free(font->fallbacks);
+  free(font->custom);
+  zr_bitmap_free(&font->bitmap);
+#if !defined(__ANDROID__) && !defined(_WIN32)
+  zr_hinted_free(&font->hinted);
+#endif
   if (!font->shared_file) {
     free(font->file);
   }
   free(font);
 }
 
-const ZxClass love_font_class = {.name = "Font", .finalize = font_finalize};
+static void font_trace(void *data, void (*mark)(ZxValue)) {
+  LoveFont *font = data;
+  for (size_t i = 0; i < font->custom_count; i++) {
+    mark(font->custom[i]);
+  }
+}
+
+const ZxClass love_font_class = {
+    .name = "Font", .finalize = font_finalize, .trace = font_trace};
 
 #ifdef __EMSCRIPTEN__
 static char *default_font_path(void) {
@@ -148,6 +170,7 @@ static LoveFont *font_create_index(unsigned char *file, size_t length, int index
     zx_error("out of memory");
   }
   font->file = file;
+  font->file_length = length;
   font->shared_file = shared;
   int offset = length >= 12 ? stbtt_GetFontOffsetForIndex(file, index) : -1;
   if (offset < 0 || (size_t)offset > length - 12 ||
@@ -403,7 +426,18 @@ static SystemFile *covering_file(uint32_t codepoint) {
 }
 #endif
 
+static unsigned font_index(LoveFont *f, uint32_t code) {
+  return f->bitmap.count ? zr_bitmap_find(&f->bitmap, code)
+                         : (unsigned)stbtt_FindGlyphIndex(&f->face, (int)code);
+}
+
 static LoveFont *font_fallback(LoveFont *font, uint32_t codepoint) {
+  for (size_t i = 0; i < font->custom_count; i++) {
+    LoveFont *candidate = zx_userdata_data(font->custom[i], &love_font_class);
+    if (candidate && font_index(candidate, codepoint)) {
+      return candidate;
+    }
+  }
   for (int i = 0; i < font->fallback_count; i++) {
     if (stbtt_FindGlyphIndex(&font->fallbacks[i]->face, (int)codepoint)) {
       return font->fallbacks[i];
@@ -431,49 +465,66 @@ static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
     slot = glyph_slot(font, codepoint);
   }
   Glyph g = {.codepoint = codepoint, .used = 1, .source = font};
-  g.index = (unsigned)stbtt_FindGlyphIndex(&font->face, (int)codepoint);
-  if (!g.index && codepoint > 0x20) {
+  g.index = font_index(font, codepoint);
+  if (!g.index && (codepoint > 0x20 || font->custom_count)) {
     LoveFont *fallback = font_fallback(font, codepoint);
     if (fallback) {
       g.source = fallback;
-      g.index = (unsigned)stbtt_FindGlyphIndex(&fallback->face, (int)codepoint);
+      g.index = font_index(fallback, codepoint);
     }
   }
   {
     LoveFont *source = g.source;
-    int advance, bearing, x0, y0, x1, y1;
-    stbtt_GetGlyphHMetrics(&source->face, (int)g.index, &advance, &bearing);
-    stbtt_GetGlyphBitmapBox(&source->face, (int)g.index, source->scale, source->scale,
-                            &x0, &y0, &x1, &y1);
-    g.advance = (float)advance * source->scale;
-    g.left = x0;
-    g.top = -y0;
-    g.width = x1 - x0;
-    g.height = y1 - y0;
     unsigned char *coverage = NULL;
-    if (g.width > 0 && g.height > 0) {
-      int bold = font->embolden ? (font->pixels + 11) / 12 : 0;
-      int stride = g.width + bold;
-      coverage = calloc((size_t)stride * (size_t)g.height, 1);
-      if (!coverage) {
-        zx_error("out of memory");
+    const ZrGlyph *bitmap = NULL;
+    if (source->bitmap.count) {
+      if (g.index) {
+        bitmap = source->bitmap.glyphs[g.index - 1];
+        g.width = bitmap->width;
+        g.height = bitmap->height;
+        g.advance = bitmap->advance;
+        g.left = bitmap->x;
+        g.top = bitmap->y;
       }
-      stbtt_MakeGlyphBitmap(&source->face, coverage, g.width, g.height, stride,
-                            source->scale, source->scale, (int)g.index);
-      if (bold) {
-        for (int y = 0; y < g.height; y++) {
-          unsigned char *row = coverage + (size_t)y * (size_t)stride;
-          for (int x = stride - 1; x >= 0; x--) {
-            for (int k = 1; k <= bold && x - k >= 0; k++) {
-              row[x] = row[x - k] > row[x] ? row[x - k] : row[x];
+    } else {
+      int advance, bearing, x0, y0, x1, y1;
+      stbtt_GetGlyphHMetrics(&source->face, (int)g.index, &advance, &bearing);
+      stbtt_GetGlyphBitmapBox(&source->face, (int)g.index, source->scale, source->scale,
+                              &x0, &y0, &x1, &y1);
+      g.advance = (float)advance * source->scale;
+      g.left = x0;
+      g.top = -y0;
+      g.width = x1 - x0;
+      g.height = y1 - y0;
+      if (g.width > 0 && g.height > 0) {
+        int bold = font->embolden ? (font->pixels + 11) / 12 : 0;
+        int stride = g.width + bold;
+        coverage = calloc((size_t)stride * (size_t)g.height, 1);
+        if (!coverage) {
+          zx_error("out of memory");
+        }
+        stbtt_MakeGlyphBitmap(&source->face, coverage, g.width, g.height, stride,
+                              source->scale, source->scale, (int)g.index);
+        if (bold) {
+          for (int y = 0; y < g.height; y++) {
+            unsigned char *row = coverage + (size_t)y * (size_t)stride;
+            for (int x = stride - 1; x >= 0; x--) {
+              for (int k = 1; k <= bold && x - k >= 0; k++) {
+                row[x] = row[x - k] > row[x] ? row[x - k] : row[x];
+              }
             }
           }
+          g.width = stride;
+          g.advance += (float)bold;
         }
-        g.width = stride;
-        g.advance += (float)bold;
       }
     }
     if (g.width > 0 && g.height > 0) {
+      if (g.width > ATLAS_SIZE - 2 * GLYPH_PADDING ||
+          g.height > ATLAS_SIZE - 2 * GLYPH_PADDING) {
+        free(coverage);
+        zx_error("Glyph exceeds font atlas size");
+      }
       if (!font->page_count || font->pen_x + g.width + GLYPH_PADDING > ATLAS_SIZE) {
         if (font->page_count) {
           font->pen_x = GLYPH_PADDING;
@@ -484,21 +535,25 @@ static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
       if (!font->page_count || font->pen_y + g.height + GLYPH_PADDING > ATLAS_SIZE) {
         new_page(font);
       }
-      unsigned char *rgba = malloc((size_t)g.width * (size_t)g.height * 4);
-      if (!rgba) {
-        zx_error("out of memory");
-      }
-      for (int y = 0; y < g.height; y++) {
-        for (int x = 0; x < g.width; x++) {
-          unsigned char *p = rgba + ((size_t)y * (size_t)g.width + (size_t)x) * 4;
-          p[0] = p[1] = p[2] = 255;
-          p[3] = coverage[(size_t)y * (size_t)g.width + (size_t)x];
+      unsigned char *rgba = NULL;
+      if (!bitmap) {
+        rgba = malloc((size_t)g.width * (size_t)g.height * 4);
+        if (!rgba) {
+          zx_error("out of memory");
+        }
+        for (int y = 0; y < g.height; y++) {
+          for (int x = 0; x < g.width; x++) {
+            unsigned char *p = rgba + ((size_t)y * (size_t)g.width + (size_t)x) * 4;
+            p[0] = p[1] = p[2] = 255;
+            p[3] = coverage[(size_t)y * (size_t)g.width + (size_t)x];
+          }
         }
       }
       g.page = font->page_count - 1;
       g.x = font->pen_x;
       g.y = font->pen_y;
-      love_texture_update(&font->pages[g.page], g.x, g.y, g.width, g.height, rgba);
+      love_texture_update(&font->pages[g.page], g.x, g.y, g.width, g.height,
+                          bitmap ? bitmap->pixels : rgba);
       free(rgba);
       free(coverage);
       font->pen_x += g.width + GLYPH_PADDING;
@@ -548,6 +603,9 @@ static float kerning(const Glyph *previous, const Glyph *next) {
     return 0;
   }
   LoveFont *face = next->source;
+  if (face->bitmap.count) {
+    return 0;
+  }
   return (float)stbtt_GetGlyphKernAdvance(&face->face, (int)previous->index,
                                           (int)next->index) *
          face->scale;
@@ -576,7 +634,8 @@ static float advance_y(LoveFont *font) {
 }
 
 static void draw_spaced(LoveFont *font, const char *text, size_t length, float x,
-                        float y, float spacing, LoveMatrix m, LoveColor color) {
+                        float y, float spacing, float word_spacing, LoveMatrix m,
+                        LoveColor color) {
   Glyph previous = {0};
   int first = 1;
   float unit = font->unit;
@@ -606,13 +665,14 @@ static void draw_spaced(LoveFont *font, const char *text, size_t length, float x
       float uv[] = {u0, v0, u1, v0, u1, v1, u0, v1};
       love_graphics_quad(&font->pages[g->page], position, uv, color);
     }
-    pen += (float)g->advance * unit + spacing;
+    pen +=
+        (float)g->advance * unit + spacing + (g->codepoint == ' ' ? word_spacing : 0);
   }
 }
 
 static void draw_line(LoveFont *font, const char *text, size_t length, float x, float y,
                       LoveMatrix m, LoveColor color) {
-  draw_spaced(font, text, length, x, y, 0, m, color);
+  draw_spaced(font, text, length, x, y, 0, 0, m, color);
 }
 
 void love_font_print(LoveFont *font, const char *text, size_t length, LoveMatrix m,
@@ -723,7 +783,18 @@ static void draw_layout(LoveFont *font, const char *text, Lines lines, double li
     } else if (!strcmp(align, "right")) {
       x = (float)limit - line->width;
     }
-    draw_line(font, text + line->start, line->length, x, y, m, color);
+    float extra = 0;
+    if (!strcmp(align, "justify") && i + 1 < lines.count &&
+        text[line->start + line->length] != '\n') {
+      size_t spaces = 0;
+      for (size_t j = 0; j < line->length; j++) {
+        spaces += text[line->start + j] == ' ';
+      }
+      if (spaces && limit > line->width) {
+        extra = (float)((limit - line->width) / spaces);
+      }
+    }
+    draw_spaced(font, text + line->start, line->length, x, y, 0, extra, m, color);
     y += advance_y(font);
   }
 }
@@ -934,7 +1005,7 @@ float love_font_width(LoveFont *font, const char *text, size_t length, float spa
 
 void love_font_draw(LoveFont *font, const char *text, size_t length, float x, float top,
                     float spacing, LoveColor color) {
-  draw_spaced(font, text, length, x, top, spacing, (LoveMatrix){1, 0, 0, 1, 0, 0},
+  draw_spaced(font, text, length, x, top, spacing, 0, (LoveMatrix){1, 0, 0, 1, 0, 0},
               color);
 }
 
@@ -1079,6 +1150,9 @@ static int codepoint_argument(ZxRuntime *r, const ZxValue *args, size_t n, size_
 LOVE_NATIVE(font_get_kerning) {
   LoveFont *font = font_argument(args, n, "getKerning");
   int a = codepoint_argument(r, args, n, 1), b = codepoint_argument(r, args, n, 2);
+  if (font->bitmap.count) {
+    return zx_number(0);
+  }
   return zx_number(stbtt_GetCodepointKernAdvance(&font->face, a, b) * font->scale *
                    font->unit);
 }
@@ -1114,7 +1188,8 @@ LOVE_NATIVE(font_has_glyphs) {
   char *text = love_string(r, args, n, 1, &length, "hasGlyphs");
   int all = 1;
   for (size_t at = 0; at < length;) {
-    if (!stbtt_FindGlyphIndex(&font->face, (int)next_codepoint(text, length, &at))) {
+    uint32_t cp = next_codepoint(text, length, &at);
+    if (!font_index(font, cp) && !font_fallback(font, cp)) {
       all = 0;
     }
   }
@@ -1122,7 +1197,38 @@ LOVE_NATIVE(font_has_glyphs) {
   return zx_boolean(all);
 }
 
+LOVE_NATIVE(font_set_fallbacks) {
+  LoveFont *f = font_argument(args, n, "setFallbacks");
+  for (size_t i = 1; i < n; i++) {
+    LoveFont *other = love_check(args, n, i, &love_font_class, "setFallbacks");
+    if (other == f) {
+      zx_error("A Font cannot be its own fallback");
+    }
+  }
+  ZxValue *list = n > 1 ? malloc((n - 1) * sizeof *list) : NULL;
+  if (n > 1) {
+    if (!list) {
+      zx_error("out of memory");
+    }
+    memcpy(list, args + 1, (n - 1) * sizeof *list);
+  }
+  free(f->custom);
+  f->custom = list;
+  f->custom_count = n - 1;
+  for (int i = 0; i < f->page_count; i++) {
+    love_texture_destroy(&f->pages[i]);
+  }
+  free(f->pages);
+  f->pages = NULL;
+  f->page_count = 0;
+  free(f->glyphs);
+  f->glyphs = NULL;
+  f->glyph_count = f->glyph_capacity = 0;
+  return love_nothing(r);
+}
+
 static const LoveFunction font_methods[] = {
+    {"Font", "setFallbacks", font_set_fallbacks},
     {"Font", "getFilter", font_get_filter},
     {"Font", "getDPIScale", font_get_dpi},
     {"Font", "getKerning", font_get_kerning},
@@ -1384,8 +1490,16 @@ LOVE_NATIVE(bitmap_size) {
 }
 
 LOVE_NATIVE(bitmap_format) {
-  (void)BITMAP;
-  return love_text(r, "la8");
+  return love_text(r, BITMAP->rgba ? "rgba8" : "la8");
+}
+
+const unsigned char *love_glyph_bytes(ZxValue value, size_t *size) {
+  ZrGlyph *g = zx_userdata_data(value, &bitmap_class);
+  if (!g) {
+    return NULL;
+  }
+  *size = g->length;
+  return g->pixels;
 }
 
 LOVE_NATIVE(bitmap_bytes) {
@@ -1431,7 +1545,30 @@ LOVE_NATIVE(new_bitmap) {
   if (code >= 0xd800 && code <= 0xdfff) {
     zx_error("Invalid codepoint");
   }
-  ZrGlyph *g = zr_glyph(&f->face, f->scale, code);
+  ZrGlyph *g = NULL;
+  if (f->bitmap.count) {
+    unsigned index = font_index(f, code);
+    if (index) {
+      ZrGlyph *source = f->bitmap.glyphs[index - 1];
+      g = malloc(sizeof *g + source->length);
+      if (g) {
+        memcpy(g, source, sizeof *g + source->length);
+      }
+    } else {
+      g = calloc(1, sizeof *g);
+      if (g) {
+        g->code = code;
+        g->rgba = 1;
+      }
+    }
+  } else {
+#if !defined(__ANDROID__) && !defined(_WIN32)
+    if (f->hinted.face) {
+      g = zr_hinted_glyph(&f->hinted, code);
+    } else
+#endif
+      g = zr_glyph(&f->face, f->scale, code);
+  }
   if (!g) {
     zx_error("Could not rasterize glyph");
   }
@@ -1439,7 +1576,8 @@ LOVE_NATIVE(new_bitmap) {
 }
 
 LOVE_NATIVE(raster_count) {
-  return zx_number(RASTER->face.numGlyphs);
+  LoveFont *f = RASTER;
+  return zx_number(f->bitmap.count ? (int)f->bitmap.count : f->face.numGlyphs);
 }
 
 LOVE_NATIVE(raster_height) {
@@ -1456,6 +1594,9 @@ LOVE_NATIVE(raster_descent) {
 
 LOVE_NATIVE(raster_advance) {
   LoveFont *f = RASTER;
+  if (f->bitmap.count) {
+    return zx_number(f->bitmap.advance);
+  }
   const unsigned char *p = f->face.data + f->face.hhea + 10;
   return zx_number(lroundf((p[0] * 256 + p[1]) * f->scale));
 }
@@ -1464,7 +1605,7 @@ LOVE_NATIVE(raster_has) {
   LoveFont *f = RASTER;
   for (size_t i = 1; i < n; i++) {
     if (args[i].type == ZX_NUMBER) {
-      if (!stbtt_FindGlyphIndex(&f->face, codepoint_argument(r, args, n, i))) {
+      if (!font_index(f, codepoint_argument(r, args, n, i))) {
         return zx_boolean(0);
       }
       continue;
@@ -1472,7 +1613,7 @@ LOVE_NATIVE(raster_has) {
     size_t length;
     char *text = love_string(r, args, n, i, &length, "hasGlyphs");
     for (size_t at = 0; at < length;) {
-      if (!stbtt_FindGlyphIndex(&f->face, (int)next_codepoint(text, length, &at))) {
+      if (!font_index(f, (int)next_codepoint(text, length, &at))) {
         free(text);
         return zx_boolean(0);
       }
@@ -1494,10 +1635,43 @@ static const LoveFunction raster_methods[] = {
     {NULL, NULL, NULL}};
 
 LOVE_NATIVE(new_raster) {
+  size_t at = love_argument(args, n, 0).type == ZX_NUMBER ? 1 : 2;
+#if defined(__ANDROID__) || defined(_WIN32)
+  if (!love_is_nil(love_argument(args, n, at))) {
+    zx_error("Font hinting unavailable on this host");
+  }
   LoveFont *f = load_font(r, args, n, "newRasterizer");
+#else
+  int hint = FT_LOAD_TARGET_NORMAL;
+  if (!love_is_nil(love_argument(args, n, at))) {
+    char *mode = love_string(r, args, n, at, NULL, "hinting mode");
+    if (!strcmp(mode, "mono")) {
+      hint = FT_LOAD_TARGET_MONO | FT_LOAD_MONOCHROME;
+    } else if (!strcmp(mode, "light")) {
+      hint = FT_LOAD_TARGET_LIGHT;
+    } else if (!strcmp(mode, "none")) {
+      hint = FT_LOAD_NO_HINTING;
+    } else if (strcmp(mode, "normal")) {
+      free(mode);
+      zx_error("Invalid font hinting mode");
+    }
+    free(mode);
+  }
+  double scale = love_optional(args, n, at + 1, love_graphics_dpi(), "newRasterizer");
+  if (!(scale > 0 && scale < 65536)) {
+    zx_error("Invalid DPI scale");
+  }
+  LoveFont *f = load_font(r, args, n, "newRasterizer");
+  if (!zr_hinted_init(&f->hinted, f->file, f->file_length,
+                      (unsigned)fmax(1, round(f->size * scale)), hint)) {
+    font_finalize(f);
+    zx_error("Cannot initialize font face");
+  }
+#endif
   return love_object(r, &raster_class, f, "Rasterizer", raster_methods);
 }
 
+#include "bitmap_loader.h"
 #undef BITMAP
 #undef RASTER
 
@@ -1519,7 +1693,7 @@ typedef struct {
   size_t count, capacity;
 } Text;
 
-static const char *const alignments[] = {"left", "center", "right"};
+static const char *const alignments[] = {"left", "center", "right", "justify"};
 
 static void layout_run(TextRun *run, LoveFont *f) {
   free(run->lines.items);
@@ -1562,11 +1736,11 @@ static ZxValue store_run(ZxRuntime *r, Text *t, const ZxValue *args, size_t n,
   if (formatted) {
     run.limit = love_number(args, n, 1, "Text");
     char *align = love_string(r, args, n, 2, NULL, "Text");
-    while (run.align < 3 && strcmp(alignments[run.align], align)) {
+    while (run.align < 4 && strcmp(alignments[run.align], align)) {
       run.align++;
     }
     free(align);
-    if (run.align == 3) {
+    if (run.align == 4) {
       zx_error("Unknown alignment");
     }
   }
@@ -1702,6 +1876,9 @@ int love_draw_text(ZxValue value, LoveMatrix matrix, LoveColor tint) {
 
 const LoveFunction love_font_functions[] = {
     {"graphics", "newText", new_text},
+    {"font", "newImageRasterizer", new_image_raster},
+    {"font", "newBMFontRasterizer", new_bm_raster},
+    {"graphics", "newImageFont", new_image_font},
     {"font", "newRasterizer", new_raster},
     {"font", "newTrueTypeRasterizer", new_raster},
     {"font", "newGlyphData", new_bitmap},
