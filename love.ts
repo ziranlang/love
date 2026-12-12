@@ -859,11 +859,11 @@ export const audio = {
     "love.audio.getRecordingDevices"
   ) as () => RecordingDevice[],
   play: native("love.audio.play") as (...sources: Source[]) => boolean,
-  pause: native("love.audio.pause") as {
-    (): Source[];
-    (...sources: Source[]): void;
-    (sources: Source[]): void;
-  },
+  /** With no arguments, returns all sources paused. Pass a list or individual sources to pause just those. */
+  pause: native("love.audio.pause") as (
+    first?: Source | Source[],
+    ...others: Source[]
+  ) => Source[] | void,
   stop: native("love.audio.stop") as (...sources: Source[]) => void,
   setDistanceModel: native("love.audio.setDistanceModel") as (model: string) => void,
   getDistanceModel: native("love.audio.getDistanceModel") as () => string,

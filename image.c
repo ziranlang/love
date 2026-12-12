@@ -735,13 +735,19 @@ LOVE_NATIVE(new_image_data) {
       pixels = calloc(bytes, 1);
     }
   } else {
-    unsigned char *decoded =
-        decode(r, love_string(r, args, n, 0, NULL, "newImageData"), &width, &height);
-    pixels = malloc((size_t)width * (size_t)height * 4);
-    if (pixels) {
-      memcpy(pixels, decoded, (size_t)width * (size_t)height * 4);
+    size_t length;
+    const unsigned char *bytes =
+        love_file_data_bytes(love_argument(args, n, 0), &length);
+    if (bytes) {
+      const char *reason;
+      pixels = decode_bytes(bytes, length, &width, &height, &reason);
+      if (!pixels) {
+        zx_error("Could not decode FileData to ImageData: %s", reason);
+      }
+    } else {
+      pixels =
+          decode(r, love_string(r, args, n, 0, NULL, "newImageData"), &width, &height);
     }
-    stbi_image_free(decoded);
   }
   return love_image_data(r, width, height, pixels);
 }
