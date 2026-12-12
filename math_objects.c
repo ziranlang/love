@@ -1,4 +1,5 @@
 #include "love.h"
+#include "zx/series.h"
 #include "ziran_math.h"
 
 #include <math.h>
@@ -543,3 +544,40 @@ const LoveFunction love_math_object_functions[] = {
     {"math", "newTransform", new_transform},
     {"math", "newBezierCurve", new_bezier},
     {NULL, NULL, NULL}};
+
+static int transform_points(const ZxNumberBatch *batch) {
+  LoveTransform *transform = zx_userdata_data(batch->receiver, &transform_class);
+  if (!transform || batch->argc != 2) {
+    return 0;
+  }
+  for (uint32_t i = 0; i < batch->count; i++) {
+    double x = zx_series_at(batch->args[0], batch->offset + i);
+    double y = zx_series_at(batch->args[1], batch->offset + i);
+    zx_math_matrix_point(transform->matrix, x, y, &batch->results[i][0],
+                         &batch->results[i][1]);
+  }
+  return 1;
+}
+
+static int bezier_points(const ZxNumberBatch *batch) {
+  LoveBezier *curve = zx_userdata_data(batch->receiver, &bezier_class);
+  if (!curve || curve->count < 2 || curve->count > 4 || batch->argc != 1) {
+    return 0;
+  }
+  for (uint32_t i = 0; i < batch->count; i++) {
+    double t = zx_series_at(batch->args[0], batch->offset + i);
+    ZxMathPoint point;
+    if (!(t >= 0 && t <= 1) ||
+        !zx_math_bezier_evaluate(curve->points, curve->count, t, &point)) {
+      return 0;
+    }
+    batch->results[i][0] = point.x;
+    batch->results[i][1] = point.y;
+  }
+  return 1;
+}
+
+void love_register_math_batches(ZxRuntime *r) {
+  zx_register_batch_method(r, transform_point, transform_points, 0);
+  zx_register_batch_method(r, bezier_evaluate, bezier_points, 0);
+}

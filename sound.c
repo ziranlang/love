@@ -1,4 +1,5 @@
 #include "sound.h"
+#include "zx/series.h"
 #include "file.h"
 #include <math.h>
 #include <stdlib.h>
@@ -353,3 +354,67 @@ static const LoveFunction decoder_methods[] = {FORMAT("Decoder"),
 const LoveFunction love_sound_functions[] = {{"sound", "newSoundData", new_data},
                                              {"sound", "newDecoder", new_decoder},
                                              {NULL, NULL, NULL}};
+
+static unsigned char *sample_span(const ZxNumberBatch *batch, Sound *sound) {
+  ZxSeries index = batch->args[0];
+  if (!sound || index.operation != ZX_SERIES_LINEAR || index.modulus ||
+      index.step != 1) {
+    return NULL;
+  }
+  size_t start = index.start + batch->offset;
+  if (start + batch->count > sound->format.frames * sound->format.channels) {
+    return NULL;
+  }
+  return sound->samples + start * (sound->format.bits / 8);
+}
+
+static int get_samples(const ZxNumberBatch *batch) {
+  Sound *sound = zx_userdata_data(batch->receiver, &data_class);
+  const unsigned char *p = sample_span(batch, sound);
+  if (!p || batch->argc != 1 || batch->width != 1) {
+    return 0;
+  }
+  if (sound->format.bits == 8) {
+    for (uint32_t i = 0; i < batch->count; i++) {
+      batch->results[i][0] = ((int)p[i] - 128) / 127.0;
+    }
+  } else {
+    for (uint32_t i = 0; i < batch->count; i++) {
+      batch->results[i][0] = (int16_t)read16(p + 2 * i) / 32767.0;
+    }
+  }
+  return 1;
+}
+
+static int set_samples(const ZxNumberBatch *batch) {
+  Sound *sound = zx_userdata_data(batch->receiver, &data_class);
+  unsigned char *p = sample_span(batch, sound);
+  if (!p || batch->argc != 2 || batch->reader) {
+    return 0;
+  }
+  ZxSeries values = batch->args[1];
+  size_t period = zx_series_period(values);
+  size_t span = period && period < batch->count ? period : batch->count;
+  size_t width = sound->format.bits / 8;
+  for (size_t i = 0; i < span; i++) {
+    double v = fmin(1, fmax(-1, zx_series_at(values, batch->offset + i)));
+    if (width == 1) {
+      p[i] = (unsigned char)(128 + (int)(127 * v));
+    } else {
+      write16(p + 2 * i, (uint16_t)(int16_t)(32767 * v));
+    }
+  }
+  /* Copy only complete, already encoded periods. */
+  while (span < batch->count) {
+    size_t remaining = batch->count - span;
+    size_t take = remaining < span ? remaining : span;
+    memcpy(p + span * width, p, take * width);
+    span += take;
+  }
+  return 1;
+}
+
+void love_register_sound_batches(ZxRuntime *r) {
+  zx_register_batch_method(r, get_sample, get_samples, 0);
+  zx_register_batch_method(r, set_sample, set_samples, 1);
+}

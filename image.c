@@ -1,4 +1,5 @@
 #include "love.h"
+#include "zx/series.h"
 #include "compressed.h"
 #include "file.h"
 #include "texture_gl.h"
@@ -595,10 +596,10 @@ LOVE_NATIVE(image_data_map_pixel) {
     for (int row = y; row < y + height; row++) {
       unsigned char *pixel = data->pixels + ((size_t)row * data->width + x) * 4;
       for (int at = 0; at < width; at++, pixel += 4) {
-        unsigned char converted[4];
-        for (unsigned c = 0; c < 4; c++) {
-          converted[c] = channels[c].bytes[pixel[channels[c].source]];
-        }
+        unsigned char converted[] = {channels[0].bytes[pixel[channels[0].source]],
+                                     channels[1].bytes[pixel[channels[1].source]],
+                                     channels[2].bytes[pixel[channels[2].source]],
+                                     channels[3].bytes[pixel[channels[3].source]]};
         memcpy(pixel, converted, sizeof converted);
       }
     }
@@ -787,3 +788,47 @@ const LoveFunction love_image_functions[] = {
     {"graphics", "newVolumeImage", new_volume_image},
     {"image", "newImageData", new_image_data},
     {NULL, NULL, NULL}};
+
+/* Rows of distinct pixels have no loop-carried dependencies. If requested,
+ * read the quantized channels back in the same order as the scalar API. */
+static int set_pixel_row(const ZxNumberBatch *batch) {
+  LoveImageData *image = zx_userdata_data(batch->receiver, &love_image_data_class);
+  const ZxSeries *args = batch->args;
+  if (!image || batch->argc < 5 || batch->argc > 6 ||
+      (batch->reader &&
+       (batch->reader != image_data_get_pixel || batch->reader_argc != 2)) ||
+      args[0].operation != ZX_SERIES_LINEAR || args[0].step != 1 || args[0].modulus ||
+      args[1].operation != ZX_SERIES_CONSTANT || args[1].operand < 0 ||
+      args[1].operand >= image->height) {
+    return 0;
+  }
+  uint32_t x = args[0].start + batch->offset;
+  if ((uint64_t)x + batch->count > (unsigned)image->width) {
+    return 0;
+  }
+  unsigned char *pixels =
+      image->pixels + 4 * ((size_t)args[1].operand * image->width + x);
+  for (unsigned c = 0; c < 4; c++) {
+    unsigned period = zx_series_period(args[2 + c]);
+    unsigned span = period && period < batch->count ? period : batch->count;
+    unsigned i = 0;
+    for (; i < span; i++) {
+      pixels[4 * i + c] = 2 + c < batch->argc
+                              ? byte_of(zx_series_at(args[2 + c], batch->offset + i))
+                              : 255;
+    }
+    for (; i < batch->count; i++) {
+      pixels[4 * i + c] = pixels[4 * (i - span) + c];
+    }
+  }
+  for (unsigned c = 0; c < batch->width; c++) {
+    for (unsigned i = 0; i < batch->count; i++) {
+      batch->results[i][c] = pixels[4 * i + c] / 255.0;
+    }
+  }
+  return 1;
+}
+
+void love_register_image_batches(ZxRuntime *r) {
+  zx_register_batch_method(r, image_data_set_pixel, set_pixel_row, 1);
+}
