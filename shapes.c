@@ -1,4 +1,5 @@
 #include "love.h"
+#include "zx/series.h"
 #include "stroke.h"
 
 #include <math.h>
@@ -268,6 +269,12 @@ static void arc_points(Points *p, double x, double y, double rx, double ry, doub
   }
 }
 
+static void fill_rectangle(double x, double y, double w, double h) {
+  float a = (float)x, b = (float)y, c = (float)(x + w), d = (float)(y + h);
+  const float xy[] = {a, b, c, b, c, d, a, b, c, d, a, d};
+  love_graphics_triangles(NULL, xy, 6, love_graphics_color());
+}
+
 LOVE_NATIVE(rectangle) {
   (void)self;
   love_boot(r);
@@ -278,6 +285,10 @@ LOVE_NATIVE(rectangle) {
   double h = love_number(args, n, 4, "rectangle");
   double rx = love_optional(args, n, 5, 0, "rectangle");
   double ry = love_optional(args, n, 6, rx, "rectangle");
+  if (fill && rx <= 0 && ry <= 0) {
+    fill_rectangle(x, y, w, h);
+    return love_nothing(r);
+  }
   Points p = {0};
   if (rx <= 0 && ry <= 0) {
     add(&p, (float)x, (float)y);
@@ -295,6 +306,26 @@ LOVE_NATIVE(rectangle) {
   }
   shape(fill, &p, 1);
   return love_nothing(r);
+}
+
+static int fill_rectangles(const ZxNumberBatch *batch) {
+  static const uint16_t mode[] = {'f', 'i', 'l', 'l'};
+  if (batch->reader || batch->argc != 4 || batch->receiver.type != ZX_STRING ||
+      batch->receiver.heap->length != 4 ||
+      memcmp(batch->receiver.heap->text, mode, sizeof mode)) {
+    return 0;
+  }
+  love_boot(batch->runtime);
+  for (uint32_t i = 0; i < batch->count; i++) {
+    uint32_t at = batch->offset + i;
+    fill_rectangle(zx_series_at(batch->args[0], at), zx_series_at(batch->args[1], at),
+                   zx_series_at(batch->args[2], at), zx_series_at(batch->args[3], at));
+  }
+  return 1;
+}
+
+void love_register_shape_batches(ZxRuntime *r) {
+  zx_register_batch_method(r, rectangle, fill_rectangles, 1);
 }
 
 static void ellipse_shape(ZxRuntime *r, const ZxValue *args, size_t n, int fill,

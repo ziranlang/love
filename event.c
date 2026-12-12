@@ -1,4 +1,5 @@
 #include "love.h"
+#include "zx/series.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -41,8 +42,7 @@ static EventQueue *event_queue(ZxRuntime *r) {
   return queue;
 }
 
-static void enqueue(ZxRuntime *r, ZxValue pack) {
-  EventQueue *queue = event_queue(r);
+static void enqueue(EventQueue *queue, ZxValue pack) {
   if (queue->count == queue->capacity) {
     if (queue->capacity > SIZE_MAX / 2 / sizeof *queue->items) {
       zx_error("too many events");
@@ -77,7 +77,7 @@ void love_event_push(ZxRuntime *r, const char *name, const ZxValue *args,
   if (count) {
     memcpy(all + 1, args, count * sizeof *args);
   }
-  enqueue(r, zx_lua_pack(r, all, count + 1));
+  enqueue(event_queue(r), zx_lua_pack(r, all, count + 1));
   if (all != local) {
     free(all);
   }
@@ -107,7 +107,7 @@ LOVE_NATIVE(event_push) {
       i++;
     }
     if (name.heap == args[0].heap && i == name.heap->length) {
-      enqueue(r, zx_lua_pack(r, args, n));
+      enqueue(event_queue(r), zx_lua_pack(r, args, n));
       return love_nothing(r);
     }
   }
@@ -115,6 +115,36 @@ LOVE_NATIVE(event_push) {
   love_event_push(r, name, args + 1, n - 1);
   free(name);
   return love_nothing(r);
+}
+
+static int push_events(const ZxNumberBatch *batch) {
+  if (batch->reader || batch->receiver.type != ZX_STRING || batch->count > 4096) {
+    return 0;
+  }
+  ZxRuntime *r = batch->runtime;
+  ZxValue name = zx_lua_bytes(r, batch->receiver);
+  if (name.heap != batch->receiver.heap) {
+    return 0;
+  }
+  for (size_t j = 0; j < name.heap->length; j++) {
+    if (!name.heap->text[j]) {
+      return 0;
+    }
+  }
+  EventQueue *queue = event_queue(r);
+  ZxValue args[9];
+  args[0] = name;
+  for (uint32_t i = 0; i < batch->count; i++) {
+    for (unsigned j = 0; j < batch->argc; j++) {
+      args[j + 1] = zx_number(zx_series_at(batch->args[j], batch->offset + i));
+    }
+    enqueue(queue, zx_lua_pack(r, args, batch->argc + 1));
+  }
+  return 1;
+}
+
+void love_register_event_batches(ZxRuntime *r) {
+  zx_register_batch_method(r, event_push, push_events, 1);
 }
 
 LOVE_NATIVE(event_quit) {

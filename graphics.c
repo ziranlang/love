@@ -1,4 +1,5 @@
 #include "love.h"
+#include "zx/series.h"
 #include "compressed.h"
 #include "file.h"
 #include "stroke.h"
@@ -3236,6 +3237,65 @@ LOVE_NATIVE(draw) {
              zx_type_name(drawable));
   }
   return love_nothing(r);
+}
+
+static LoveMatrix batch_translation(const ZxNumberBatch *batch, uint32_t i) {
+  double x = zx_series_at(batch->args[0], batch->offset + i);
+  double y = zx_series_at(batch->args[1], batch->offset + i);
+  return love_matrix_compose(x, y, 0, 1, 1, 0, 0, 0, 0);
+}
+
+static int draw_textures(const ZxNumberBatch *batch) {
+  if (batch->reader || batch->argc != 2) {
+    return 0;
+  }
+  const LoveTexture *texture = love_drawable_texture(batch->receiver);
+  if (!texture || !texture->id || texture->unreadable || texture_is_target(texture) ||
+      texture->type == LOVE_TEXTURE_CUBE || texture->type == LOVE_TEXTURE_VOLUME) {
+    return 0;
+  }
+  love_boot(batch->runtime);
+  for (uint32_t i = 0; i < batch->count; i++) {
+    LoveMatrix m = zm_concat(STATE.transform, batch_translation(batch, i));
+    love_draw_quad(texture, NULL, m, STATE.color);
+  }
+  return 1;
+}
+
+static int append_sprites(const ZxNumberBatch *batch) {
+  if (batch->reader || batch->argc != 2) {
+    return 0;
+  }
+  Sprites *s = zx_userdata_data(batch->receiver, &sprite_class);
+  if (!s || batch->count > INT32_MAX / 6 - s->count) {
+    return 0;
+  }
+  const LoveTexture *t = love_drawable_texture(s->texture);
+  if (!t) {
+    return 0;
+  }
+  ZmSprite item = {.tint = s->color,
+                   .region = {0, 0, t->width, t->height, t->width, t->height}};
+  size_t first = s->count;
+  for (uint32_t i = 0; i < batch->count; i++) {
+    /* Grow at the same boundaries as add(), since getBufferSize exposes capacity. */
+    if (s->count == s->capacity) {
+      sprite_reserve(s, s->count + 1);
+    }
+    item.matrix = batch_translation(batch, i);
+    zm_sprite_vertices(&item, s->items + s->count * 6);
+    s->layers[s->count++] = 0;
+  }
+  if (!s->dirty_end || first < s->dirty_first) {
+    s->dirty_first = first;
+  }
+  s->dirty_end = s->count;
+  return 1;
+}
+
+void love_register_graphics_batches(ZxRuntime *r) {
+  zx_register_batch_method(r, draw, draw_textures, 1);
+  zx_register_batch_method(r, sprite_add, append_sprites, 1);
 }
 
 static void draw_texture_layer(const LoveTexture *, const LoveQuad *, LoveMatrix,

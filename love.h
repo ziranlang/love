@@ -25,6 +25,9 @@ typedef struct {
   static ZxValue name(ZxRuntime *r LOVE_UNUSED, ZxValue self LOVE_UNUSED,              \
                       const ZxValue *args LOVE_UNUSED, size_t n LOVE_UNUSED)
 
+void love_register_graphics_batches(ZxRuntime *);
+void love_register_shape_batches(ZxRuntime *);
+void love_register_event_batches(ZxRuntime *);
 void love_register_math_batches(ZxRuntime *);
 void love_register_image_batches(ZxRuntime *);
 void love_register_sound_batches(ZxRuntime *);
