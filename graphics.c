@@ -161,6 +161,9 @@ static LoveTexture white;
 static Vertex *vertices;
 static size_t vertex_count, vertex_capacity;
 static GLuint batch_texture;
+static int batch_tile_width, batch_tile_height, layer_depth;
+static Vertex *tile_vertices;
+static size_t tile_capacity;
 static int batch_type, batch_layer;
 static int draw_calls, batched_draws, shader_switches, canvas_switches;
 static int canvas_count, image_count;
@@ -1034,6 +1037,96 @@ void love_graphics_reset(void) {
   }
 }
 
+/* With the standard shader, touching, pixel-aligned tiles of the same
+ * tint can share a horizontal strip. At 1:1 scale the fragment centers
+ * sample precisely the same texels in each repetition. Preserve the
+ * original vertices for other transforms, shaders and later batch edits. */
+static int repeatable_tile(const LoveTexture *texture) {
+  return texture && texture->type == LOVE_TEXTURE_2D && !texture->wrap_s &&
+         texture->levels == 1 && !texture->depth_compare && texture->width > 0 &&
+         !(texture->width & (texture->width - 1)) && texture->height > 0 &&
+         !(texture->height & (texture->height - 1));
+}
+
+static int same_tint(Vertex a, Vertex b) {
+  return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+static int tile_quad(const Vertex *v, int width, int height) {
+  float left = v[0].x, top = v[0].y, right = v[2].x, bottom = v[2].y;
+  if (!(left < right && top < bottom && left == floorf(left) && top == floorf(top) &&
+        right == floorf(right) && bottom == floorf(bottom) && left >= -32768 &&
+        top >= -32768 && right <= 32768 && bottom <= 32768)) {
+    return 0;
+  }
+  if (width && (right - left != width || bottom - top != height)) {
+    return 0;
+  }
+  static const unsigned char x[] = {0, 1, 1, 0, 1, 0}, y[] = {0, 0, 1, 0, 1, 1};
+  for (int i = 0; i < 6; i++) {
+    if (v[i].x != (x[i] ? right : left) || v[i].y != (y[i] ? bottom : top) ||
+        v[i].u != (width ? x[i] : 0.5f) || v[i].v != (width ? y[i] : 0.5f) ||
+        !same_tint(v[0], v[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int draw_tile_runs(const Vertex *input, size_t count, int width, int height) {
+  if (count < 12 || count % 6 || active_shader || STATE.wireframe || !target_canvas ||
+      target_canvas->samples || target_count || layer_depth ||
+      target_width != view_width || target_height != view_height ||
+      STATE.compare_stencil || STATE.write_depth || STATE.compare_depth) {
+    return 0;
+  }
+  size_t used = 0;
+  Vertex *run = NULL;
+  for (size_t i = 0; i < count; i += 6) {
+    const Vertex *v = input + i;
+    if (!tile_quad(v, width, height)) {
+      return 0;
+    }
+    /* Bound the UV range even on mediump fragment implementations. */
+    if (run && run[2].x == v[0].x && run[0].y == v[0].y && run[2].y == v[2].y &&
+        same_tint(run[0], v[0]) && (!width || v[2].x - run[0].x <= 512)) {
+      run[1].x = run[2].x = run[4].x = v[2].x;
+      if (width) {
+        float repeats = run[2].u + 1;
+        run[1].u = run[2].u = run[4].u = repeats;
+      }
+    } else {
+      if (used + 6 > tile_capacity) {
+        Vertex *grown =
+            zm_reserve(tile_vertices, &tile_capacity, used + 6, sizeof *tile_vertices);
+        if (!grown) {
+          zx_error("out of memory");
+        }
+        tile_vertices = grown;
+      }
+      run = tile_vertices + used;
+      memcpy(run, v, 6 * sizeof *run);
+      used += 6;
+    }
+  }
+  if (used == count) {
+    return 0;
+  }
+  if (width) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  }
+  glBindVertexArray(vertex_array);
+  glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(used * sizeof(Vertex)), tile_vertices,
+               GL_STREAM_DRAW);
+  glDrawArrays(GL_TRIANGLES, 0, (GLsizei)used);
+  if (width) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  }
+  draw_calls++;
+  return 1;
+}
+
 void love_graphics_flush(void) {
   if (!vertex_count || !started) {
     vertex_count = 0;
@@ -1045,6 +1138,11 @@ void love_graphics_flush(void) {
   use_draw_shader(batch_type, (float)batch_layer, target_projection,
                   (LoveColor){1, 1, 1, 1});
   glBindTexture(texture_targets[batch_type], batch_texture);
+  if (batch_type == LOVE_TEXTURE_2D &&
+      (batch_texture == white.id || batch_tile_width) &&
+      draw_tile_runs(vertices, count, batch_tile_width, batch_tile_height)) {
+    return;
+  }
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * sizeof(Vertex)), vertices,
                GL_STREAM_DRAW);
   if (STATE.wireframe) {
@@ -1063,6 +1161,7 @@ static void reserve_layer(size_t count, GLuint texture, int type, int layer) {
   if (texture != batch_texture || batch_type != type || batch_layer != layer) {
     love_graphics_flush();
     batch_texture = texture;
+    batch_tile_width = batch_tile_height = 0;
     batch_type = type;
     batch_layer = layer;
   }
@@ -1101,6 +1200,10 @@ void love_graphics_point(LoveMatrix m, float x, float y, float *out) {
 void love_graphics_quad(const LoveTexture *texture, const float position[8],
                         const float uv[8], LoveColor color) {
   reserve(6, texture ? texture->id : white.id);
+  if (repeatable_tile(texture)) {
+    batch_tile_width = texture->width;
+    batch_tile_height = texture->height;
+  }
   static const int order[] = {0, 1, 2, 0, 2, 3};
   for (int i = 0; i < 6; i++) {
     int k = order[i];
@@ -1182,7 +1285,6 @@ typedef struct {
 } Layer;
 
 static Layer layers[16];
-static int layer_depth;
 
 void love_graphics_stop(void) {
   vertex_count = 0;
@@ -1205,6 +1307,9 @@ void love_graphics_stop(void) {
     glDeleteFramebuffers(1, &targets_framebuffer);
     targets_framebuffer = 0;
   }
+  free(tile_vertices);
+  tile_vertices = NULL;
+  tile_capacity = 0;
   free(vertices);
   vertices = NULL;
   vertex_capacity = 0;
@@ -3147,9 +3252,16 @@ static int draw_sprites(ZxValue value, LoveMatrix m, LoveColor color) {
   float matrix[16];
   mesh_matrix(matrix, m);
   use_draw_shader(texture->type, (float)s->layers[first], matrix, color);
-  sprite_upload(s);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(texture_targets[texture->type], texture->id);
+  if (!bindings && m.a == 1 && m.b == 0 && m.c == 0 && m.d == 1 && m.e == floorf(m.e) &&
+      m.f == floorf(m.f) && fabsf(m.e) <= 32768 && fabsf(m.f) <= 32768 &&
+      repeatable_tile(texture) &&
+      draw_tile_runs(s->items + first * 6, count * 6, texture->width,
+                     texture->height)) {
+    return 1;
+  }
+  sprite_upload(s);
   glBindVertexArray(s->array);
   if (bindings) {
     static const unsigned char corners[] = {0, 1, 2, 0, 2, 3};
