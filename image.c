@@ -705,19 +705,13 @@ static const LoveFunction image_data_methods[] = {
 LOVE_NATIVE(image_data_clone) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "clone");
-  LoveImageData *copy = malloc(sizeof *copy);
+  size_t bytes = (size_t)data->width * (size_t)data->height * 4;
+  unsigned char *copy = malloc(bytes);
   if (!copy) {
     zx_error("out of memory");
   }
-  *copy = *data;
-  size_t bytes = (size_t)data->width * (size_t)data->height * 4;
-  copy->pixels = malloc(bytes);
-  if (!copy->pixels) {
-    free(copy);
-    zx_error("out of memory");
-  }
-  memcpy(copy->pixels, data->pixels, bytes);
-  return love_object(r, &love_image_data_class, copy, "ImageData", image_data_methods);
+  memcpy(copy, data->pixels, bytes);
+  return love_image_data(r, data->width, data->height, copy);
 }
 
 LOVE_NATIVE(new_image_data) {
@@ -777,6 +771,11 @@ ZxValue love_image_data(ZxRuntime *r, int width, int height, unsigned char *pixe
   data->width = width;
   data->height = height;
   data->pixels = pixels;
+  /* The collector sees the userdata header but owns the pixel allocation
+     through its finalizer. Charge the bytes at the next safe point. */
+  size_t bytes = (size_t)width * height * 4;
+  r->allocation_bytes =
+      bytes > SIZE_MAX - r->allocation_bytes ? SIZE_MAX : r->allocation_bytes + bytes;
   return love_object(r, &love_image_data_class, data, "ImageData", image_data_methods);
 }
 

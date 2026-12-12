@@ -3751,11 +3751,18 @@ LOVE_NATIVE(canvas_new_image_data) {
   }
   love_graphics_flush();
   canvas_finish(canvas);
-  GLuint framebuffer;
-  glGenFramebuffers(1, &framebuffer);
+  /* The base texture is already attached, including the resolve target of
+     a multisampled canvas. Other levels need a temporary attachment. */
+  GLuint framebuffer =
+      canvas->resolve_framebuffer ? canvas->resolve_framebuffer : canvas->framebuffer;
+  if (mip != 1) {
+    glGenFramebuffers(1, &framebuffer);
+  }
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                         canvas->texture.id, mip - 1);
+  if (mip != 1) {
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           canvas->texture.id, mip - 1);
+  }
   /* Canvas projection maps the first logical row to GL row zero. */
   glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
   GLenum error = glGetError();
@@ -3777,7 +3784,9 @@ LOVE_NATIVE(canvas_new_image_data) {
     }
   }
   glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
-  glDeleteFramebuffers(1, &framebuffer);
+  if (mip != 1) {
+    glDeleteFramebuffers(1, &framebuffer);
+  }
   if (error != GL_NO_ERROR) {
     free(pixels);
     zx_error("Could not read Canvas pixels");
