@@ -36,7 +36,47 @@ export interface Cursor {
   getType: () => "system";
 }
 
+export interface ParticleSystem {
+  clone: () => ParticleSystem;
+  getCount: () => number;
+  getBufferSize: () => number;
+  setBufferSize: (capacity: number) => void;
+  getTexture: () => Image;
+  setTexture: (texture: Image) => void;
+  setPosition: (x: number, y: number) => void;
+  moveTo: (x: number, y: number) => void;
+  setOffset: (x: number, y: number) => void;
+  setEmissionRate: (perSecond: number) => void;
+  setEmitterLifetime: (seconds: number) => void;
+  setParticleLifetime: (min: number, max?: number) => void;
+  setSpeed: (min: number, max?: number) => void;
+  setDirection: (radians: number) => void;
+  setSpread: (radians: number) => void;
+  setLinearAcceleration: (x: number, y: number, maxX?: number, maxY?: number) => void;
+  setColors: (...rgba: number[]) => void;
+  setSizes: (...sizes: number[]) => void;
+  setQuads: (...quads: Quad[]) => void;
+  emit: (count: number) => void;
+  update: (seconds: number) => void;
+  start: () => void;
+  pause: () => void;
+  stop: () => void;
+  reset: () => void;
+  isActive: () => boolean;
+  isPaused: () => boolean;
+  isStopped: () => boolean;
+}
+
 export interface Font {
+  getAscent: () => number;
+  getDescent: () => number;
+  getBaseline: () => number;
+  getDPIScale: () => number;
+  getKerning: (left: string | number, right: string | number) => number;
+  setFilter: (min: string, mag?: string) => void;
+  hasGlyphs: (text: string) => boolean;
+  getLineHeight: () => number;
+  setLineHeight: (factor: number) => void;
   getWidth: (text: string) => number;
   getHeight: () => number;
 }
@@ -130,8 +170,22 @@ export const graphics = {
     size?: number
   ) => Font,
   setFont: native("love.graphics.setFont") as (font: Font) => void,
+  newParticleSystem: native("love.graphics.newParticleSystem") as (
+    texture: Image,
+    capacity?: number
+  ) => ParticleSystem,
+  getSystemLimits: native("love.graphics.getSystemLimits") as () => Record<
+    string,
+    number
+  >,
+  setColorMask: native("love.graphics.setColorMask") as (
+    red?: boolean,
+    green?: boolean,
+    blue?: boolean,
+    alpha?: boolean
+  ) => void,
   draw: native("love.graphics.draw") as (
-    image: Image,
+    image: Image | ParticleSystem,
     x: number,
     y: number,
     rotation?: number,
@@ -212,4 +266,98 @@ export const event = {
 export const window = {
   setTitle: native("love.window.setTitle") as (title: string) => void,
   setMode: native("love.window.setMode") as (width: number, height: number) => boolean
+};
+
+export interface Shape {
+  getType: () => "circle" | "edge" | "polygon" | "chain";
+  getRadius: () => number;
+  getChildCount: () => number;
+  testPoint: (x: number, y: number, angle: number, px: number, py: number) => boolean;
+}
+
+export const physics = {
+  getMeter: native("love.physics.getMeter") as () => number,
+  setMeter: native("love.physics.setMeter") as (pixels: number) => void,
+  newCircleShape: native("love.physics.newCircleShape") as (
+    radiusOrX: number,
+    y?: number,
+    radius?: number
+  ) => Shape,
+  newRectangleShape: native("love.physics.newRectangleShape") as (
+    widthOrX: number,
+    heightOrY: number,
+    width?: number,
+    height?: number,
+    angle?: number
+  ) => Shape,
+  newPolygonShape: native("love.physics.newPolygonShape") as (
+    ...vertices: number[]
+  ) => Shape,
+  newEdgeShape: native("love.physics.newEdgeShape") as (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number
+  ) => Shape,
+  newChainShape: native("love.physics.newChainShape") as (
+    loop: boolean,
+    ...vertices: number[]
+  ) => Shape
+};
+
+export interface SoundData {
+  getSampleCount: () => number;
+  getSampleRate: () => number;
+  getDuration: () => number;
+  getBitDepth: () => number;
+  getChannelCount: () => number;
+  getSample: (index: number, channel?: number) => number;
+  setSample: (index: number, channelOrValue: number, value?: number) => void;
+}
+
+export interface Decoder {
+  getSampleRate: () => number;
+  getDuration: () => number;
+  getBitDepth: () => number;
+  getChannelCount: () => number;
+  clone: () => Decoder;
+  seek: (seconds: number) => void;
+  decode: () => SoundData | undefined;
+}
+
+export const sound = {
+  newSoundData: native("love.sound.newSoundData") as (
+    source: number | string | Decoder,
+    rate?: number,
+    bits?: number,
+    channels?: number
+  ) => SoundData,
+  newDecoder: native("love.sound.newDecoder") as (
+    filename: string,
+    bufferSize?: number
+  ) => Decoder
+};
+
+export interface Source {
+  getType: () => "static";
+  getChannelCount: () => number;
+  getDuration: (unit?: "seconds" | "samples") => number;
+  clone: () => Source;
+  play: () => boolean;
+  stop: () => void;
+  pause: () => void;
+  isPlaying: () => boolean;
+  setVolume: (volume: number) => void;
+  getVolume: () => number;
+  setLooping: (looping: boolean) => void;
+  isLooping: () => boolean;
+}
+
+export const audio = {
+  newSource: native("love.audio.newSource") as (
+    source: SoundData | string,
+    mode?: "static"
+  ) => Source,
+  getVolume: native("love.audio.getVolume") as () => number,
+  setVolume: native("love.audio.setVolume") as (volume: number) => void
 };

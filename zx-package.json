@@ -26,6 +26,7 @@
       "love.h",
       "keyboard_state.h",
       "love_ui.h",
+      "sound.h",
       "stroke.h",
       "vendor/stb_image.h",
       "vendor/stb_truetype.h",

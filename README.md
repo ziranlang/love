@@ -57,7 +57,7 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 | Module | Functions |
 | --- | --- |
 | `love` | `load`, `update`, `draw`, `quit`, `keypressed`, `keyreleased`, `textinput`, `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, `focus`, `mousefocus` callbacks; `love.conf`; custom `love.run`; `getVersion` |
-| `graphics` | `setColor`, `setBackgroundColor`, `clear`, `present`, `origin`, `translate`, `rotate`, `scale`, `shear`, `push`, `pop`, `transformPoint`, `inverseTransformPoint`, `setLineWidth`, `setPointSize`, `setBlendMode`, `setScissor`, `intersectScissor`, `getWidth`, `getHeight`, `getDimensions`, `setDefaultFilter`, `rectangle` (rounded), `circle`, `ellipse`, `arc`, `line`, `polygon`, `points`, `draw` with quads, `newImage`, `newQuad`, `newCanvas`, `setCanvas`, `newMesh` (fan, strip or triangles, with `setTexture`), `newFont` (without a file, the system sans-serif with missing glyphs from other system fonts), `setFont`, `setNewFont`, `getFont`, `print` and `printf` (coloredtext, wrapping, alignment) |
+| `graphics` | `setColor`, `setBackgroundColor`, `clear`, `present`, `origin`, `translate`, `rotate`, `scale`, `shear`, `push`, `pop`, `transformPoint`, `inverseTransformPoint`, `setLineWidth`, `setPointSize`, `setBlendMode`, `setScissor`, `intersectScissor`, `getWidth`, `getHeight`, `getDimensions`, `setDefaultFilter`, `rectangle` (rounded), `circle`, `ellipse`, `arc`, `line`, `polygon`, `points`, `applyTransform`, `replaceTransform`, `getColorMask`, `setColorMask`, `getRendererInfo`, `getSystemLimits`, `newParticleSystem`, `draw` with particles and quads, `newImage`, `newQuad`, `newCanvas`, `setCanvas`, `newMesh` (fan, strip or triangles, with `setTexture`), `newFont` (without a file, the system sans-serif with missing glyphs from other system fonts), `setFont`, `setNewFont`, `getFont`, `print` and `printf` (coloredtext, wrapping, alignment) |
 | `image` | `newImageData` (RGBA8, including raw byte strings) with `getPixel`, `setPixel`, `getFormat`, `getSize`, `getString`, independent `clone`, callback-based `mapPixel` and clipped `paste` |
 | `window` | `setTitle`, `setMode`, `getMode`, `setFullscreen`, `getDimensions`, `getDesktopDimensions`, `hasFocus`, `close`, `getSafeArea` (the area the Android keyboard and system bars leave visible) |
 | `event` | `push`, `quit`, `poll`, `pump`, `wait`, `clear` |
@@ -65,7 +65,9 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 | `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
 | `filesystem` | `newFile`, `newFileData`, `read`, `write`, `append`, `getInfo`, `exists`, `isDirectory`, `isFile`, `getRealDirectory`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getIdentity`, `getSaveDirectory`, `getSource`, `getSourceBaseDirectory`, `getWorkingDirectory`, `getUserDirectory`, `getAppdataDirectory`, `isFused`, `flush`, `isReady` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `getRandomSeed`, `getRandomState`, `setRandomState`, `newTransform` (composition, inverse and matrix layouts), `newBezierCurve` (editable controls, evaluation, derivatives, segments and render subdivision), `noise`, `colorFromBytes`, `colorToBytes`, `isConvex`, `triangulate` (flattened triangle components), `gammaToLinear`, `linearToGamma` (with an optional base), `newRandom` returning a `Random` object with `random`, `randomNormal`, `setSeed`, `getSeed`, `getState` and `setState` |
-| `audio` | `newSource` (WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
+| `physics` | Meter scale and standalone circle, convex polygon, rectangle, edge and chain shapes. Query vertices, neighboring edges, transformed bounds, mass, inertia, point containment and ray intersections. |
+| `sound` | `newSoundData` and `newDecoder` for interleaved 8-bit and 16-bit PCM WAV. Supports channel access, block decoding, seeking and independent decoder copies. |
+| `audio` | `newSource` (static SoundData, WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
 | `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText`, `getClipboardText` and `hasClipboardText` (X11; the browser answers reads and queries with empty text or `false` when clipboard access is blocked) |
 
 Files are read from the save directory (`~/.local/share/love/<identity>`)
@@ -159,6 +161,6 @@ black.
 
 ## Not implemented yet
 
-`love.sound`, Ogg Vorbis and MP3 sounds, pitch, shaders, sprite batches, meshes, stencils,
-`love.physics`, `love.thread`, joysticks, the Android clipboard
+Ogg Vorbis and MP3 sounds, pitch, shaders, sprite batches, custom mesh formats, stencils,
+physics worlds, bodies, contacts and joints, `love.thread`, joysticks, the Android clipboard
 and screenshots.

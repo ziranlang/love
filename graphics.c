@@ -91,6 +91,7 @@ typedef struct {
   LoveMatrix transform;
   LoveColor color;
   float line_width, point_size;
+  int mask;
   int blend, premultiplied, scissor, scissor_rect[4], pushed_all, rough_line;
 } State;
 
@@ -448,7 +449,7 @@ void love_texture_update(LoveTexture *t, int x, int y, int width, int height,
   batch_texture = 0;
 }
 
-static void texture_filters(LoveTexture *t, int min_nearest, int mag_nearest) {
+void love_texture_filters(LoveTexture *t, int min_nearest, int mag_nearest) {
   love_graphics_flush();
   glBindTexture(GL_TEXTURE_2D, t->id);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
@@ -458,10 +459,6 @@ static void texture_filters(LoveTexture *t, int min_nearest, int mag_nearest) {
   t->min_nearest = min_nearest;
   t->mag_nearest = mag_nearest;
   batch_texture = 0;
-}
-
-void love_texture_filter(LoveTexture *t, int nearest) {
-  texture_filters(t, nearest, nearest);
 }
 
 void love_texture_destroy(LoveTexture *t) {
@@ -542,10 +539,16 @@ void love_graphics_set_insets(int top, int bottom) {
   }
 }
 
+static void apply_mask(void) {
+  glColorMask((STATE.mask & 1) != 0, (STATE.mask & 2) != 0, (STATE.mask & 4) != 0,
+              (STATE.mask & 8) != 0);
+}
+
 void love_graphics_reset(void) {
   depth = 0;
   STATE.transform = (LoveMatrix){1, 0, 0, 1, 0, 0};
   STATE.color = (LoveColor){1, 1, 1, 1};
+  STATE.mask = 15;
   STATE.line_width = 1;
   STATE.rough_line = 0;
   STATE.point_size = 1;
@@ -555,6 +558,7 @@ void love_graphics_reset(void) {
   STATE.pushed_all = 0;
   background = (LoveColor){0, 0, 0, 1};
   if (started) {
+    apply_mask();
     apply_blend(BLEND_ALPHA);
     apply_scissor();
   }
@@ -1009,6 +1013,7 @@ LOVE_NATIVE(pop) {
   if (depth == 0) {
     zx_error("Minimum stack depth reached (more pops than pushes?)");
   }
+  int mask = STATE.mask;
   int blend = STATE.blend, scissor = STATE.scissor;
   int premultiplied = STATE.premultiplied;
   if (!STATE.pushed_all) {
@@ -1021,6 +1026,10 @@ LOVE_NATIVE(pop) {
   }
   love_set_registry(r, "font", love_registry(r, "pushed_font"));
   depth--;
+  if (mask != STATE.mask) {
+    love_graphics_flush();
+    apply_mask();
+  }
   if (blend != STATE.blend || premultiplied != STATE.premultiplied) {
     love_graphics_flush();
     apply_blend(STATE.blend);
@@ -1505,22 +1514,9 @@ LOVE_NATIVE(draw) {
     return draw_mesh(r, mesh, args, n);
   }
   const LoveTexture *texture = love_drawable_texture(drawable);
-  if (!texture) {
-    zx_error("bad argument #1 to 'draw' (Drawable expected, got %s)",
-             zx_type_name(drawable));
-  }
-  if (texture == canvas_texture) {
-    zx_error("Cannot draw a Canvas into itself");
-  }
-  size_t at = 1;
-  LoveQuad full = {
-      0, 0, texture->width, texture->height, texture->width, texture->height};
-  LoveQuad *quad = zx_userdata_data(love_argument(args, n, 1), &love_quad_class);
-  if (quad) {
-    at = 2;
-  } else {
-    quad = &full;
-  }
+  LoveQuad *quad =
+      texture ? zx_userdata_data(love_argument(args, n, 1), &love_quad_class) : NULL;
+  size_t at = quad ? 2 : 1;
   double x = love_optional(args, n, at, 0, "draw");
   double y = love_optional(args, n, at + 1, 0, "draw");
   double angle = love_optional(args, n, at + 2, 0, "draw");
@@ -1532,6 +1528,25 @@ LOVE_NATIVE(draw) {
   double ky = love_optional(args, n, at + 8, 0, "draw");
   LoveMatrix m = love_matrix_multiply(
       STATE.transform, love_matrix_compose(x, y, angle, sx, sy, ox, oy, kx, ky));
+  if (texture) {
+    love_draw_quad(texture, quad, m, STATE.color);
+  } else if (!love_draw_particles(drawable, m, STATE.color)) {
+    zx_error("bad argument #1 to 'draw' (Drawable expected, got %s)",
+             zx_type_name(drawable));
+  }
+  return love_nothing(r);
+}
+
+void love_draw_quad(const LoveTexture *texture, const LoveQuad *quad, LoveMatrix m,
+                    LoveColor color) {
+  if (texture == canvas_texture) {
+    zx_error("Cannot draw a Canvas into itself");
+  }
+  LoveQuad full = {
+      0, 0, texture->width, texture->height, texture->width, texture->height};
+  if (!quad) {
+    quad = &full;
+  }
   float w = (float)quad->width, h = (float)quad->height;
   float corners[] = {0, 0, w, 0, w, h, 0, h};
   float position[8];
@@ -1543,8 +1558,7 @@ LOVE_NATIVE(draw) {
   float u1 = (float)((quad->x + quad->width) / quad->source_width);
   float v1 = (float)((quad->y + quad->height) / quad->source_height);
   float uv[] = {u0, v0, u1, v0, u1, v1, u0, v1};
-  love_graphics_quad(texture, position, uv, STATE.color);
-  return love_nothing(r);
+  love_graphics_quad(texture, position, uv, color);
 }
 
 /* Canvases render into a framebuffer-backed texture. */
@@ -1647,16 +1661,22 @@ static int texture_mode(ZxRuntime *r, const ZxValue *args, size_t n, size_t at,
 static const char *const filters[] = {"linear", "nearest", NULL};
 static const char *const wraps[] = {"clamp", "repeat", "mirroredrepeat", NULL};
 
-LOVE_NATIVE(texture_set_filter) {
-  LoveTexture *t = check_texture(args, n, 0);
-  int min = texture_mode(r, args, n, 1, filters, "setFilter");
-  int mag = love_is_nil(love_argument(args, n, 2))
-                ? min
-                : texture_mode(r, args, n, 2, filters, "setFilter");
+void love_filter_arguments(ZxRuntime *r, const ZxValue *args, size_t n, int *min,
+                           int *mag) {
+  *min = texture_mode(r, args, n, 1, filters, "setFilter");
+  *mag = love_is_nil(love_argument(args, n, 2))
+             ? *min
+             : texture_mode(r, args, n, 2, filters, "setFilter");
   if (love_optional(args, n, 3, 1, "setFilter") != 1) {
     zx_error("Anisotropic texture filtering is unsupported");
   }
-  texture_filters(t, min, mag);
+}
+
+LOVE_NATIVE(texture_set_filter) {
+  LoveTexture *t = check_texture(args, n, 0);
+  int min, mag;
+  love_filter_arguments(r, args, n, &min, &mag);
+  love_texture_filters(t, min, mag);
   return love_nothing(r);
 }
 
@@ -1869,7 +1889,94 @@ LoveTexture *love_canvas_texture(ZxValue value) {
   return canvas ? &canvas->texture : NULL;
 }
 
+LOVE_NATIVE(apply_transform) {
+  STATE.transform =
+      love_matrix_multiply(STATE.transform, love_transform_matrix(args, n));
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(replace_transform) {
+  STATE.transform = love_transform_matrix(args, n);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(set_mask) {
+  love_boot(r);
+  int mask = 0;
+  for (size_t i = 0; i < 4; i++) {
+    if (n && love_argument(args, n, i).type != ZX_BOOLEAN) {
+      zx_error("Expected four color mask booleans");
+    }
+    if (love_boolean(args, n, i, 1)) {
+      mask |= 1 << i;
+    }
+  }
+  love_graphics_flush();
+  STATE.mask = mask;
+  apply_mask();
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(get_mask) {
+  love_boot(r);
+  ZxValue values[4];
+  for (int i = 0; i < 4; i++) {
+    values[i] = zx_boolean((STATE.mask & (1 << i)) != 0);
+  }
+  return love_values(r, values, 4);
+}
+
+LOVE_NATIVE(system_limits) {
+  love_boot(r);
+
+  static const struct {
+    const char *name;
+    GLenum key;
+  } limits[] = {{"texturesize", GL_MAX_TEXTURE_SIZE},
+                {"cubetexturesize", GL_MAX_CUBE_MAP_TEXTURE_SIZE},
+                {"volumetexturesize", GL_MAX_3D_TEXTURE_SIZE},
+                {"texturelayers", GL_MAX_ARRAY_TEXTURE_LAYERS},
+                {"canvasmsaa", GL_MAX_SAMPLES},
+                {"multicanvas", GL_MAX_DRAW_BUFFERS}};
+
+  ZxValue table = zx_table(r, 0, 8);
+  ZxRoots roots = {r->roots, &table, 1};
+  r->roots = &roots;
+  for (size_t i = 0; i < sizeof limits / sizeof limits[0]; i++) {
+    GLint value = 0;
+    glGetIntegerv(limits[i].key, &value);
+    zx_table_set(r, table, love_text(r, limits[i].name), zx_number(value));
+  }
+  GLfloat points[2] = {0};
+  glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, points);
+  zx_table_set(r, table, love_text(r, "pointsize"), zx_number(points[1]));
+  /* The sampler API currently accepts only isotropic filtering. */
+  zx_table_set(r, table, love_text(r, "anisotropy"), zx_number(1));
+  r->roots = roots.parent;
+  return table;
+}
+
+LOVE_NATIVE(renderer_info) {
+  love_boot(r);
+#ifdef _WIN32
+  const char *name = "OpenGL";
+#else
+  const char *name = "OpenGL ES";
+#endif
+  ZxValue values[] = {love_text(r, name),
+                      love_text(r, (const char *)glGetString(GL_VERSION)),
+                      love_text(r, (const char *)glGetString(GL_VENDOR)),
+                      love_text(r, (const char *)glGetString(GL_RENDERER))};
+  return love_values(r, values, 4);
+}
+
 const LoveFunction love_graphics_functions[] = {
+    {"graphics", "getSystemLimits", system_limits},
+    {"graphics", "getRendererInfo", renderer_info},
+    {"graphics", "applyTransform", apply_transform},
+    {"graphics", "replaceTransform", replace_transform},
+    {"graphics", "setColorMask", set_mask},
+    {"graphics", "getColorMask", get_mask},
     {"graphics", "getImageFormats", get_image_formats},
     {"graphics", "setColor", set_color},
     {"graphics", "getColor", get_color},

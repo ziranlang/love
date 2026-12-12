@@ -31,6 +31,8 @@ extern const LoveFunction love_graphics_functions[], love_shape_functions[],
     love_mouse_functions[], love_timer_functions[], love_filesystem_functions[],
     love_file_functions[], love_math_functions[], love_system_functions[],
     love_audio_functions[], love_touch_functions[];
+extern const LoveFunction love_particle_functions[], love_physics_functions[],
+    love_sound_functions[];
 extern const ZxClass love_random_class;
 extern const ZxGuestBinding love_audio_guest[];
 
@@ -201,7 +203,9 @@ LoveTexture love_texture_create(int width, int height, const unsigned char *rgba
                                 int nearest);
 void love_texture_update(LoveTexture *, int x, int y, int width, int height,
                          const unsigned char *rgba);
-void love_texture_filter(LoveTexture *, int nearest);
+void love_texture_filters(LoveTexture *, int min_nearest, int mag_nearest);
+void love_filter_arguments(ZxRuntime *, const ZxValue *, size_t, int *min, int *mag);
+LoveMatrix love_transform_matrix(const ZxValue *, size_t);
 void love_texture_destroy(LoveTexture *);
 int love_default_nearest(void);
 LoveMatrix love_matrix_compose(double x, double y, double angle, double sx, double sy,
@@ -228,6 +232,9 @@ LoveTexture *love_canvas_texture(ZxValue value);
 /* Decodes PNG, JPEG, BMP, TGA, GIF or WebP bytes into allocated RGBA pixels. */
 unsigned char *love_image_decode(const unsigned char *bytes, size_t length, int *width,
                                  int *height);
+
+int love_draw_particles(ZxValue drawable, LoveMatrix transform, LoveColor color);
+void love_draw_quad(const LoveTexture *, const LoveQuad *, LoveMatrix, LoveColor);
 
 /* Fonts */
 

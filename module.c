@@ -134,6 +134,9 @@ LOVE_NATIVE(love_get_version);
 extern const LoveFunction love_math_object_functions[];
 
 static const LoveFunction *const all_functions[] = {love_graphics_functions,
+                                                    love_particle_functions,
+                                                    love_physics_functions,
+                                                    love_sound_functions,
                                                     love_shape_functions,
                                                     love_image_functions,
                                                     love_compressed_functions,

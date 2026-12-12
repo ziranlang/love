@@ -1,4 +1,5 @@
 #include "love.h"
+#include "sound.h"
 
 #include "zx/heap.h"
 #include "zx/json.h"
@@ -16,6 +17,7 @@ typedef struct {
   uint32_t resource;
   double voice, volume, pitch;
   int looping;
+  LovePcm pcm;
 } LoveSource;
 
 static double master_volume = 1;
@@ -165,6 +167,23 @@ LOVE_NATIVE(source_get_pitch) {
 
 LOVE_NATIVE(source_get_duration) {
   LoveSource *s = source_argument(args, n, "getDuration");
+  int samples = 0;
+  if (!love_is_nil(love_argument(args, n, 1))) {
+    char *unit = love_string(r, args, n, 1, NULL, "getDuration");
+    samples = !strcmp(unit, "samples");
+    int valid = samples || !strcmp(unit, "seconds");
+    free(unit);
+    if (!valid) {
+      zx_error("Invalid time unit");
+    }
+  }
+  if (s->pcm.rate) {
+    return zx_number(samples ? (double)s->pcm.frames
+                             : (double)s->pcm.frames / s->pcm.rate);
+  }
+  if (samples) {
+    zx_error("Source sample rate unavailable");
+  }
   char text[96];
   snprintf(text, sizeof text, "{\"op\":\"duration\",\"sound\":%u}", s->resource);
   return zx_number(reply_number(r, request(r, s->mixer, text), "seconds", -1));
@@ -181,6 +200,19 @@ LOVE_NATIVE(source_clone) {
   *copy = *s;
   copy->voice = 0;
   return source_value(r, copy);
+}
+
+LOVE_NATIVE(source_kind) {
+  source_argument(args, n, "getType");
+  return love_text(r, "static");
+}
+
+LOVE_NATIVE(source_channels) {
+  LoveSource *s = source_argument(args, n, "getChannelCount");
+  if (!s->pcm.channels) {
+    zx_error("Source channel count unavailable");
+  }
+  return zx_number(s->pcm.channels);
 }
 
 LOVE_NATIVE(source_type) {
@@ -202,6 +234,8 @@ static const LoveFunction source_methods[] = {
     {"Source", "getDuration", source_get_duration},
     {"Source", "clone", source_clone},
     {"Source", "type", source_type},
+    {"Source", "getType", source_kind},
+    {"Source", "getChannelCount", source_channels},
     {NULL, NULL, NULL}};
 
 static ZxValue source_value(ZxRuntime *r, LoveSource *s) {
@@ -214,6 +248,9 @@ static ZxValue make_source(ZxRuntime *r, ZxRuntime *mixer, uint32_t resource) {
     zx_error("out of memory");
   }
   *source = (LoveSource){.mixer = mixer, .resource = resource, .volume = 1, .pitch = 1};
+  const ZxResource *asset = &mixer->program.resources[resource];
+  size_t offset;
+  love_wave_info(asset->bytes, asset->length, &source->pcm, &offset);
   return source_value(r, source);
 }
 
@@ -280,6 +317,19 @@ LOVE_NATIVE(new_source) {
   if (love_guest(r) && love_argument(args, n, 0).type == ZX_OBJECT) {
     ZxValue binding = zx_native(r, zx_utf8(r, "love.audio.newResourceSource"));
     return zx_call(r, binding, args, n);
+  }
+  if (!love_is_nil(love_argument(args, n, 1))) {
+    char *mode = love_string(r, args, n, 1, NULL, "newSource");
+    int supported = !strcmp(mode, "static");
+    free(mode);
+    if (!supported) {
+      zx_error("Only static audio sources are supported");
+    }
+  }
+  size_t wave_length;
+  unsigned char *wave = love_sound_wave(love_argument(args, n, 0), &wave_length);
+  if (wave) {
+    return make_source(r, r, zx_resource_append(r, "audio/wav", wave, wave_length));
   }
   char *path = love_string(r, args, n, 0, NULL, "newSource");
   char shown[256];

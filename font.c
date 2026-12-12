@@ -38,7 +38,7 @@ struct LoveFont {
   stbtt_fontinfo face;
   float scale;
   unsigned char *file;
-  int size, ascent, descent, height, nearest;
+  int size, ascent, descent, height, nearest, mag_nearest;
   float line_height;
   LoveTexture *pages;
   int page_count, pen_x, pen_y, row_height;
@@ -169,7 +169,7 @@ static LoveFont *font_create_index(unsigned char *file, size_t length, int index
   font->descent = (int)floor(descent * font->scale + 0.5);
   font->height = (int)floor((ascent - descent + gap) * font->scale + 0.5);
   font->line_height = 1;
-  font->nearest = love_default_nearest();
+  font->mag_nearest = font->nearest = love_default_nearest();
   return font;
 }
 
@@ -214,6 +214,10 @@ static void new_page(LoveFont *font) {
   }
   font->pages[font->page_count++] =
       love_texture_create(ATLAS_SIZE, ATLAS_SIZE, clear, font->nearest);
+  if (font->mag_nearest != font->nearest) {
+    love_texture_filters(&font->pages[font->page_count - 1], font->nearest,
+                         font->mag_nearest);
+  }
   free(clear);
   font->pen_x = font->pen_y = GLYPH_PADDING;
   font->row_height = 0;
@@ -1017,13 +1021,51 @@ LOVE_NATIVE(font_set_line_height) {
 LOVE_NATIVE(font_set_filter) {
   (void)self;
   LoveFont *font = font_argument(args, n, "setFilter");
-  char *filter = love_string(r, args, n, 1, NULL, "setFilter");
-  font->nearest = !strcmp(filter, "nearest");
-  free(filter);
+  int min, mag;
+  love_filter_arguments(r, args, n, &min, &mag);
+  font->nearest = min;
+  font->mag_nearest = mag;
   for (int i = 0; i < font->page_count; i++) {
-    love_texture_filter(&font->pages[i], font->nearest);
+    love_texture_filters(&font->pages[i], min, mag);
   }
   return love_nothing(r);
+}
+
+LOVE_NATIVE(font_get_filter) {
+  LoveFont *font = font_argument(args, n, "getFilter");
+  ZxValue values[] = {love_text(r, font->nearest ? "nearest" : "linear"),
+                      love_text(r, font->mag_nearest ? "nearest" : "linear"),
+                      zx_number(1)};
+  return love_values(r, values, 3);
+}
+
+LOVE_NATIVE(font_get_dpi) {
+  return zx_number(1.0 / font_argument(args, n, "getDPIScale")->unit);
+}
+
+static int codepoint_argument(ZxRuntime *r, const ZxValue *args, size_t n, size_t i) {
+  ZxValue value = love_argument(args, n, i);
+  if (value.type == ZX_NUMBER) {
+    if (!(value.number >= 0 && value.number <= 0x10ffff)) {
+      zx_error("Invalid codepoint");
+    }
+    return (int)value.number;
+  }
+  size_t length, at = 0;
+  char *text = love_string(r, args, n, i, &length, "getKerning");
+  int code = length ? (int)next_codepoint(text, length, &at) : 0;
+  free(text);
+  if (!length) {
+    zx_error("Expected a character");
+  }
+  return code;
+}
+
+LOVE_NATIVE(font_get_kerning) {
+  LoveFont *font = font_argument(args, n, "getKerning");
+  int a = codepoint_argument(r, args, n, 1), b = codepoint_argument(r, args, n, 2);
+  return zx_number(stbtt_GetCodepointKernAdvance(&font->face, a, b) * font->scale *
+                   font->unit);
 }
 
 LOVE_NATIVE(font_get_wrap) {
@@ -1066,6 +1108,9 @@ LOVE_NATIVE(font_has_glyphs) {
 }
 
 static const LoveFunction font_methods[] = {
+    {"Font", "getFilter", font_get_filter},
+    {"Font", "getDPIScale", font_get_dpi},
+    {"Font", "getKerning", font_get_kerning},
     {"Font", "getWidth", font_get_width},
     {"Font", "getHeight", font_get_height},
     {"Font", "getAscent", font_get_ascent},

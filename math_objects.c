@@ -66,6 +66,16 @@ LOVE_NATIVE(new_transform) {
   return transform_value(r, matrix);
 }
 
+LoveMatrix love_transform_matrix(const ZxValue *args, size_t n) {
+  LoveTransform *transform =
+      love_check(args, n, 0, &transform_class, "graphics transform");
+  const double *m = transform->matrix;
+  if (m[12] != 0 || m[13] != 0 || m[15] != 1) {
+    zx_error("Perspective transforms are unsupported");
+  }
+  return (LoveMatrix){m[0], m[4], m[1], m[5], m[3], m[7]};
+}
+
 LOVE_NATIVE(transform_clone) {
   LoveTransform *transform = love_check(args, n, 0, &transform_class, "clone");
   return transform_value(r, transform->matrix);
