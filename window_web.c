@@ -514,7 +514,7 @@ int love_window_open(const LoveSettings *settings) {
   emscripten_webgl_init_context_attributes(&attributes);
   attributes.majorVersion = 2;
   attributes.alpha = false;
-  attributes.depth = false;
+  attributes.depth = true;
   attributes.stencil = true;
   attributes.antialias = settings->msaa > 0;
   if (!context) {

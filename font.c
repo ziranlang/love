@@ -20,7 +20,7 @@
 #include <unistd.h>
 
 #define STB_TRUETYPE_IMPLEMENTATION
-#include "vendor/stb_truetype.h"
+#include "raster.h"
 
 enum { ATLAS_SIZE = 1024, GLYPH_PADDING = 1 };
 
@@ -667,6 +667,11 @@ static Lines wrap(LoveFont *font, const char *text, size_t length, double limit)
       size_t best = line_start, scan = line_start;
       float best_width = 0;
       int fitted = 0;
+      /* Carry kerning and advance across candidate breaks. Only the word that
+         overflows the line needs remeasurement at the next line origin. */
+      float width = 0;
+      Glyph previous = {0};
+      size_t measured = line_start;
       while (scan <= end) {
         size_t word_end = scan;
         while (word_end < end && text[word_end] != ' ') {
@@ -679,7 +684,12 @@ static Lines wrap(LoveFont *font, const char *text, size_t length, double limit)
           }
           word_end = next;
         }
-        float width = line_width(font, text + line_start, word_end - line_start);
+        while (measured < word_end) {
+          int first = measured == line_start;
+          Glyph *g = glyph(font, next_codepoint(text, word_end, &measured));
+          width += (kerning(first ? NULL : &previous, g) + g->advance) * font->unit;
+          previous = *g;
+        }
         if (width > limit && fitted) {
           break;
         }
@@ -702,9 +712,8 @@ static Lines wrap(LoveFont *font, const char *text, size_t length, double limit)
   return lines;
 }
 
-void love_font_printf(LoveFont *font, const char *text, size_t length, double limit,
-                      const char *align, LoveMatrix m, LoveColor color) {
-  Lines lines = wrap(font, text, length, limit);
+static void draw_layout(LoveFont *font, const char *text, Lines lines, double limit,
+                        const char *align, LoveMatrix m, LoveColor color) {
   float y = 0;
   for (size_t i = 0; i < lines.count; i++) {
     Line *line = &lines.items[i];
@@ -717,6 +726,12 @@ void love_font_printf(LoveFont *font, const char *text, size_t length, double li
     draw_line(font, text + line->start, line->length, x, y, m, color);
     y += advance_y(font);
   }
+}
+
+void love_font_printf(LoveFont *font, const char *text, size_t length, double limit,
+                      const char *align, LoveMatrix m, LoveColor color) {
+  Lines lines = wrap(font, text, length, limit);
+  draw_layout(font, text, lines, limit, align, m, color);
   free(lines.items);
 }
 
@@ -1337,11 +1352,364 @@ LOVE_NATIVE(print_formatted) {
   return love_nothing(r);
 }
 
-const LoveFunction love_font_functions[] = {{"graphics", "newFont", new_font},
-                                            {"graphics", "setFont", set_font},
-                                            {"graphics", "setNewFont", set_new_font},
-                                            {"graphics", "getFont", get_font},
-                                            {"graphics", "print", print},
-                                            {"graphics", "printf", print_formatted},
-                                            {"font", "newFont", new_font},
+static const ZxClass raster_class = {.name = "Rasterizer", .finalize = font_finalize};
+static const ZxClass bitmap_class = {.name = "GlyphData", .finalize = free};
+#define BITMAP ((ZrGlyph *)love_check(args, n, 0, &bitmap_class, "GlyphData"))
+#define RASTER ((LoveFont *)love_check(args, n, 0, &raster_class, "Rasterizer"))
+
+LOVE_NATIVE(bitmap_advance) {
+  return zx_number(BITMAP->advance);
+}
+
+LOVE_NATIVE(bitmap_width) {
+  return zx_number(BITMAP->width);
+}
+
+LOVE_NATIVE(bitmap_height) {
+  return zx_number(BITMAP->height);
+}
+
+LOVE_NATIVE(bitmap_code) {
+  return zx_number(BITMAP->code);
+}
+
+LOVE_NATIVE(bitmap_char) {
+  char text[4];
+  size_t length = zr_utf8(BITMAP->code, text);
+  return zx_lua_string(r, text, length);
+}
+
+LOVE_NATIVE(bitmap_size) {
+  return zx_number(BITMAP->length);
+}
+
+LOVE_NATIVE(bitmap_format) {
+  (void)BITMAP;
+  return love_text(r, "la8");
+}
+
+LOVE_NATIVE(bitmap_bytes) {
+  ZrGlyph *g = BITMAP;
+  return zx_lua_string(r, (const char *)g->pixels, g->length);
+}
+
+LOVE_NATIVE(bitmap_metrics) {
+  ZrGlyph *g = BITMAP;
+  return love_values(r, (ZxValue[]){zx_number(g->width), zx_number(g->height)}, 2);
+}
+
+LOVE_NATIVE(bitmap_bearing) {
+  ZrGlyph *g = BITMAP;
+  return love_values(r, (ZxValue[]){zx_number(g->x), zx_number(g->y)}, 2);
+}
+
+LOVE_NATIVE(bitmap_bounds) {
+  ZrGlyph *g = BITMAP;
+  return love_values(r,
+                     (ZxValue[]){zx_number(g->x), zx_number(g->y - g->height),
+                                 zx_number(g->width), zx_number(g->height)},
+                     4);
+}
+
+static const LoveFunction bitmap_methods[] = {
+    {"GlyphData", "getAdvance", bitmap_advance},
+    {"GlyphData", "getWidth", bitmap_width},
+    {"GlyphData", "getHeight", bitmap_height},
+    {"GlyphData", "getDimensions", bitmap_metrics},
+    {"GlyphData", "getGlyph", bitmap_code},
+    {"GlyphData", "getGlyphString", bitmap_char},
+    {"GlyphData", "getFormat", bitmap_format},
+    {"GlyphData", "getSize", bitmap_size},
+    {"GlyphData", "getString", bitmap_bytes},
+    {"GlyphData", "getBearing", bitmap_bearing},
+    {"GlyphData", "getBoundingBox", bitmap_bounds},
+    {NULL, NULL, NULL}};
+
+LOVE_NATIVE(new_bitmap) {
+  LoveFont *f = RASTER;
+  int code = codepoint_argument(r, args, n, 1);
+  if (code >= 0xd800 && code <= 0xdfff) {
+    zx_error("Invalid codepoint");
+  }
+  ZrGlyph *g = zr_glyph(&f->face, f->scale, code);
+  if (!g) {
+    zx_error("Could not rasterize glyph");
+  }
+  return love_object(r, &bitmap_class, g, "GlyphData", bitmap_methods);
+}
+
+LOVE_NATIVE(raster_count) {
+  return zx_number(RASTER->face.numGlyphs);
+}
+
+LOVE_NATIVE(raster_height) {
+  return zx_number(RASTER->height);
+}
+
+LOVE_NATIVE(raster_ascent) {
+  return zx_number(RASTER->ascent);
+}
+
+LOVE_NATIVE(raster_descent) {
+  return zx_number(RASTER->descent);
+}
+
+LOVE_NATIVE(raster_advance) {
+  LoveFont *f = RASTER;
+  const unsigned char *p = f->face.data + f->face.hhea + 10;
+  return zx_number(lroundf((p[0] * 256 + p[1]) * f->scale));
+}
+
+LOVE_NATIVE(raster_has) {
+  LoveFont *f = RASTER;
+  for (size_t i = 1; i < n; i++) {
+    if (args[i].type == ZX_NUMBER) {
+      if (!stbtt_FindGlyphIndex(&f->face, codepoint_argument(r, args, n, i))) {
+        return zx_boolean(0);
+      }
+      continue;
+    }
+    size_t length;
+    char *text = love_string(r, args, n, i, &length, "hasGlyphs");
+    for (size_t at = 0; at < length;) {
+      if (!stbtt_FindGlyphIndex(&f->face, (int)next_codepoint(text, length, &at))) {
+        free(text);
+        return zx_boolean(0);
+      }
+    }
+    free(text);
+  }
+  return zx_boolean(n > 1);
+}
+
+static const LoveFunction raster_methods[] = {
+    {"Rasterizer", "getAdvance", raster_advance},
+    {"Rasterizer", "getHeight", raster_height},
+    {"Rasterizer", "getLineHeight", raster_height},
+    {"Rasterizer", "getAscent", raster_ascent},
+    {"Rasterizer", "getDescent", raster_descent},
+    {"Rasterizer", "getGlyphCount", raster_count},
+    {"Rasterizer", "getGlyphData", new_bitmap},
+    {"Rasterizer", "hasGlyphs", raster_has},
+    {NULL, NULL, NULL}};
+
+LOVE_NATIVE(new_raster) {
+  LoveFont *f = load_font(r, args, n, "newRasterizer");
+  return love_object(r, &raster_class, f, "Rasterizer", raster_methods);
+}
+
+#undef BITMAP
+#undef RASTER
+
+/* Retained text keeps layout and glyph references independent of GPU batches. */
+typedef struct {
+  char *bytes;
+  size_t length;
+  double limit;
+  LoveColor color;
+  LoveMatrix transform;
+  int align;
+  Lines lines;
+  float width, height;
+} TextRun;
+
+typedef struct {
+  ZxValue font;
+  TextRun *runs;
+  size_t count, capacity;
+} Text;
+
+static const char *const alignments[] = {"left", "center", "right"};
+
+static void layout_run(TextRun *run, LoveFont *f) {
+  free(run->lines.items);
+  run->width = 0;
+  run->lines = wrap(f, run->bytes, run->length, run->limit);
+  for (size_t i = 0; i < run->lines.count; i++) {
+    run->width = fmaxf(run->width, run->lines.items[i].width);
+  }
+  run->width = roundf(run->width);
+  run->height = roundf(run->lines.count * advance_y(f));
+}
+
+static void text_clear(Text *t) {
+  while (t->count) {
+    TextRun *run = &t->runs[--t->count];
+    free(run->bytes);
+    free(run->lines.items);
+  }
+}
+
+static void text_free(void *data) {
+  Text *t = data;
+  text_clear(t);
+  free(t->runs);
+  free(t);
+}
+
+static void text_trace(void *data, void (*mark)(ZxValue)) {
+  mark(((Text *)data)->font);
+}
+
+static const ZxClass text_class = {
+    .name = "Text", .finalize = text_free, .trace = text_trace};
+#define TEXT ((Text *)love_check(args, n, 0, &text_class, "Text"))
+
+static ZxValue store_run(ZxRuntime *r, Text *t, const ZxValue *args, size_t n,
+                         int append, int formatted) {
+  TextRun run = {
+      .limit = INFINITY, .color = {1, 1, 1, 1}, .transform = {1, 0, 0, 1, 0, 0}};
+  if (formatted) {
+    run.limit = love_number(args, n, 1, "Text");
+    char *align = love_string(r, args, n, 2, NULL, "Text");
+    while (run.align < 3 && strcmp(alignments[run.align], align)) {
+      run.align++;
+    }
+    free(align);
+    if (run.align == 3) {
+      zx_error("Unknown alignment");
+    }
+  }
+  if (append) {
+    run.transform = love_local_matrix(args, n, formatted ? 3 : 1);
+  }
+  run.bytes = text_argument(r, args, n, &run.length, &run.color, "Text");
+  if (!append) {
+    text_clear(t);
+  }
+  TextRun *runs = zm_reserve(t->runs, &t->capacity, t->count + 1, sizeof(*runs));
+  if (!runs) {
+    free(run.bytes);
+    zx_error("out of memory");
+  }
+  t->runs = runs;
+  t->runs[t->count++] = run;
+  layout_run(&t->runs[t->count - 1], zx_userdata_data(t->font, &love_font_class));
+  return append ? zx_number(t->count) : love_nothing(r);
+}
+
+LOVE_NATIVE(text_add) {
+  Text *t = TEXT;
+  return store_run(r, t, args + 1, n - 1, 1, 0);
+}
+
+LOVE_NATIVE(text_addf) {
+  Text *t = TEXT;
+  return store_run(r, t, args + 1, n - 1, 1, 1);
+}
+
+LOVE_NATIVE(text_set) {
+  Text *t = TEXT;
+  return store_run(r, t, args + 1, n - 1, 0, 0);
+}
+
+LOVE_NATIVE(text_setf) {
+  Text *t = TEXT;
+  return store_run(r, t, args + 1, n - 1, 0, 1);
+}
+
+LOVE_NATIVE(clear_text) {
+  text_clear(TEXT);
+  return love_nothing(r);
+}
+
+LOVE_NATIVE(text_font) {
+  return TEXT->font;
+}
+
+LOVE_NATIVE(text_set_font) {
+  Text *t = TEXT;
+  LoveFont *font = love_check(args, n, 1, &love_font_class, "setFont");
+  t->font = args[1];
+  for (size_t i = 0; i < t->count; i++) {
+    layout_run(t->runs + i, font);
+  }
+  return love_nothing(r);
+}
+
+static TextRun *text_run(const ZxValue *args, size_t n) {
+  Text *t = TEXT;
+  double index = love_optional(args, n, 1, t->count, "Text");
+  if (!t->count) {
+    return NULL;
+  }
+  if (!(index >= 1 && index <= t->count && floor(index) == index)) {
+    zx_error("Invalid text index");
+  }
+  return &t->runs[(size_t)index - 1];
+}
+
+LOVE_NATIVE(text_width) {
+  TextRun *run = text_run(args, n);
+  return zx_number(run ? run->width : 0);
+}
+
+LOVE_NATIVE(text_height) {
+  TextRun *run = text_run(args, n);
+  return zx_number(run ? run->height : 0);
+}
+
+LOVE_NATIVE(text_dimensions) {
+  TextRun *run = text_run(args, n);
+  return love_values(
+      r, (ZxValue[]){zx_number(run ? run->width : 0), zx_number(run ? run->height : 0)},
+      2);
+}
+
+#undef TEXT
+static const LoveFunction text_methods[] = {{"Text", "add", text_add},
+                                            {"Text", "addf", text_addf},
+                                            {"Text", "set", text_set},
+                                            {"Text", "setf", text_setf},
+                                            {"Text", "clear", clear_text},
+                                            {"Text", "getWidth", text_width},
+                                            {"Text", "getHeight", text_height},
+                                            {"Text", "getDimensions", text_dimensions},
+                                            {"Text", "getFont", text_font},
+                                            {"Text", "setFont", text_set_font},
                                             {NULL, NULL, NULL}};
+
+LOVE_NATIVE(new_text) {
+  love_check(args, n, 0, &love_font_class, "newText");
+  Text *t = calloc(1, sizeof(*t));
+  if (!t) {
+    zx_error("out of memory");
+  }
+  t->font = args[0];
+  ZxValue value = love_object(r, &text_class, t, "Text", text_methods);
+  if (!love_is_nil(love_argument(args, n, 1))) {
+    ZxRoots roots = {r->roots, &value, 1};
+    r->roots = &roots;
+    store_run(r, t, args + 1, n - 1, 0, 0);
+    r->roots = roots.parent;
+  }
+  return value;
+}
+
+int love_draw_text(ZxValue value, LoveMatrix matrix, LoveColor tint) {
+  Text *t = zx_userdata_data(value, &text_class);
+  if (!t) {
+    return 0;
+  }
+  LoveFont *f = zx_userdata_data(t->font, &love_font_class);
+  for (size_t i = 0; i < t->count; i++) {
+    TextRun *run = &t->runs[i];
+    draw_layout(f, run->bytes, run->lines, run->limit, alignments[run->align],
+                zm_concat(matrix, run->transform), zm_tint(tint, run->color));
+  }
+  return 1;
+}
+
+const LoveFunction love_font_functions[] = {
+    {"graphics", "newText", new_text},
+    {"font", "newRasterizer", new_raster},
+    {"font", "newTrueTypeRasterizer", new_raster},
+    {"font", "newGlyphData", new_bitmap},
+    {"graphics", "newFont", new_font},
+    {"graphics", "setFont", set_font},
+    {"graphics", "setNewFont", set_new_font},
+    {"graphics", "getFont", get_font},
+    {"graphics", "print", print},
+    {"graphics", "printf", print_formatted},
+    {"font", "newFont", new_font},
+    {NULL, NULL, NULL}};

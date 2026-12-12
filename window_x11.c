@@ -62,11 +62,29 @@ static const unsigned cursor_shapes[] = {
 };
 static Cursor cursors[sizeof cursor_shapes / sizeof *cursor_shapes];
 
+static int cursor_index = -1, cursor_visible = 1;
+static Cursor hidden_cursor;
+
+void love_window_cursor_visible(int visible) {
+  cursor_visible = visible;
+  love_window_set_cursor(cursor_index);
+}
+
 void love_window_set_cursor(int system) {
+  cursor_index = system;
   if (!open) {
     return;
   }
-  if (system < 0) {
+  if (!cursor_visible) {
+    if (!hidden_cursor) {
+      const char blank = 0;
+      XColor color = {0};
+      Pixmap mask = XCreateBitmapFromData(display, window, &blank, 1, 1);
+      hidden_cursor = XCreatePixmapCursor(display, mask, mask, &color, &color, 0, 0);
+      XFreePixmap(display, mask);
+    }
+    XDefineCursor(display, window, hidden_cursor);
+  } else if (system < 0) {
     XUndefineCursor(display, window);
   } else {
     if (!cursors[system]) {
@@ -181,6 +199,8 @@ int love_window_open(const LoveSettings *s) {
                                 8,
                                 EGL_ALPHA_SIZE,
                                 8,
+                                EGL_DEPTH_SIZE,
+                                24,
                                 EGL_STENCIL_SIZE,
                                 8,
                                 EGL_SAMPLE_BUFFERS,
@@ -232,6 +252,7 @@ void love_window_close(void) {
   XDestroyWindow(display, window);
   XCloseDisplay(display);
   memset(cursors, 0, sizeof cursors);
+  hidden_cursor = 0;
   display = NULL;
 }
 

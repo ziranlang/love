@@ -8,6 +8,7 @@
  */
 
 #include "zx/runtime.h"
+#include "ziran_batch.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -111,7 +112,7 @@ void love_event_clear(ZxRuntime *);
 void love_key_set(const char *key, const char *scancode, int down);
 int love_key_down(const char *key);
 void love_key_clear(void);
-#if defined(__EMSCRIPTEN__) || defined(_WIN32)
+#ifndef __ANDROID__
 void love_window_cursor_visible(int visible);
 #endif
 /* Shows or hides the on-screen keyboard where the platform has one. */
@@ -143,13 +144,9 @@ void love_window_mouse_constraint(int grabbed, int relative);
 
 /* Graphics */
 
-typedef struct {
-  float a, b, c, d, e, f;
-} LoveMatrix;
+typedef ZmAffine LoveMatrix;
 
-typedef struct {
-  float r, g, b, a;
-} LoveColor;
+typedef ZmColor LoveColor;
 
 typedef struct {
   unsigned id;
@@ -205,6 +202,7 @@ void love_texture_update(LoveTexture *, int x, int y, int width, int height,
                          const unsigned char *rgba);
 void love_texture_filters(LoveTexture *, int min_nearest, int mag_nearest);
 void love_filter_arguments(ZxRuntime *, const ZxValue *, size_t, int *min, int *mag);
+LoveMatrix love_local_matrix(const ZxValue *, size_t, size_t);
 LoveMatrix love_transform_matrix(const ZxValue *, size_t);
 void love_texture_destroy(LoveTexture *);
 int love_default_nearest(void);
@@ -221,9 +219,7 @@ ZxValue love_image_data(ZxRuntime *r, int width, int height, unsigned char *pixe
 
 /* Images and quads, used by draw */
 
-typedef struct {
-  double x, y, width, height, source_width, source_height;
-} LoveQuad;
+typedef ZmRegion LoveQuad;
 
 extern const ZxClass love_image_class, love_quad_class, love_canvas_class,
     love_font_class, love_image_data_class;
@@ -233,6 +229,7 @@ LoveTexture *love_canvas_texture(ZxValue value);
 unsigned char *love_image_decode(const unsigned char *bytes, size_t length, int *width,
                                  int *height);
 
+int love_draw_text(ZxValue, LoveMatrix, LoveColor);
 int love_draw_particles(ZxValue drawable, LoveMatrix transform, LoveColor color);
 void love_draw_quad(const LoveTexture *, const LoveQuad *, LoveMatrix, LoveColor);
 

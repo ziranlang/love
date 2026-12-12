@@ -1,5 +1,6 @@
 #include "love.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -65,7 +66,7 @@ LOVE_NATIVE(is_down) {
 LOVE_NATIVE(set_visible) {
   (void)self;
   visible = love_boolean(args, n, 0, 1);
-#if defined(__EMSCRIPTEN__) || defined(_WIN32)
+#ifndef __ANDROID__
   love_window_cursor_visible(visible);
 #endif
   return love_nothing(r);
@@ -94,6 +95,13 @@ LOVE_NATIVE(get_grabbed) {
   (void)args;
   (void)n;
   return zx_boolean(grabbed);
+}
+
+LOVE_NATIVE(legacy_grabbed) {
+  if (zx_lua_truth(love_registry(r, "love.deprecations"))) {
+    fputs("love.mouse.getGrabbed is deprecated. Use isGrabbed.\n", stderr);
+  }
+  return get_grabbed(r, self, args, n);
 }
 
 LOVE_NATIVE(is_grab_supported) {
@@ -161,7 +169,8 @@ LOVE_NATIVE(cursor_get_type) {
   (void)self;
   (void)args;
   (void)n;
-  return love_text(r, "system");
+  const char *const *type = love_check(args, n, 0, &system_cursor, "getType");
+  return love_text(r, *type);
 }
 
 static const LoveFunction cursor_methods[] = {{NULL, "getType", cursor_get_type},
@@ -224,7 +233,8 @@ const LoveFunction love_mouse_functions[] = {
     {"mouse", "setVisible", set_visible},
     {"mouse", "isVisible", is_visible},
     {"mouse", "setGrabbed", set_grabbed},
-    {"mouse", "getGrabbed", get_grabbed},
+    {"mouse", "getGrabbed", legacy_grabbed},
+    {"mouse", "isGrabbed", get_grabbed},
     {"mouse", "isGrabSupported", is_grab_supported},
     {"mouse", "setRelativeMode", set_relative_mode},
     {"mouse", "getRelativeMode", get_relative_mode},

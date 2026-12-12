@@ -57,7 +57,7 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 | Module | Functions |
 | --- | --- |
 | `love` | `load`, `update`, `draw`, `quit`, `keypressed`, `keyreleased`, `textinput`, `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, `focus`, `mousefocus` callbacks; `love.conf`; custom `love.run`; `getVersion` |
-| `graphics` | `setColor`, `setBackgroundColor`, `clear`, `present`, `origin`, `translate`, `rotate`, `scale`, `shear`, `push`, `pop`, `transformPoint`, `inverseTransformPoint`, `setLineWidth`, `setPointSize`, `setBlendMode`, `setScissor`, `intersectScissor`, `getWidth`, `getHeight`, `getDimensions`, `setDefaultFilter`, `rectangle` (rounded), `circle`, `ellipse`, `arc`, `line`, `polygon`, `points`, `applyTransform`, `replaceTransform`, `getColorMask`, `setColorMask`, `getRendererInfo`, `getSystemLimits`, `newParticleSystem`, `draw` with particles and quads, `newImage`, `newQuad`, `newCanvas`, `setCanvas`, `newMesh` (fan, strip or triangles, with `setTexture`), `newFont` (without a file, the system sans-serif with missing glyphs from other system fonts), `setFont`, `setNewFont`, `getFont`, `print` and `printf` (coloredtext, wrapping, alignment) |
+| `graphics` | `setColor`, `setBackgroundColor`, `clear`, `present`, `origin`, `translate`, `rotate`, `scale`, `shear`, `push`, `pop`, `transformPoint`, `inverseTransformPoint`, `setLineWidth`, `setPointSize`, `setBlendMode`, `setScissor`, `intersectScissor`, `getWidth`, `getHeight`, `getDimensions`, `setDefaultFilter`, `rectangle` (rounded), `circle`, `ellipse`, `arc`, `line`, `polygon`, `points`, `applyTransform`, `replaceTransform`, `getColorMask`, `setColorMask`, `getRendererInfo`, `getSystemLimits`, `newParticleSystem`, `draw` with particles and quads, `newImage`, `newQuad`, `newCanvas`, `setCanvas`, `newMesh` (editable vertices, maps, ranges, points, fan, strip and triangles), `newSpriteBatch`, `newText`, stencil actions, depth tests, winding and cull modes, `newFont` (without a file, the system sans-serif with missing glyphs from other system fonts), `setFont`, `setNewFont`, `getFont`, `print` and `printf` (coloredtext, wrapping, alignment) |
 | `image` | `newImageData` (RGBA8, including raw byte strings) with `getPixel`, `setPixel`, `getFormat`, `getSize`, `getString`, independent `clone`, callback-based `mapPixel` and clipped `paste` |
 | `window` | `setTitle`, `setMode`, `getMode`, `setFullscreen`, `getDimensions`, `getDesktopDimensions`, `hasFocus`, `close`, `getSafeArea` (the area the Android keyboard and system bars leave visible) |
 | `event` | `push`, `quit`, `poll`, `pump`, `wait`, `clear` |
@@ -65,7 +65,9 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 | `timer` | `getTime`, `getDelta`, `getFPS`, `getAverageDelta`, `step`, `sleep` |
 | `filesystem` | `newFile`, `newFileData`, `read`, `write`, `append`, `getInfo`, `exists`, `isDirectory`, `isFile`, `getRealDirectory`, `createDirectory`, `remove`, `getDirectoryItems`, `lines`, `setIdentity`, `getIdentity`, `getSaveDirectory`, `getSource`, `getSourceBaseDirectory`, `getWorkingDirectory`, `getUserDirectory`, `getAppdataDirectory`, `isFused`, `flush`, `isReady` |
 | `math` | `random`, `randomNormal`, `setRandomSeed`, `getRandomSeed`, `getRandomState`, `setRandomState`, `newTransform` (composition, inverse and matrix layouts), `newBezierCurve` (editable controls, evaluation, derivatives, segments and render subdivision), `noise`, `colorFromBytes`, `colorToBytes`, `isConvex`, `triangulate` (flattened triangle components), `gammaToLinear`, `linearToGamma` (with an optional base), `newRandom` returning a `Random` object with `random`, `randomNormal`, `setSeed`, `getSeed`, `getState` and `setState` |
-| `physics` | Meter scale and standalone circle, convex polygon, rectangle, edge and chain shapes. Query vertices, neighboring edges, transformed bounds, mass, inertia, point containment and ray intersections. |
+| `font` | TrueType rasterizers, glyph metrics and independent LA8 glyph bitmaps |
+| `joystick` | Set, retrieve, load and save SDL-style controller mappings |
+| `physics` | Worlds, rigid bodies, fixtures, contact callbacks, queries, eleven joint types, meter scale and circle, convex polygon, rectangle, edge and chain shapes. Query vertices, neighboring edges, transformed bounds, mass, inertia, point containment and ray intersections. |
 | `sound` | `newSoundData` and `newDecoder` for interleaved 8-bit and 16-bit PCM WAV. Supports channel access, block decoding, seeking and independent decoder copies. |
 | `audio` | `newSource` (static SoundData, WAV, Ogg Opus) with `play`, `stop`, `pause`, `resume`, `isPlaying`, `setVolume`, `setLooping`, `getDuration`, `clone`; `play`, `stop`, `setVolume` |
 | `system` | `getOS`, `getProcessorCount`, `openURL`, `getPreferredLocales`, `setClipboardText`, `getClipboardText` and `hasClipboardText` (X11; the browser answers reads and queries with empty text or `false` when clipboard access is blocked) |
@@ -159,8 +161,19 @@ rasterized at the device's pixel density. On Android the game fills the
 area between the status and navigation bars; the bars' own pixels stay
 black.
 
+## Reusable C interfaces
+
+`ziran/math` owns geometry, dynamics, collision detection, constraints and affine
+batch primitives. `ziran/host` owns controller mapping and input sampling.
+The compatibility layer handles pixel-to-metre conversion, runtime objects,
+callbacks and GPU submission. Include `raster.h` to extract glyphs from a
+TrueType face without initializing the window or a Lua runtime.
+
+The solver resolves one contact point per convex pair. Bullet motion uses
+bounded substeps. Dense stacks and high-speed impacts can differ from Box2D.
+
 ## Not implemented yet
 
-Ogg Vorbis and MP3 sounds, pitch, shaders, sprite batches, custom mesh formats, stencils,
-physics worlds, bodies, contacts and joints, `love.thread`, joysticks, the Android clipboard
+Ogg Vorbis and MP3 sounds, pitch, shaders, custom mesh formats, `love.thread`,
+physical joystick enumeration and polling, the Android clipboard
 and screenshots.

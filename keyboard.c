@@ -85,8 +85,25 @@ LOVE_NATIVE(has_text_input) {
 
 LOVE_NATIVE(get_key_from_scancode) {
   (void)self;
-  return love_argument(args, n, 0).type == ZX_STRING ? args[0]
-                                                     : love_text(r, "unknown");
+  char *key = love_string(r, args, n, 0, NULL, "getKeyFromScancode");
+  int valid = love_scancode_index(key) >= 0;
+  int known = love_key_valid(key);
+  free(key);
+  if (!valid) {
+    zx_error("Invalid scancode");
+  }
+  return known ? args[0] : love_text(r, "unknown");
+}
+
+LOVE_NATIVE(get_scancode_from_key) {
+  char *key = love_string(r, args, n, 0, NULL, "getScancodeFromKey");
+  int valid = love_key_valid(key);
+  int known = love_scancode_index(key) >= 0;
+  free(key);
+  if (!valid) {
+    zx_error("Invalid key");
+  }
+  return known ? args[0] : love_text(r, "unknown");
 }
 
 /* The on-screen keyboard exists on Android and in the browser. */
@@ -131,7 +148,7 @@ const LoveFunction love_keyboard_functions[] = {
     {"keyboard", "setTextInput", set_text_input},
     {"keyboard", "hasTextInput", has_text_input},
     {"keyboard", "getKeyFromScancode", get_key_from_scancode},
-    {"keyboard", "getScancodeFromKey", get_key_from_scancode},
+    {"keyboard", "getScancodeFromKey", get_scancode_from_key},
     {"keyboard", "hasScreenKeyboard", has_screen_keyboard},
     {"keyboard", "showScreenKeyboard", show_screen_keyboard},
     {"keyboard", "hideScreenKeyboard", hide_screen_keyboard},

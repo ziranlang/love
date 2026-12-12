@@ -201,7 +201,32 @@ LOVE_NATIVE(window_show_message_box) {
   return zx_boolean(1);
 }
 
+static ZxValue convert_pixels(ZxRuntime *r, const ZxValue *args, size_t n,
+                              double factor) {
+  ZxValue out[2];
+  size_t count = n == 1 ? 1 : 2;
+  for (size_t i = 0; i < count; i++) {
+    out[i] = zx_number(love_number(args, n, i, "pixels") * factor);
+  }
+  return love_values(r, out, count);
+}
+
+LOVE_NATIVE(to_pixels) {
+  return convert_pixels(r, args, n, love_graphics_dpi());
+}
+
+LOVE_NATIVE(from_pixels) {
+  return convert_pixels(r, args, n, 1.0 / love_graphics_dpi());
+}
+
+LOVE_NATIVE(get_vsync) {
+  return zx_number(love_settings.vsync);
+}
+
 const LoveFunction love_window_functions[] = {
+    {"window", "toPixels", to_pixels},
+    {"window", "fromPixels", from_pixels},
+    {"window", "getVSync", get_vsync},
     {"window", "setTitle", window_set_title},
     {"window", "getTitle", window_get_title},
     {"window", "getDimensions", window_get_dimensions},

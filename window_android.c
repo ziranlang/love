@@ -480,6 +480,8 @@ static EGLConfig choose_config(const LoveSettings *settings) {
                          8,
                          EGL_ALPHA_SIZE,
                          8,
+                         EGL_DEPTH_SIZE,
+                         24,
                          EGL_STENCIL_SIZE,
                          8,
                          EGL_SAMPLE_BUFFERS,

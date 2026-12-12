@@ -33,7 +33,7 @@ export interface Image {
 }
 
 export interface Cursor {
-  getType: () => "system";
+  getType: () => string;
 }
 
 export interface ParticleSystem {
@@ -112,7 +112,120 @@ export interface Love {
 export const open: () => Love = native("love.open");
 export const run: () => void = native("love.run");
 
+export interface GlyphData {
+  getGlyph: () => number;
+  getGlyphString: () => string;
+  getAdvance: () => number;
+  getWidth: () => number;
+  getHeight: () => number;
+  getFormat: () => string;
+  getSize: () => number;
+  getString: () => string;
+}
+
+export interface Rasterizer {
+  getGlyphData: (code: string | number) => GlyphData;
+  getGlyphCount: () => number;
+  getAdvance: () => number;
+  getAscent: () => number;
+  getDescent: () => number;
+  getHeight: () => number;
+  getLineHeight: () => number;
+  hasGlyphs: (text: string | number) => boolean;
+}
+
+export const font = {
+  newRasterizer: native("love.font.newRasterizer") as (
+    source?: string | Resource | number,
+    size?: number
+  ) => Rasterizer,
+  newTrueTypeRasterizer: native("love.font.newTrueTypeRasterizer") as (
+    source?: string | Resource | number,
+    size?: number
+  ) => Rasterizer,
+  newGlyphData: native("love.font.newGlyphData") as (
+    raster: Rasterizer,
+    code: string | number
+  ) => GlyphData
+};
+
+export interface Text {
+  add: (text: string, x?: number, y?: number) => number;
+  addf: (text: string, limit: number, align: string, x?: number, y?: number) => number;
+  set: (text: string) => void;
+  setf: (text: string, limit: number, align: string) => void;
+  clear: () => void;
+  getFont: () => Font;
+  setFont: (font: Font) => void;
+  getWidth: (index?: number) => number;
+  getHeight: (index?: number) => number;
+}
+
+export interface SpriteBatch {
+  add: (x?: number, y?: number, rotation?: number, sx?: number, sy?: number) => number;
+  set: (index: number, x: number, y: number) => void;
+  clear: () => void;
+  flush: () => void;
+  getBufferSize: () => number;
+  getCount: () => number;
+  getTexture: () => Image;
+  setTexture: (image: Image) => void;
+  setColor: (r: number, g: number, b: number, a?: number) => void;
+  setDrawRange: (start?: number, count?: number) => void;
+}
+
+export type MeshMode = "points" | "fan" | "strip" | "triangles";
+
+export interface Mesh {
+  getDrawMode: () => MeshMode;
+  setDrawMode: (mode: MeshMode) => void;
+  setDrawRange: (start?: number, count?: number) => void;
+  getVertexCount: () => number;
+  setVertex: (index: number, ...values: number[]) => void;
+  setVertexAttribute: (index: number, attribute: number, ...values: number[]) => void;
+  setVertexMap: (...indices: number[]) => void;
+  isAttributeEnabled: (name: string) => boolean;
+  setAttributeEnabled: (name: string, enabled: boolean) => void;
+  setTexture: (texture?: Image) => void;
+  flush: () => void;
+}
+
+export type CompareMode =
+  "always" | "never" | "equal" | "notequal" | "less" | "lequal" | "greater" | "gequal";
 export const graphics = {
+  newMesh: native("love.graphics.newMesh") as (
+    vertices: number,
+    mode?: MeshMode
+  ) => Mesh,
+  newText: native("love.graphics.newText") as (font: Font, text?: string) => Text,
+  newSpriteBatch: native("love.graphics.newSpriteBatch") as (
+    image: Image,
+    size?: number,
+    usage?: "static" | "stream" | "dynamic"
+  ) => SpriteBatch,
+  setDepthMode: native("love.graphics.setDepthMode") as (
+    mode?: CompareMode,
+    write?: boolean
+  ) => void,
+  setMeshCullMode: native("love.graphics.setMeshCullMode") as (
+    mode: "none" | "back" | "front"
+  ) => void,
+  getMeshCullMode: native("love.graphics.getMeshCullMode") as () => string,
+  setFrontFaceWinding: native("love.graphics.setFrontFaceWinding") as (
+    winding: "cw" | "ccw"
+  ) => void,
+  getFrontFaceWinding: native("love.graphics.getFrontFaceWinding") as () => string,
+  setStencilTest: native("love.graphics.setStencilTest") as (
+    mode?: CompareMode,
+    value?: number
+  ) => void,
+  stencil: native("love.graphics.stencil") as (
+    draw: () => void,
+    action?: string,
+    value?: number,
+    keep?: boolean | number
+  ) => void,
+  present: native("love.graphics.present") as () => void,
   setColor: native("love.graphics.setColor") as (
     r: number,
     g: number,
@@ -185,7 +298,7 @@ export const graphics = {
     alpha?: boolean
   ) => void,
   draw: native("love.graphics.draw") as (
-    image: Image | ParticleSystem,
+    image: Image | ParticleSystem | Text | SpriteBatch | Mesh,
     x: number,
     y: number,
     rotation?: number,
@@ -275,7 +388,183 @@ export interface Shape {
   testPoint: (x: number, y: number, angle: number, px: number, py: number) => boolean;
 }
 
+export const joystick = {
+  setGamepadMapping: native("love.joystick.setGamepadMapping") as (
+    guid: string,
+    control: string,
+    type: "axis" | "button" | "hat",
+    index: number,
+    direction?: string
+  ) => boolean,
+  getGamepadMappingString: native("love.joystick.getGamepadMappingString") as (
+    guid: string
+  ) => string | undefined,
+  loadGamepadMappings: native("love.joystick.loadGamepadMappings") as (
+    data: string
+  ) => void,
+  saveGamepadMappings: native("love.joystick.saveGamepadMappings") as (
+    file?: string
+  ) => string
+};
+export type BodyType = "static" | "dynamic" | "kinematic";
+
+export interface World {
+  update: (dt: number) => void;
+  getBodyCount: () => number;
+  getJointCount: () => number;
+  getContactCount: () => number;
+  setGravity: (x: number, y: number) => void;
+  isLocked: () => boolean;
+  destroy: () => void;
+  isDestroyed: () => boolean;
+}
+
+export interface Body {
+  getWorld: () => World;
+  getType: () => BodyType;
+  setType: (type: BodyType) => void;
+  getX: () => number;
+  getY: () => number;
+  setPosition: (x: number, y: number) => void;
+  getAngle: () => number;
+  setAngle: (radians: number) => void;
+  getMass: () => number;
+  setMass: (mass: number) => void;
+  setLinearVelocity: (x: number, y: number) => void;
+  setAngularVelocity: (speed: number) => void;
+  applyForce: (x: number, y: number) => void;
+  applyLinearImpulse: (x: number, y: number) => void;
+  destroy: () => void;
+  isDestroyed: () => boolean;
+}
+
+export interface Fixture {
+  getBody: () => Body;
+  getShape: () => Shape;
+  setDensity: (value: number) => void;
+  setFriction: (value: number) => void;
+  setRestitution: (value: number) => void;
+  setSensor: (enabled: boolean) => void;
+  isSensor: () => boolean;
+  testPoint: (x: number, y: number) => boolean;
+  destroy: () => void;
+  isDestroyed: () => boolean;
+}
+
+export interface Joint {
+  getType: () => string;
+  getCollideConnected: () => boolean;
+  destroy: () => void;
+  isDestroyed: () => boolean;
+}
+
 export const physics = {
+  newWorld: native("love.physics.newWorld") as (
+    gx?: number,
+    gy?: number,
+    sleep?: boolean
+  ) => World,
+  newBody: native("love.physics.newBody") as (
+    world: World,
+    x?: number,
+    y?: number,
+    type?: BodyType
+  ) => Body,
+  newFixture: native("love.physics.newFixture") as (
+    body: Body,
+    shape: Shape,
+    density?: number
+  ) => Fixture,
+  newDistanceJoint: native("love.physics.newDistanceJoint") as (
+    a: Body,
+    b: Body,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    collide?: boolean
+  ) => Joint,
+  newRopeJoint: native("love.physics.newRopeJoint") as (
+    a: Body,
+    b: Body,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    length: number,
+    collide?: boolean
+  ) => Joint,
+  newGearJoint: native("love.physics.newGearJoint") as (
+    a: Joint,
+    b: Joint,
+    ratio?: number,
+    collide?: boolean
+  ) => Joint,
+  newMouseJoint: native("love.physics.newMouseJoint") as (
+    body: Body,
+    x: number,
+    y: number
+  ) => Joint,
+  newMotorJoint: native("love.physics.newMotorJoint") as (
+    a: Body,
+    b: Body,
+    factor?: number,
+    collide?: boolean
+  ) => Joint,
+  newPulleyJoint: native("love.physics.newPulleyJoint") as (
+    a: Body,
+    b: Body,
+    gx1: number,
+    gy1: number,
+    gx2: number,
+    gy2: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    ratio: number,
+    collide?: boolean
+  ) => Joint,
+  newFrictionJoint: native("love.physics.newFrictionJoint") as (
+    a: Body,
+    b: Body,
+    x: number,
+    y: number,
+    collide?: boolean
+  ) => Joint,
+  newRevoluteJoint: native("love.physics.newRevoluteJoint") as (
+    a: Body,
+    b: Body,
+    x: number,
+    y: number,
+    collide?: boolean
+  ) => Joint,
+  newWeldJoint: native("love.physics.newWeldJoint") as (
+    a: Body,
+    b: Body,
+    x: number,
+    y: number,
+    collide?: boolean
+  ) => Joint,
+  newWheelJoint: native("love.physics.newWheelJoint") as (
+    a: Body,
+    b: Body,
+    x: number,
+    y: number,
+    ax: number,
+    ay: number,
+    collide?: boolean
+  ) => Joint,
+  newPrismaticJoint: native("love.physics.newPrismaticJoint") as (
+    a: Body,
+    b: Body,
+    x: number,
+    y: number,
+    ax: number,
+    ay: number,
+    collide?: boolean
+  ) => Joint,
+
   getMeter: native("love.physics.getMeter") as () => number,
   setMeter: native("love.physics.setMeter") as (pixels: number) => void,
   newCircleShape: native("love.physics.newCircleShape") as (

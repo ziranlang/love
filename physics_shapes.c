@@ -6,19 +6,13 @@
 #include <string.h>
 
 /* Shape coordinates are stored in metres. Conversion belongs at the API boundary. */
-typedef ZxMathPoint Point;
-
-enum Kind { CIRCLE, POLYGON, EDGE, CHAIN };
-
-typedef struct {
-  enum Kind kind;
-  size_t count;
-  double radius;
-  Point previous, next;
-  int has_previous, has_next;
-  Point points[];
-} Shape;
-
+#include "physics_bridge.h"
+typedef ZpVec Point;
+typedef ZpShape Shape;
+#define CIRCLE ZP_CIRCLE
+#define POLYGON ZP_POLYGON
+#define EDGE ZP_EDGE
+#define CHAIN ZP_CHAIN
 static const ZxClass classes[] = {{.name = "CircleShape", .finalize = free},
                                   {.name = "PolygonShape", .finalize = free},
                                   {.name = "EdgeShape", .finalize = free},
@@ -27,7 +21,7 @@ static const char *const names[] = {"circle", "polygon", "edge", "chain"};
 static const LoveFunction circles[], polygons[], edges[], chains[];
 static const LoveFunction *const methods[] = {circles, polygons, edges, chains};
 
-static double meter(ZxRuntime *r) {
+double love_meter(ZxRuntime *r) {
   ZxValue value = love_registry(r, "physics.meter");
   return value.type == ZX_NUMBER ? value.number : 30;
 }
@@ -42,28 +36,7 @@ LOVE_NATIVE(set_meter) {
 }
 
 LOVE_NATIVE(get_meter) {
-  return zx_number(meter(r));
-}
-
-static Point sub(Point a, Point b) {
-  return (Point){a.x - b.x, a.y - b.y};
-}
-
-static double cross(Point a, Point b) {
-  return a.x * b.y - b.x * a.y;
-}
-
-static double dot(Point a, Point b) {
-  return a.x * b.x + a.y * b.y;
-}
-
-static Point transform(Point p, Point origin, double angle) {
-  return (Point){origin.x + cos(angle) * p.x - sin(angle) * p.y,
-                 origin.y + sin(angle) * p.x + cos(angle) * p.y};
-}
-
-static Point local(Point p, Point origin, double angle) {
-  return transform(sub(p, origin), (Point){0, 0}, -angle);
+  return zx_number(love_meter(r));
 }
 
 static Shape *check_shape(const ZxValue *args, size_t n) {
@@ -86,7 +59,7 @@ static ZxValue coordinates(ZxRuntime *r, Point p, double scale) {
   return love_values(r, pair, 2);
 }
 
-static Shape *allocate(enum Kind kind, size_t count) {
+static Shape *allocate(ZpKind kind, size_t count) {
   if (count > (SIZE_MAX - sizeof(Shape)) / sizeof(Point)) {
     zx_error("Too many vertices");
   }
@@ -112,7 +85,7 @@ static double radius(double value, double scale) {
 }
 
 LOVE_NATIVE(new_circle) {
-  double scale = meter(r);
+  double scale = love_meter(r);
   Point center = n == 1 ? (Point){0, 0} : POINT(0);
   double size = radius(NUM(n == 1 ? 0 : 2), scale);
   Shape *s = allocate(CIRCLE, 1);
@@ -122,7 +95,7 @@ LOVE_NATIVE(new_circle) {
 }
 
 LOVE_NATIVE(new_rectangle) {
-  double scale = meter(r);
+  double scale = love_meter(r);
   Point center = n == 2 ? (Point){0, 0} : POINT(0);
   Point size = n == 2 ? POINT(0) : POINT(2);
   double angle = love_optional(args, n, 4, 0, "newRectangleShape");
@@ -133,13 +106,13 @@ LOVE_NATIVE(new_rectangle) {
   for (int i = 0; i < 4; i++) {
     Point corner = {(i == 0 || i == 3 ? -0.5 : 0.5) * size.x,
                     (i < 2 ? -0.5 : 0.5) * size.y};
-    s->points[i] = transform(corner, center, angle);
+    s->points[i] = zp_world((ZpPose){center, angle}, corner);
   }
   return wrap(r, s);
 }
 
 LOVE_NATIVE(new_edge) {
-  double scale = meter(r);
+  double scale = love_meter(r);
   Point a = POINT(0), b = POINT(2);
   Shape *s = allocate(EDGE, 2);
   s->points[0] = a;
@@ -157,36 +130,7 @@ static double coordinate(const ZxValue *args, size_t n, ZxValue table, size_t i)
   return x;
 }
 
-static int compare_points(const void *left, const void *right) {
-  const Point *a = left, *b = right;
-  if (a->x != b->x) {
-    return a->x > b->x ? 1 : -1;
-  }
-  return (a->y > b->y) - (a->y < b->y);
-}
-
-/* Build the two monotone halves of the convex hull, dropping collinear points. */
-static size_t convex_hull(Point *vertices, size_t count) {
-  Point hull[16];
-  qsort(vertices, count, sizeof(Point), compare_points);
-  size_t used = 0;
-  for (int pass = 0; pass < 2; pass++) {
-    size_t base = used;
-    for (size_t j = 0; j < count; j++) {
-      Point p = vertices[pass ? count - 1 - j : j];
-      while (used >= base + 2 &&
-             cross(sub(hull[used - 1], hull[used - 2]), sub(p, hull[used - 1])) <= 0) {
-        used--;
-      }
-      hull[used++] = p;
-    }
-    used--;
-  }
-  memcpy(vertices, hull, used * sizeof(Point));
-  return used;
-}
-
-static ZxValue vertices(ZxRuntime *r, const ZxValue *args, size_t n, enum Kind kind,
+static ZxValue vertices(ZxRuntime *r, const ZxValue *args, size_t n, ZpKind kind,
                         int loop) {
   ZxValue table = love_argument(args, n, 0);
   size_t length = table.type == ZX_TABLE ? zx_table_length(table) : n;
@@ -195,7 +139,7 @@ static ZxValue vertices(ZxRuntime *r, const ZxValue *args, size_t n, enum Kind k
       (kind == POLYGON && count > 8)) {
     zx_error("Invalid shape vertex count");
   }
-  double scale = meter(r);
+  double scale = love_meter(r);
   for (size_t i = 0; i < length; i++) {
     coordinate(args, n, table, i);
   }
@@ -205,7 +149,7 @@ static ZxValue vertices(ZxRuntime *r, const ZxValue *args, size_t n, enum Kind k
                            coordinate(args, n, table, i * 2 + 1) / scale};
   }
   if (kind == POLYGON) {
-    s->count = convex_hull(s->points, count);
+    s->count = zp_hull(s->points, count);
     if (s->count < 3) {
       free(s);
       zx_error("Degenerate polygon");
@@ -218,8 +162,8 @@ static ZxValue vertices(ZxRuntime *r, const ZxValue *args, size_t n, enum Kind k
       s->has_previous = s->has_next = 1;
     }
     for (size_t i = 1; i < s->count; i++) {
-      Point delta = sub(s->points[i], s->points[i - 1]);
-      if (dot(delta, delta) <= 0.005 * 0.005) {
+      Point delta = zp_sub(s->points[i], s->points[i - 1]);
+      if (zp_dot(delta, delta) <= 0.005 * 0.005) {
         free(s);
         zx_error("Chain vertices too close");
       }
@@ -244,16 +188,16 @@ LOVE_NATIVE(get_type) {
 }
 
 LOVE_NATIVE(get_radius) {
-  return zx_number(SHAPE()->radius * meter(r));
+  return zx_number(SHAPE()->radius * love_meter(r));
 }
 
 LOVE_NATIVE(set_radius) {
-  REQUIRE(CIRCLE)->radius = radius(NUM(1), meter(r));
+  REQUIRE(CIRCLE)->radius = radius(NUM(1), love_meter(r));
   return love_nothing(r);
 }
 
 LOVE_NATIVE(set_point) {
-  double scale = meter(r);
+  double scale = love_meter(r);
   REQUIRE(CIRCLE)->points[0] = POINT(1);
   return love_nothing(r);
 }
@@ -268,12 +212,12 @@ static size_t index_of(double index, size_t count) {
 LOVE_NATIVE(get_point) {
   Shape *s = SHAPE();
   size_t i = s->kind == CHAIN ? index_of(NUM(1), s->count) : 0;
-  return coordinates(r, s->points[i], meter(r));
+  return coordinates(r, s->points[i], love_meter(r));
 }
 
 LOVE_NATIVE(get_points) {
   Shape *s = SHAPE();
-  double scale = meter(r);
+  double scale = love_meter(r);
   ZxValue *values = calloc(s->count, 2 * sizeof(ZxValue));
   if (!values) {
     zx_error("out of memory");
@@ -315,7 +259,7 @@ LOVE_NATIVE(child_edge) {
 #define NEIGHBOR(field)                                                                \
   LOVE_NATIVE(set_##field) {                                                           \
     Shape *s = SHAPE();                                                                \
-    double scale = meter(r);                                                           \
+    double scale = love_meter(r);                                                      \
     int set = !love_is_nil(love_argument(args, n, 1));                                 \
     if (set) {                                                                         \
       s->field = POINT(1);                                                             \
@@ -325,129 +269,61 @@ LOVE_NATIVE(child_edge) {
   }                                                                                    \
   LOVE_NATIVE(get_##field) {                                                           \
     Shape *s = SHAPE();                                                                \
-    return s->has_##field ? coordinates(r, s->field, meter(r)) : love_nothing(r);      \
+    return s->has_##field ? coordinates(r, s->field, love_meter(r)) : love_nothing(r); \
   }
 NEIGHBOR(previous)
 NEIGHBOR(next)
 
+ZpShape *love_shape(ZxValue value) {
+  return check_shape(&value, 1);
+}
+
+ZxValue love_copy_shape(ZxRuntime *r, ZpShape *shape) {
+  Shape *copy = allocate(shape->kind, shape->count);
+  memcpy(copy, shape, sizeof *shape + shape->count * sizeof(Point));
+  return wrap(r, copy);
+}
+
 LOVE_NATIVE(test_point) {
   Shape *s = SHAPE();
-  double scale = meter(r);
-  Point p = local(POINT(4), POINT(1), NUM(3));
-  if (s->kind == CIRCLE) {
-    Point v = sub(p, s->points[0]);
-    return zx_boolean(dot(v, v) <= s->radius * s->radius);
-  }
-  if (s->kind != POLYGON) {
-    return zx_boolean(0);
-  }
-  for (size_t i = 0; i < s->count; i++) {
-    Point a = s->points[i], b = s->points[(i + 1) % s->count];
-    if (cross(sub(b, a), sub(p, a)) < 0) {
-      return zx_boolean(0);
-    }
-  }
-  return zx_boolean(1);
+  double scale = love_meter(r);
+  return zx_boolean(zp_contains(s, (ZpPose){POINT(1), NUM(3)}, POINT(4)));
+}
+
+ZxValue love_bounds(ZxRuntime *r, ZpBounds box) {
+  double scale = love_meter(r);
+  ZxValue v[] = {zx_number(box.low.x * scale), zx_number(box.low.y * scale),
+                 zx_number(box.high.x * scale), zx_number(box.high.y * scale)};
+  return love_values(r, v, 4);
 }
 
 LOVE_NATIVE(bounds) {
   Shape *s = SHAPE();
-  double scale = meter(r), angle = NUM(3);
-  Point origin = POINT(1);
-  size_t first = index_of(love_optional(args, n, 4, 1, "computeAABB"), children(s));
-  size_t end = s->kind == CHAIN ? first + 2 : s->count;
-  Point low = transform(s->points[first], origin, angle), high = low;
-  for (size_t i = first + 1; i < end; i++) {
-    Point v = transform(s->points[i], origin, angle);
-    low.x = fmin(low.x, v.x);
-    low.y = fmin(low.y, v.y);
-    high.x = fmax(high.x, v.x);
-    high.y = fmax(high.y, v.y);
-  }
-  double margin = s->kind == CHAIN ? 0 : s->radius;
-  ZxValue values[] = {
-      zx_number((low.x - margin) * scale), zx_number((low.y - margin) * scale),
-      zx_number((high.x + margin) * scale), zx_number((high.y + margin) * scale)};
-  return love_values(r, values, 4);
+  double scale = love_meter(r);
+  size_t child = index_of(love_optional(args, n, 4, 1, "computeAABB"), children(s));
+  return love_bounds(r, zp_bounds(s, (ZpPose){POINT(1), NUM(3)}, child));
+}
+
+ZxValue love_mass(ZxRuntime *r, ZpMass m) {
+  double scale = love_meter(r);
+  ZxValue v[] = {zx_number(m.center.x * scale), zx_number(m.center.y * scale),
+                 zx_number(m.mass), zx_number(m.inertia * scale * scale)};
+  return love_values(r, v, 4);
 }
 
 LOVE_NATIVE(mass) {
-  Shape *s = SHAPE();
-  double scale = meter(r), density = NUM(1), weight = 0, inertia = 0;
-  Point center = {0, 0};
-  if (s->kind == CIRCLE) {
-    center = s->points[0];
-    weight = 3.141592653589793 * density * s->radius * s->radius;
-    inertia = weight * (dot(center, center) + s->radius * s->radius / 2);
-  } else if (s->kind == EDGE) {
-    center = (Point){(s->points[0].x + s->points[1].x) / 2,
-                     (s->points[0].y + s->points[1].y) / 2};
-  } else if (s->kind == POLYGON) {
-    /* Signed triangle integrals about the local origin. */
-    double area = 0;
-    for (size_t i = 0; i < s->count; i++) {
-      Point a = s->points[i], b = s->points[(i + 1) % s->count];
-      double twice = cross(a, b);
-      area += twice / 2;
-      center.x += twice * (a.x + b.x) / 6;
-      center.y += twice * (a.y + b.y) / 6;
-      inertia += density * twice * (dot(a, a) + dot(a, b) + dot(b, b)) / 12;
-    }
-    center.x /= area;
-    center.y /= area;
-    weight = density * area;
-  }
-  ZxValue values[] = {zx_number(center.x * scale), zx_number(center.y * scale),
-                      zx_number(weight), zx_number(inertia * scale * scale)};
-  return love_values(r, values, 4);
+  return love_mass(r, zp_mass(SHAPE(), NUM(1)));
 }
 
 LOVE_NATIVE(ray_cast) {
   Shape *s = SHAPE();
-  double scale = meter(r), limit = NUM(5), angle = NUM(8);
-  Point origin = POINT(6), start = local(POINT(1), origin, angle),
-        delta = sub(local(POINT(3), origin, angle), start);
+  double scale = love_meter(r), fraction = NUM(5);
   size_t child = index_of(love_optional(args, n, 9, 1, "rayCast"), children(s));
-  Point normal = {0, 0};
-  double fraction = limit;
-  if (s->kind == CIRCLE) {
-    Point v = sub(start, s->points[0]);
-    double a = dot(delta, delta), b = dot(v, delta),
-           c = dot(v, v) - s->radius * s->radius;
-    double discriminant = b * b - a * c;
-    if (a == 0 || discriminant < 0) {
-      return love_nothing(r);
-    }
-    fraction = (-b - sqrt(discriminant)) / a;
-    if (fraction < 0 || fraction > limit) {
-      return love_nothing(r);
-    }
-    normal = (Point){(v.x + fraction * delta.x) / s->radius,
-                     (v.y + fraction * delta.y) / s->radius};
-  } else {
-    size_t end = s->kind == POLYGON ? s->count : child + 1;
-    int hit = 0;
-    for (size_t i = child; i < end; i++) {
-      Point a = s->points[i], side = sub(s->points[(i + 1) % s->count], a);
-      double det = cross(delta, side);
-      if (!det || (s->kind == POLYGON && det > 0)) {
-        continue;
-      }
-      double t = cross(sub(a, start), side) / det,
-             u = cross(sub(a, start), delta) / det;
-      if (t < 0 || t > fraction || u < 0 || u > 1) {
-        continue;
-      }
-      double length = copysign(hypot(side.x, side.y), -det);
-      normal = (Point){side.y / length, -side.x / length};
-      fraction = t;
-      hit = 1;
-    }
-    if (!hit) {
-      return love_nothing(r);
-    }
+  Point normal;
+  if (!zp_ray(s, (ZpPose){POINT(6), NUM(8)}, child, POINT(1), POINT(3), &fraction,
+              &normal)) {
+    return love_nothing(r);
   }
-  normal = transform(normal, (Point){0, 0}, angle);
   ZxValue result[] = {zx_number(normal.x), zx_number(normal.y), zx_number(fraction)};
   return love_values(r, result, 3);
 }

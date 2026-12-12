@@ -14,7 +14,8 @@
   },
   "dependencies": {
     "ziran/audio": "5b54b0612d77cebc175a2a2c4ac8e499222e3445",
-    "ziran/math": "6108a461947af32fab4bef97b1a42b155b3ccab4"
+    "ziran/host": "32610904aa4c9768dc6b66f5831da312c4396a56",
+    "ziran/math": "621d501583677dc2d356dd67c78e506dc5ee5e20"
   },
   "hosts": {
     "native": "native.json",
@@ -24,9 +25,12 @@
       "file.h",
       "fused.h",
       "love.h",
+      "physics_bridge.h",
+      "physics_objects.h",
       "keyboard_state.h",
       "love_ui.h",
       "sound.h",
+      "raster.h",
       "stroke.h",
       "vendor/stb_image.h",
       "vendor/stb_truetype.h",

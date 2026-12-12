@@ -349,6 +349,8 @@ static int choose_format(HDC target, HINSTANCE instance,
                         8,
                         WGL_ALPHA_BITS_ARB,
                         8,
+                        WGL_DEPTH_BITS_ARB,
+                        24,
                         WGL_STENCIL_BITS_ARB,
                         8,
                         0};
@@ -403,6 +405,7 @@ int love_window_open(const LoveSettings *s) {
                                   .iPixelType = PFD_TYPE_RGBA,
                                   .cColorBits = 24,
                                   .cAlphaBits = 8,
+                                  .cDepthBits = 24,
                                   .cStencilBits = 8,
                                   .iLayerType = PFD_MAIN_PLANE};
   PFNWGLCREATECONTEXTATTRIBSARBPROC create = NULL;

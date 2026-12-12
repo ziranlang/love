@@ -129,13 +129,55 @@ ZxValue love_call(ZxRuntime *r, const char *callback, const ZxValue *args, size_
 
 LOVE_NATIVE(love_get_version);
 
+LOVE_NATIVE(version_compatible) {
+  double major, minor, patch;
+  if (love_argument(args, n, 0).type == ZX_STRING) {
+    char *s = love_string(r, args, n, 0, NULL, "isVersionCompatible");
+    int a = 0, b = 0, c = 0, used = 0;
+    int parts = sscanf(s, "%d.%d.%d%n", &a, &b, &c, &used);
+    if (parts != 3) {
+      parts = sscanf(s, "%d.%d%n", &a, &b, &used);
+    }
+    int ok = parts >= 2 && s[used] == 0;
+    free(s);
+    if (!ok) {
+      return zx_boolean(0);
+    }
+    major = a;
+    minor = b;
+    patch = c;
+  } else {
+    major = love_number(args, n, 0, "isVersionCompatible");
+    minor = love_number(args, n, 1, "isVersionCompatible");
+    patch = love_optional(args, n, 2, 0, "isVersionCompatible");
+  }
+  return zx_boolean(major == 11 && minor >= 0 && minor <= 5 && minor == floor(minor) &&
+                    patch == 0);
+}
+
+LOVE_NATIVE(deprecations) {
+  return zx_boolean(zx_lua_truth(love_registry(r, "love.deprecations")));
+}
+
+LOVE_NATIVE(set_deprecations) {
+  if (love_argument(args, n, 0).type != ZX_BOOLEAN) {
+    zx_error("Expected boolean");
+  }
+  love_set_registry(r, "love.deprecations", args[0]);
+  return love_nothing(r);
+}
+
 /* Registration */
 
 extern const LoveFunction love_math_object_functions[];
+extern const LoveFunction love_dynamics_functions[], love_joint_functions[];
+extern const LoveFunction love_gamepad_functions[];
 
 static const LoveFunction *const all_functions[] = {love_graphics_functions,
                                                     love_particle_functions,
                                                     love_physics_functions,
+                                                    love_dynamics_functions,
+                                                    love_joint_functions,
                                                     love_sound_functions,
                                                     love_shape_functions,
                                                     love_image_functions,
@@ -145,6 +187,7 @@ static const LoveFunction *const all_functions[] = {love_graphics_functions,
                                                     love_event_functions,
                                                     love_keyboard_functions,
                                                     love_mouse_functions,
+                                                    love_gamepad_functions,
                                                     love_timer_functions,
                                                     love_filesystem_functions,
                                                     love_file_functions,
@@ -209,6 +252,13 @@ LOVE_NATIVE(love_open) {
     zx_table_set(r, love, love_text(r, "_os"), love_text(r, "Linux"));
 #endif
     zx_table_set(r, love, love_text(r, "_tao"), zx_boolean(1));
+    love_set_registry(r, "love.deprecations", zx_boolean(0));
+    zx_table_set(r, love, love_text(r, "isVersionCompatible"),
+                 zx_native_closure(r, version_compatible, NULL, 0));
+    zx_table_set(r, love, love_text(r, "hasDeprecationOutput"),
+                 zx_native_closure(r, deprecations, NULL, 0));
+    zx_table_set(r, love, love_text(r, "setDeprecationOutput"),
+                 zx_native_closure(r, set_deprecations, NULL, 0));
     zx_table_set(r, love, love_text(r, "getVersion"),
                  zx_native_closure(r, love_get_version, NULL, 0));
     r->roots = roots.parent;
@@ -333,6 +383,9 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   zx_register_native(r, "love.open", love_open);
   zx_register_native(r, "love.run", love_run_native);
   zx_register_native(r, "love.getVersion", love_get_version);
+  zx_register_native(r, "love.isVersionCompatible", version_compatible);
+  zx_register_native(r, "love.hasDeprecationOutput", deprecations);
+  zx_register_native(r, "love.setDeprecationOutput", set_deprecations);
   zx_register_guest_grant(r, "love-draw", guest_love);
   zx_register_guest_grant(r, "love-audio", love_audio_guest);
   for (int group = 0; all_functions[group]; group++) {
