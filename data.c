@@ -95,7 +95,13 @@ const unsigned char *love_data_bytes(ZxValue value, size_t *size) {
 static const uint8_t *input(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
                             size_t *size, uint8_t **own) {
   *own = NULL;
-  const uint8_t *p = love_data_bytes(love_argument(args, n, index), size);
+  ZxValue value = love_argument(args, n, index);
+  const char *bytes = zx_byte_view(r, value);
+  if (bytes) {
+    *size = value.heap->length;
+    return (const uint8_t *)bytes;
+  }
+  const uint8_t *p = love_data_bytes(value, size);
   if (!p) {
     p = *own = (uint8_t *)love_string(r, args, n, index, size, "data");
   }

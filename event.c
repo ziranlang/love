@@ -7,22 +7,69 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Pending events live in a registry table as value packs: name, arguments. */
+/* One FIFO per Lua registry. Trace only live entries so an event may keep
+ * arbitrary Lua values alive until it is delivered or explicitly cleared. */
+typedef struct {
+  ZxValue *items;
+  size_t head, count, capacity;
+} EventQueue;
 
-static ZxValue queue(ZxRuntime *r) {
-  ZxValue q = love_registry(r, "event_queue");
-  if (q.type != ZX_TABLE) {
-    q = zx_table(r, 64, 0);
-    love_set_registry(r, "event_queue", q);
-    love_set_registry(r, "event_head", zx_number(1));
-    love_set_registry(r, "event_tail", zx_number(0));
+static void free_queue(void *data) {
+  EventQueue *queue = data;
+  free(queue->items);
+  free(queue);
+}
+
+static void trace_queue(void *data, void (*mark)(ZxValue)) {
+  EventQueue *queue = data;
+  for (size_t i = 0; i < queue->count; i++) {
+    mark(queue->items[(queue->head + i) & (queue->capacity - 1)]);
   }
-  return q;
+}
+
+static const ZxClass queue_class = {"EventQueue", free_queue, trace_queue};
+
+static EventQueue *event_queue(ZxRuntime *r) {
+  EventQueue *queue = zx_userdata_data(love_registry(r, "event_queue"), &queue_class);
+  if (!queue) {
+    queue = calloc(1, sizeof *queue);
+    if (!queue) {
+      zx_error("out of memory");
+    }
+    love_set_registry(r, "event_queue", zx_userdata(r, &queue_class, queue, zx_void()));
+  }
+  return queue;
+}
+
+static void enqueue(ZxRuntime *r, ZxValue pack) {
+  EventQueue *queue = event_queue(r);
+  if (queue->count == queue->capacity) {
+    if (queue->capacity > SIZE_MAX / 2 / sizeof *queue->items) {
+      zx_error("too many events");
+    }
+    size_t capacity = queue->capacity ? 2 * queue->capacity : 32;
+    ZxValue *items = malloc(capacity * sizeof *items);
+    if (!items) {
+      zx_error("out of memory");
+    }
+    for (size_t i = 0; i < queue->count; i++) {
+      items[i] = queue->items[(queue->head + i) & (queue->capacity - 1)];
+    }
+    free(queue->items);
+    queue->items = items;
+    queue->head = 0;
+    queue->capacity = capacity;
+  }
+  queue->items[(queue->head + queue->count++) & (queue->capacity - 1)] = pack;
 }
 
 void love_event_push(ZxRuntime *r, const char *name, const ZxValue *args,
                      size_t count) {
-  ZxValue *all = malloc((count + 1) * sizeof *all);
+  ZxValue local[9];
+  if (count >= SIZE_MAX / sizeof *local) {
+    zx_error("too many event arguments");
+  }
+  ZxValue *all = count < 9 ? local : malloc((count + 1) * sizeof *all);
   if (!all) {
     zx_error("out of memory");
   }
@@ -30,41 +77,42 @@ void love_event_push(ZxRuntime *r, const char *name, const ZxValue *args,
   if (count) {
     memcpy(all + 1, args, count * sizeof *args);
   }
-  ZxValue pack = zx_lua_pack(r, all, count + 1);
-  free(all);
-  ZxValue q = queue(r);
-  double tail = love_registry(r, "event_tail").number + 1;
-  zx_table_set(r, q, zx_number(tail), pack);
-  love_set_registry(r, "event_tail", zx_number(tail));
+  enqueue(r, zx_lua_pack(r, all, count + 1));
+  if (all != local) {
+    free(all);
+  }
 }
 
 int love_event_take(ZxRuntime *r, ZxValue *pack) {
-  ZxValue q = queue(r);
-  double head = love_registry(r, "event_head").number;
-  ZxValue value = zx_table_get(q, zx_number(head));
-  if (love_is_nil(value)) {
-    if (head > 1) {
-      love_event_clear(r);
-    }
+  EventQueue *queue = event_queue(r);
+  if (!queue->count) {
     return 0;
   }
-  zx_table_set(r, q, zx_number(head), zx_void());
-  love_set_registry(r, "event_head", zx_number(head + 1));
-  *pack = value;
+  *pack = queue->items[queue->head];
+  queue->head = (queue->head + 1) & (queue->capacity - 1);
+  queue->count--;
   return 1;
 }
 
 void love_event_clear(ZxRuntime *r) {
-  love_set_registry(r, "event_queue", zx_table(r, 64, 0));
-  love_set_registry(r, "event_head", zx_number(1));
-  love_set_registry(r, "event_tail", zx_number(0));
+  EventQueue *queue = event_queue(r);
+  queue->head = queue->count = 0;
 }
 
 LOVE_NATIVE(event_push) {
-  (void)self;
-  size_t length;
-  char *name = love_string(r, args, n, 0, &length, "push");
-  love_event_push(r, name, args + 1, n ? n - 1 : 0);
+  if (n && args[0].type == ZX_STRING) {
+    ZxValue name = zx_lua_bytes(r, args[0]);
+    size_t i = 0;
+    while (i < name.heap->length && name.heap->text[i]) {
+      i++;
+    }
+    if (name.heap == args[0].heap && i == name.heap->length) {
+      enqueue(r, zx_lua_pack(r, args, n));
+      return love_nothing(r);
+    }
+  }
+  char *name = love_string(r, args, n, 0, NULL, "push");
+  love_event_push(r, name, args + 1, n - 1);
   free(name);
   return love_nothing(r);
 }
