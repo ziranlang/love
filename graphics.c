@@ -161,7 +161,7 @@ static LoveTexture white;
 static Vertex *vertices;
 static size_t vertex_count, vertex_capacity;
 static GLuint batch_texture;
-static int batch_tile_width, batch_tile_height, layer_depth;
+static int batch_tile_width, batch_tile_height, batch_opaque, layer_depth;
 static Vertex *tile_vertices;
 static size_t tile_capacity;
 static int batch_type, batch_layer;
@@ -478,6 +478,7 @@ LoveTexture love_texture_create(int width, int height, const unsigned char *rgba
 void love_texture_replace(LoveTexture *t, int slice, int level, int x, int y, int width,
                           int height, const unsigned char *pixels, int regenerate) {
   love_graphics_flush();
+  t->opaque = 0;
   GLenum target = texture_targets[t->type];
   glBindTexture(target, t->id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -516,6 +517,18 @@ LoveTexture love_texture_slices(int type, int width, int height, int count,
   }
   LoveTexture t = begin_texture(type, width, height, default_nearest);
   t.slices = count;
+  /* An opaque image needs no destination read under alpha blending. Only
+     claim this for a complete, single-level RGBA upload. */
+  if (type == LOVE_TEXTURE_2D && !mipmaps && pixels[0]) {
+    t.opaque = 1;
+    size_t size = (size_t)width * height * 4;
+    for (size_t i = 3; i < size; i += 4) {
+      if (pixels[0][i] != 255) {
+        t.opaque = 0;
+        break;
+      }
+    }
+  }
   t.linear = linear;
   t.mipmap = mipmaps ? LOVE_MIPMAP_AUTO : LOVE_MIPMAP_NONE;
   t.mip_filter = mipmaps ? 1 : 0;
@@ -651,6 +664,7 @@ LoveTexture love_texture_compressed(const LoveCompressedImage *data, int nearest
 void love_texture_update(LoveTexture *t, int x, int y, int width, int height,
                          const unsigned char *rgba) {
   love_graphics_flush();
+  t->opaque = 0;
   glBindTexture(GL_TEXTURE_2D, t->id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
@@ -1038,14 +1052,14 @@ void love_graphics_reset(void) {
 }
 
 /* With the standard shader, touching, pixel-aligned tiles of the same
- * tint can share a horizontal strip. At 1:1 scale the fragment centers
+ * tint can share a rectangular region. At 1:1 scale the fragment centers
  * sample precisely the same texels in each repetition. Preserve the
  * original vertices for other transforms, shaders and later batch edits. */
 static int repeatable_tile(const LoveTexture *texture) {
   return texture && texture->type == LOVE_TEXTURE_2D && !texture->wrap_s &&
-         texture->levels == 1 && !texture->depth_compare && texture->width > 0 &&
-         !(texture->width & (texture->width - 1)) && texture->height > 0 &&
-         !(texture->height & (texture->height - 1));
+         !texture->wrap_t && texture->levels == 1 && !texture->depth_compare &&
+         texture->width > 0 && !(texture->width & (texture->width - 1)) &&
+         texture->height > 0 && !(texture->height & (texture->height - 1));
 }
 
 static int same_tint(Vertex a, Vertex b) {
@@ -1073,7 +1087,32 @@ static int tile_quad(const Vertex *v, int width, int height) {
   return 1;
 }
 
-static int draw_tile_runs(const Vertex *input, size_t count, int width, int height) {
+/* Join only consecutive strips, preserving the order of overlapping draws. */
+static size_t join_tile_rows(size_t used, int textured) {
+  size_t out = 0;
+  for (size_t i = 0; i < used; i += 6) {
+    Vertex *row = tile_vertices + i;
+    Vertex *last = out ? tile_vertices + out - 6 : NULL;
+    if (last && last[0].x == row[0].x && last[2].x == row[2].x &&
+        last[2].y == row[0].y && same_tint(last[0], row[0]) &&
+        (!textured || row[2].y - last[0].y <= 512)) {
+      last[2].y = last[4].y = last[5].y = row[2].y;
+      if (textured) {
+        float repeats = last[2].v + 1;
+        last[2].v = last[4].v = last[5].v = repeats;
+      }
+    } else {
+      if (out != i) {
+        memcpy(tile_vertices + out, row, 6 * sizeof *row);
+      }
+      out += 6;
+    }
+  }
+  return out;
+}
+
+static int draw_tile_runs(const Vertex *input, size_t count, int width, int height,
+                          int opaque) {
   if (count < 12 || count % 6 || active_shader || STATE.wireframe || !target_canvas ||
       target_canvas->samples || target_count || layer_depth ||
       target_width != view_width || target_height != view_height ||
@@ -1087,6 +1126,7 @@ static int draw_tile_runs(const Vertex *input, size_t count, int width, int heig
     if (!tile_quad(v, width, height)) {
       return 0;
     }
+    opaque &= v[0].a == 255;
     /* Bound the UV range even on mediump fragment implementations. */
     if (run && run[2].x == v[0].x && run[0].y == v[0].y && run[2].y == v[2].y &&
         same_tint(run[0], v[0]) && (!width || v[2].x - run[0].x <= 512)) {
@@ -1109,19 +1149,29 @@ static int draw_tile_runs(const Vertex *input, size_t count, int width, int heig
       used += 6;
     }
   }
+  used = join_tile_rows(used, width != 0);
   if (used == count) {
     return 0;
   }
   if (width) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+  }
+  int replace = opaque && STATE.blend == BLEND_ALPHA;
+  if (replace) {
+    glDisable(GL_BLEND);
   }
   glBindVertexArray(vertex_array);
   glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer);
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(used * sizeof(Vertex)), tile_vertices,
                GL_STREAM_DRAW);
   glDrawArrays(GL_TRIANGLES, 0, (GLsizei)used);
+  if (replace) {
+    glEnable(GL_BLEND);
+  }
   if (width) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   }
   draw_calls++;
   return 1;
@@ -1140,7 +1190,8 @@ void love_graphics_flush(void) {
   glBindTexture(texture_targets[batch_type], batch_texture);
   if (batch_type == LOVE_TEXTURE_2D &&
       (batch_texture == white.id || batch_tile_width) &&
-      draw_tile_runs(vertices, count, batch_tile_width, batch_tile_height)) {
+      draw_tile_runs(vertices, count, batch_tile_width, batch_tile_height,
+                     batch_opaque)) {
     return;
   }
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * sizeof(Vertex)), vertices,
@@ -1162,6 +1213,7 @@ static void reserve_layer(size_t count, GLuint texture, int type, int layer) {
     love_graphics_flush();
     batch_texture = texture;
     batch_tile_width = batch_tile_height = 0;
+    batch_opaque = texture == white.id;
     batch_type = type;
     batch_layer = layer;
   }
@@ -1201,6 +1253,7 @@ void love_graphics_quad(const LoveTexture *texture, const float position[8],
                         const float uv[8], LoveColor color) {
   reserve(6, texture ? texture->id : white.id);
   if (repeatable_tile(texture)) {
+    batch_opaque = texture->opaque;
     batch_tile_width = texture->width;
     batch_tile_height = texture->height;
   }
@@ -3257,8 +3310,8 @@ static int draw_sprites(ZxValue value, LoveMatrix m, LoveColor color) {
   if (!bindings && m.a == 1 && m.b == 0 && m.c == 0 && m.d == 1 && m.e == floorf(m.e) &&
       m.f == floorf(m.f) && fabsf(m.e) <= 32768 && fabsf(m.f) <= 32768 &&
       repeatable_tile(texture) &&
-      draw_tile_runs(s->items + first * 6, count * 6, texture->width,
-                     texture->height)) {
+      draw_tile_runs(s->items + first * 6, count * 6, texture->width, texture->height,
+                     texture->opaque && color.a == 1)) {
     return 1;
   }
   sprite_upload(s);

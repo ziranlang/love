@@ -163,7 +163,7 @@ typedef struct {
   int wrap_s, wrap_t, wrap_r;
   int levels;
   const char *compressed_format;
-  int type, slices, mipmap, linear, unreadable;
+  int type, slices, mipmap, linear, unreadable, opaque;
   int mip_filter, depth_compare;
   float dpi, mip_sharpness;
   const char *format;
