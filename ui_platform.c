@@ -189,6 +189,11 @@ int platform_dropped(const char *out[], int max) {
 void platform_raise_window(void) {
 }
 
+int platform_window_visible(int visible) {
+  (void)visible;
+  return 0;
+}
+
 void platform_poll_with(int descriptor) {
   (void)descriptor;
 }
