@@ -122,7 +122,7 @@ LOVE_NATIVE(ui_draw) {
   int w = (int)floor(love_number(args, n, 2, "draw"));
   int h = (int)floor(love_number(args, n, 3, "draw"));
   if (w <= 0 || h <= 0) {
-    return love_nothing(r);
+    return zx_boolean(0);
   }
   area_x = x;
   area_y = y;
@@ -138,7 +138,7 @@ LOVE_NATIVE(ui_draw) {
     zx_ui_frame(now);
   }
   if (!shown) {
-    return love_nothing(r);
+    return zx_boolean(0);
   }
   int wants_keyboard = zx_ui.focused_input != NULL;
   if (wants_keyboard != keyboard_shown) {
@@ -146,7 +146,7 @@ LOVE_NATIVE(ui_draw) {
     love_window_text_input(wants_keyboard);
   }
   love_ui_paint(&zx_ui.bundle->scene, x, y, w, h);
-  return love_nothing(r);
+  return zx_boolean(zx_ui.bundle->scene.cursor == CURSOR_POINTER);
 }
 
 LOVE_NATIVE(ui_mousepressed) {

@@ -10,7 +10,8 @@ import { native } from "ziran";
 export const open: (view: unknown) => void = native("love.ui.open");
 export const close: () => void = native("love.ui.close");
 export const isOpen: () => boolean = native("love.ui.isOpen");
-export const draw: (x: number, y: number, width: number, height: number) => void =
+// The game owns the window cursor. True requests a hand over the hovered control.
+export const draw: (x: number, y: number, width: number, height: number) => boolean =
   native("love.ui.draw");
 export const mousepressed: (
   x: number,
