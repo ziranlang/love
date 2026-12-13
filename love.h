@@ -75,6 +75,7 @@ typedef struct {
   int width, height, min_width, min_height;
   int resizable, fullscreen, vsync, msaa, borderless, centered, exclusive_save;
   int fullscreen_exclusive;
+  int default_loop;
 } LoveSettings;
 
 void love_boot(ZxRuntime *);
@@ -214,6 +215,8 @@ LoveTexture love_texture_create(int width, int height, const unsigned char *rgba
                                 int nearest);
 void love_texture_update(LoveTexture *, int x, int y, int width, int height,
                          const unsigned char *rgba);
+void love_texture_add_glyph(LoveTexture *, int x, int y, int width, int height,
+                            const unsigned char *rgba);
 void love_texture_filters(LoveTexture *, int min_nearest, int mag_nearest);
 void love_filter_arguments(ZxRuntime *, const ZxValue *, size_t, int *min, int *mag);
 LoveMatrix love_local_matrix(const ZxValue *, size_t, size_t);

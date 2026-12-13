@@ -1,5 +1,9 @@
 #include "window_platform.h"
 #include "clipboard_x11.h"
+#include "controller.h"
+
+#include <fontconfig/fontconfig.h>
+#include <pthread.h>
 
 #include <EGL/egl.h>
 #include <X11/XKBlib.h>
@@ -206,6 +210,13 @@ int love_window_set_fullscreen(int enable) {
   return 1;
 }
 
+/* EGL display initialization has no thread-local context. Keep all X11 calls
+   on this connection serialized and bind the API and context on the game thread. */
+static void *initialize_display(void *connection) {
+  EGLDisplay d = eglGetDisplay((EGLNativeDisplayType)connection);
+  return d != EGL_NO_DISPLAY && eglInitialize(d, NULL, NULL) ? d : EGL_NO_DISPLAY;
+}
+
 int love_window_open(const LoveSettings *s) {
   if (open) {
     return 1;
@@ -269,9 +280,22 @@ int love_window_open(const LoveSettings *s) {
   XMapWindow(display, window);
   XFlush(display);
 
-  egl_display = eglGetDisplay((EGLNativeDisplayType)display);
-  if (egl_display == EGL_NO_DISPLAY || !eglInitialize(egl_display, NULL, NULL) ||
-      !eglBindAPI(EGL_OPENGL_ES_API)) {
+  if (s->default_loop) {
+    pthread_t setup;
+    if (pthread_create(&setup, NULL, initialize_display, display)) {
+      zx_error("love: could not start EGL initialization");
+    }
+    /* The default loop polls SDL before its first update. Discover devices
+       on the game thread, leaving event delivery to the normal frame pump. */
+    zx_controller_count();
+    FcInit();
+    if (pthread_join(setup, &egl_display)) {
+      zx_error("love: could not finish EGL initialization");
+    }
+  } else {
+    egl_display = initialize_display(display);
+  }
+  if (egl_display == EGL_NO_DISPLAY || !eglBindAPI(EGL_OPENGL_ES_API)) {
     return 0;
   }
   EGLint config_attributes[] = {EGL_SURFACE_TYPE,

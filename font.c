@@ -552,8 +552,8 @@ static Glyph *glyph(LoveFont *font, uint32_t codepoint) {
       g.page = font->page_count - 1;
       g.x = font->pen_x;
       g.y = font->pen_y;
-      love_texture_update(&font->pages[g.page], g.x, g.y, g.width, g.height,
-                          bitmap ? bitmap->pixels : rgba);
+      love_texture_add_glyph(&font->pages[g.page], g.x, g.y, g.width, g.height,
+                             bitmap ? bitmap->pixels : rgba);
       free(rgba);
       free(coverage);
       font->pen_x += g.width + GLYPH_PADDING;

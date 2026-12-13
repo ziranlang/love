@@ -660,10 +660,32 @@ LOVE_NATIVE(get_shader) {
   return love_registry(r, "graphics.shader");
 }
 
+/* A 2D-only game never needs an array sampler program. */
+static void prepare_array_shader(void) {
+  static const char array_effect[] =
+      "uniform ArrayImage LayeredTex; uniform float love_Layer;\n"
+      "void effect() { love_PixelColor = Texel(LayeredTex, "
+      "vec3(VaryingTexCoord.xy, love_Layer)) * VaryingColor; }\n";
+  array_shader.id = shader_link(array_effect, NULL, array_shader.warnings);
+  if (!array_shader.id) {
+    zx_error("love: array shader failed: %s", array_shader.warnings);
+  }
+  array_shader.projection =
+      glGetUniformLocation(array_shader.id, "TransformProjectionMatrix");
+  array_shader.modulation = glGetUniformLocation(array_shader.id, "ConstantColor");
+  array_shader.layer = glGetUniformLocation(array_shader.id, "love_Layer");
+  array_shader.screen = -1;
+  array_shader.point_size = -1;
+  array_shader.main_texture = glGetUniformLocation(array_shader.id, "LayeredTex");
+}
+
 static void use_draw_shader(int type, float layer, const float matrix[16],
                             LoveColor tint) {
   LoveShader *shader = active_shader;
   if (!shader && type == LOVE_TEXTURE_ARRAY) {
+    if (!array_shader.id) {
+      prepare_array_shader();
+    }
     shader = &array_shader;
   }
   if (!shader) {

@@ -108,6 +108,12 @@ void love_boot(ZxRuntime *r) {
     zx_error("love: could not lock the save directory");
   }
 #endif
+  ZxValue love = love_table(r);
+  if (love.type == ZX_TABLE) {
+    ZxValue run = zx_table_get(love, love_text(r, "run"));
+    love_settings.default_loop = run.type == ZX_FUNCTION &&
+                                 zx_lua_raw_equal(run, love_registry(r, "default_run"));
+  }
   if (!love_window_open(&love_settings)) {
     zx_error("love: could not open a window (is a display available?)");
   }
@@ -347,8 +353,9 @@ void love_install_callbacks(ZxRuntime *r, ZxValue love) {
   zx_table_set(r, love, love_text(r, "createhandlers"),
                zx_native_closure(r, create_handlers, NULL, 0));
   create_handlers(r, zx_void(), NULL, 0);
-  zx_table_set(r, love, love_text(r, "run"),
-               zx_native_closure(r, default_run, NULL, 0));
+  ZxValue run = zx_native_closure(r, default_run, NULL, 0);
+  zx_table_set(r, love, love_text(r, "run"), run);
+  love_set_registry(r, "default_run", run);
   ZxValue errorhandler = zx_native_closure(r, default_errorhandler, NULL, 0);
   zx_table_set(r, love, love_text(r, "errorhandler"), errorhandler);
   zx_table_set(r, love, love_text(r, "errhand"), errorhandler);

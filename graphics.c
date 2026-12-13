@@ -661,14 +661,19 @@ LoveTexture love_texture_compressed(const LoveCompressedImage *data, int nearest
   return t;
 }
 
-void love_texture_update(LoveTexture *t, int x, int y, int width, int height,
-                         const unsigned char *rgba) {
-  love_graphics_flush();
+static void upload_pixels(LoveTexture *t, int x, int y, int width, int height,
+                          const unsigned char *rgba) {
   t->opaque = 0;
   glBindTexture(GL_TEXTURE_2D, t->id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
                   rgba);
+}
+
+void love_texture_update(LoveTexture *t, int x, int y, int width, int height,
+                         const unsigned char *rgba) {
+  love_graphics_flush();
+  upload_pixels(t, x, y, width, height, rgba);
   batch_texture = 0;
 }
 
@@ -704,6 +709,17 @@ int love_default_nearest(void) {
 }
 
 #include "shader_gl.h"
+
+/* Atlas allocation only fills unused, padded rectangles. The standard shader
+   cannot sample them from queued glyphs. A custom shader can change UVs, so
+   preserve draw order in that case, just as for mutable image updates. */
+void love_texture_add_glyph(LoveTexture *t, int x, int y, int width, int height,
+                            const unsigned char *rgba) {
+  if (active_shader) {
+    love_graphics_flush();
+  }
+  upload_pixels(t, x, y, width, height, rgba);
+}
 
 static void create_batch(GLuint *array, GLuint *buffer) {
   glGenVertexArrays(1, array);
@@ -760,21 +776,6 @@ void love_graphics_start(int width, int height) {
   glEnable(GL_PROGRAM_POINT_SIZE);
 #endif
   glUniform4f(tint_uniform, 1, 1, 1, 1);
-  static const char array_effect[] =
-      "uniform ArrayImage LayeredTex; uniform float love_Layer;\n"
-      "void effect() { love_PixelColor = Texel(LayeredTex, "
-      "vec3(VaryingTexCoord.xy, love_Layer)) * VaryingColor; }\n";
-  array_shader.id = shader_link(array_effect, NULL, array_shader.warnings);
-  if (!array_shader.id) {
-    zx_error("love: array shader failed: %s", array_shader.warnings);
-  }
-  array_shader.projection =
-      glGetUniformLocation(array_shader.id, "TransformProjectionMatrix");
-  array_shader.modulation = glGetUniformLocation(array_shader.id, "ConstantColor");
-  array_shader.layer = glGetUniformLocation(array_shader.id, "love_Layer");
-  array_shader.screen = -1;
-  array_shader.point_size = -1;
-  array_shader.main_texture = glGetUniformLocation(array_shader.id, "LayeredTex");
   create_batch(&vertex_array, &vertex_buffer);
   unsigned char pixel[] = {255, 255, 255, 255};
   white = love_texture_create(1, 1, pixel, 1);
@@ -1356,7 +1357,9 @@ void love_graphics_stop(void) {
     glDeleteBuffers(1, &mesh_buffer);
     mesh_array = mesh_buffer = 0;
     glDeleteProgram(program);
-    glDeleteProgram(array_shader.id);
+    if (array_shader.id) {
+      glDeleteProgram(array_shader.id);
+    }
     glDeleteFramebuffers(1, &targets_framebuffer);
     targets_framebuffer = 0;
   }
