@@ -22,6 +22,10 @@
 #include <webp/decode.h>
 #endif
 
+/* stb_image selects its NEON loops by itself only on 64-bit ARM. */
+#if defined(__arm__) && defined(__ARM_NEON)
+#define STBI_NEON
+#endif
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
