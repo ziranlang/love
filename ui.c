@@ -134,7 +134,7 @@ LOVE_NATIVE(ui_draw) {
   double now = zx_frame_clock();
   fling(now / 1000.0);
   int event = platform_poll(0, NULL, NULL, NULL, NULL, 0);
-  if ((event & PlatformWake) || zx_ui_frames_pending()) {
+  if ((event & PlatformWake) || zx_ui_frame_delay(0) >= 0) {
     zx_ui_frame(now);
   }
   if (!shown) {
