@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "ziran/love",
+  "license": "BSD-3-Clause",
   "description": "The LÖVE 11 game API for Lua and TypeScript games.",
   "entries": {
     "love": {
@@ -52,5 +53,6 @@
       "window_windows_platform.h",
       "window_x11_dialog.h"
     ]
-  }
+  },
+  "assets": ["LICENSE"]
 }
