@@ -166,6 +166,7 @@ static Vertex *tile_vertices;
 static size_t tile_capacity;
 static int batch_type, batch_layer;
 static int draw_calls, batched_draws, shader_switches, canvas_switches;
+static int software_rasterizer;
 static int canvas_count, image_count;
 static ZxRuntime *screenshot_runtime;
 static size_t screenshot_count;
@@ -752,6 +753,8 @@ void love_graphics_start(int width, int height) {
   float_color = norm16_color = 1;
 #endif
   started = 1;
+  const char *renderer = (const char *)glGetString(GL_RENDERER);
+  software_rasterizer = renderer && strstr(renderer, "llvmpipe");
   surface_width = width;
   surface_height = height;
   program = glCreateProgram();
@@ -1205,6 +1208,12 @@ void love_graphics_flush(void) {
   } else {
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)count);
     draw_calls++;
+    /* llvmpipe queues triangles until submission. Start its raster workers
+       once on busy frames while the game prepares the remaining batches.
+       Flushing every batch instead serializes too much of the work. */
+    if (software_rasterizer && draw_calls == 16 && !canvas_texture && !layer_depth) {
+      glFlush();
+    }
   }
   glUseProgram(program);
 }
