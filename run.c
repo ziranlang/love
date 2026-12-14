@@ -244,14 +244,25 @@ LOVE_NATIVE(default_frame) {
   double dt = love_timer_step();
   ZxValue delta = zx_number(dt);
   love_call(r, "update", &delta, 1, NULL);
-  if (love_window_is_open()) {
+  int drawing = love_window_is_open();
+  if (drawing) {
     love_graphics_begin_frame();
     love_call(r, "draw", NULL, 0, NULL);
+  }
+#ifndef __EMSCRIPTEN__
+  double before_present = love_time();
+#endif
+  if (drawing) {
     love_graphics_present();
   }
 #ifndef __EMSCRIPTEN__
-  struct timespec pause = {0, 1000000};
-  nanosleep(&pause, NULL);
+  /* A blocking swap already paces the loop. Keep the one millisecond
+     minimum for immediate swaps and for games with no open window. */
+  double remaining = 0.001 - (love_time() - before_present);
+  if (remaining > 0) {
+    struct timespec pause = {0, (long)(remaining * 1e9)};
+    nanosleep(&pause, NULL);
+  }
 #endif
   return love_nothing(r);
 }
