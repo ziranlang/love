@@ -817,8 +817,10 @@ typedef struct {
 
 static SystemFont *system_fonts;
 static size_t system_font_count, system_font_capacity;
+static unsigned char *ui_face;
+static size_t ui_face_length;
 
-void love_font_stop(void) {
+static void clear_ui_fonts(void) {
   for (size_t i = 0; i < system_font_count; i++) {
     font_finalize(system_fonts[i].font);
     free(system_fonts[i].families);
@@ -826,6 +828,22 @@ void love_font_stop(void) {
   free(system_fonts);
   system_fonts = NULL;
   system_font_count = system_font_capacity = 0;
+  free(ui_face);
+  ui_face = NULL;
+  ui_face_length = 0;
+}
+
+void love_font_set_ui_face(unsigned char *bytes, size_t length) {
+  if (!bytes && !ui_face) {
+    return;
+  }
+  clear_ui_fonts();
+  ui_face = bytes;
+  ui_face_length = length;
+}
+
+void love_font_stop(void) {
+  clear_ui_fonts();
   for (size_t i = 0; i < system_file_count; i++) {
     SystemFile *file = &system_files[i];
     if (file->bytes) {
@@ -973,6 +991,9 @@ static LoveFont *open_system_font(const char *families, int size, int weight,
 #endif
 
 LoveFont *love_font_system(const char *families, int size, int weight, int italic) {
+  if (ui_face) {
+    families = "";
+  }
   if (size < 1) {
     size = 1;
   }
@@ -990,7 +1011,14 @@ LoveFont *love_font_system(const char *families, int size, int weight, int itali
       zx_error("out of memory");
     }
   }
-  LoveFont *font = open_system_font(families, size, weight, italic);
+  LoveFont *font;
+  if (ui_face) {
+    font = font_create_index(ui_face, ui_face_length, 0, size, 1);
+    font->embolden = weight >= 600;
+    font->oblique = italic;
+  } else {
+    font = open_system_font(families, size, weight, italic);
+  }
   char *key = strdup(families ? families : "");
   if (!key) {
     zx_error("out of memory");

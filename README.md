@@ -50,6 +50,11 @@ layout, rasterizer and atlas as the native host. WebP decoding and clipboard
 operations await browser APIs. Clipboard permission or focus failures raise
 protected Lua errors.
 
+`love.ui.open(view, fontPath)` accepts an optional game font path. When supplied,
+the view uses this face at each requested size for both layout and painting,
+including controls with explicit CSS font families. Closing the view releases
+the face. The game's graphics font is unchanged.
+
 Fullscreen and clipboard access are subject to browser permissions and user gestures.
 
 ## API highlights

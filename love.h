@@ -271,6 +271,7 @@ void love_font_print(LoveFont *, const char *text, size_t length, LoveMatrix m,
 void love_font_printf(LoveFont *, const char *text, size_t length, double limit,
                       const char *align, LoveMatrix m, LoveColor color);
 LoveFont *love_font_current(ZxRuntime *);
+void love_font_set_ui_face(unsigned char *bytes, size_t length);
 /* System fonts by CSS family list, weight (100 to 900) and style, with
    missing glyphs drawn from other system fonts. */
 LoveFont *love_font_system(const char *families, int size, int weight, int italic);

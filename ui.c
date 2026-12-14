@@ -48,16 +48,27 @@ static void require_open(const char *function) {
   }
 }
 
+static void close_view(void);
+
 LOVE_NATIVE(ui_open) {
   (void)self;
   ZxValue view = love_argument(args, n, 0);
   if (love_is_nil(view)) {
     zx_error("bad argument #1 to 'open' (view expected, got no value)");
   }
-  if (shown) {
-    zx_ui_close();
-    r->root = saved_root;
-    shown = 0;
+  unsigned char *face = NULL;
+  size_t length = 0;
+  if (!love_is_nil(love_argument(args, n, 1))) {
+    char *path = love_string(r, args, n, 1, NULL, "open");
+    face = love_read_for(r, path, &length);
+    free(path);
+    if (!face) {
+      zx_error("love.ui.open: could not read the view font");
+    }
+  }
+  close_view();
+  if (face) {
+    love_font_set_ui_face(face, length);
   }
   runtime = r;
   saved_root = r->root;
@@ -72,6 +83,7 @@ static void close_view(void) {
     return;
   }
   zx_ui_close();
+  love_font_set_ui_face(NULL, 0);
   runtime->root = saved_root;
   shown = touching = dragging = captured = 0;
   velocity = 0;

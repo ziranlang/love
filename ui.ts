@@ -7,7 +7,7 @@ import { native } from "ziran";
  * is open: each handler returns true when the view used the event.
  */
 
-export const open: (view: unknown) => void = native("love.ui.open");
+export const open: (view: unknown, fontPath?: string) => void = native("love.ui.open");
 export const close: () => void = native("love.ui.close");
 export const isOpen: () => boolean = native("love.ui.isOpen");
 // The game owns the window cursor. True requests a hand over the hovered control.
