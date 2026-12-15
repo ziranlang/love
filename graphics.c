@@ -1181,7 +1181,10 @@ static int draw_tile_runs(const Vertex *input, size_t count, int width, int heig
   return 1;
 }
 
+#include "damage_gl.h"
+
 void love_graphics_flush(void) {
+  submit_window_frame(0);
   if (!vertex_count || !started) {
     vertex_count = 0;
     return;
@@ -1220,7 +1223,9 @@ void love_graphics_flush(void) {
 
 static void reserve_layer(size_t count, GLuint texture, int type, int layer) {
   if (texture != batch_texture || batch_type != type || batch_layer != layer) {
-    love_graphics_flush();
+    if (!record_window_batch()) {
+      love_graphics_flush();
+    }
     batch_texture = texture;
     batch_tile_width = batch_tile_height = 0;
     batch_opaque = texture == white.id;
@@ -1350,6 +1355,7 @@ typedef struct {
 static Layer layers[16];
 
 void love_graphics_stop(void) {
+  release_frames();
   vertex_count = 0;
   if (started) {
 #ifdef _WIN32
@@ -1488,7 +1494,9 @@ LoveMatrix love_matrix_compose(double x, double y, double angle, double sx, doub
 }
 
 void love_graphics_begin_frame(void) {
-  love_graphics_flush();
+  if (vertex_count || recording_frame) {
+    love_graphics_flush();
+  }
 #ifdef _WIN32
   if (!canvas_texture && !layer_depth) {
     bind_window_framebuffer();
@@ -1503,7 +1511,9 @@ void love_graphics_begin_frame(void) {
     glScissor(view_x, view_y, view_width, view_height);
   }
   glClearColor(background.r, background.g, background.b, background.a);
-  clear_buffers();
+  if (!record_window_frame()) {
+    clear_buffers();
+  }
   apply_scissor();
 }
 
@@ -1619,7 +1629,11 @@ void love_graphics_present(void) {
   if (canvas_texture) {
     zx_error("Cannot present while a Canvas is active");
   }
-  love_graphics_flush();
+  if (record_window_batch()) {
+    submit_window_frame(1);
+  } else {
+    love_graphics_flush();
+  }
 #ifdef _WIN32
   if (window_framebuffer && surface_width > 0 && surface_height > 0) {
     glDisable(GL_SCISSOR_TEST);

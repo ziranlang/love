@@ -1,0 +1,260 @@
+#ifndef LOVE_DAMAGE_GL_H
+#define LOVE_DAMAGE_GL_H
+
+/* On software GL, shade only pixels that can differ from the previous
+   presentation. Record exactly the default, unscaled window pipeline. Every
+   explicit flush, texture mutation, render target or pipeline change drains
+   the pending commands in full before the operation takes effect. */
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+
+typedef struct {
+  GLuint texture;
+  size_t first, count;
+} WindowBatch;
+
+typedef struct {
+  Vertex *vertices;
+  WindowBatch *batches;
+  size_t used, count, vertex_capacity, batch_capacity;
+  LoveColor clear;
+  int width, height;
+} WindowFrame;
+
+static WindowFrame previous_frame, pending_frame;
+static int recording_frame, preserved_frame;
+
+static void release_frames(void) {
+  free(previous_frame.vertices);
+  free(previous_frame.batches);
+  free(pending_frame.vertices);
+  free(pending_frame.batches);
+  previous_frame = pending_frame = (WindowFrame){0};
+  recording_frame = preserved_frame = 0;
+}
+
+static int record_window_frame(void) {
+  if (!software_rasterizer || current_framebuffer || target_canvas || canvas_texture ||
+      target_count || layer_depth || active_shader || view_flipped || view_x ||
+      view_y || view_width != surface_width || view_height != surface_height ||
+      target_width != view_width || target_height != view_height || view_width <= 0 ||
+      view_height <= 0 || view_width > 32768 || view_height > 32768 ||
+      STATE.mask != 15 || STATE.blend != BLEND_ALPHA || STATE.premultiplied ||
+      STATE.scissor || STATE.compare_depth || STATE.write_depth ||
+      STATE.compare_stencil || writing_stencil || STATE.wireframe ||
+      !love_window_preserved()) {
+    preserved_frame = 0;
+    return 0;
+  }
+  pending_frame.used = pending_frame.count = 0;
+  pending_frame.clear = background;
+  pending_frame.width = view_width;
+  pending_frame.height = view_height;
+  recording_frame = 1;
+  return 1;
+}
+
+static int record_window_batch(void) {
+  if (!recording_frame) {
+    return 0;
+  }
+  if (!vertex_count) {
+    return 1;
+  }
+  WindowFrame *frame = &pending_frame;
+  if (batch_type != LOVE_TEXTURE_2D || vertex_count % 3 ||
+      vertex_count > 65536 - frame->used || frame->count == 4096) {
+    return 0;
+  }
+  if (frame->count == frame->batch_capacity) {
+    size_t cap = frame->count ? frame->count * 2 : 64;
+    WindowBatch *batches = realloc(frame->batches, cap * sizeof *batches);
+    if (!batches) {
+      zx_error("out of memory");
+    }
+    frame->batches = batches;
+    frame->batch_capacity = cap;
+  }
+  if (frame->used + vertex_count > frame->vertex_capacity) {
+    size_t cap = frame->vertex_capacity ? frame->vertex_capacity : 4096;
+    while (cap < frame->used + vertex_count) {
+      cap *= 2;
+    }
+    Vertex *data = realloc(frame->vertices, cap * sizeof *data);
+    if (!data) {
+      zx_error("out of memory");
+    }
+    frame->vertices = data;
+    frame->vertex_capacity = cap;
+  }
+  frame->batches[frame->count++] =
+      (WindowBatch){batch_texture, frame->used, vertex_count};
+  memcpy(frame->vertices + frame->used, vertices, vertex_count * sizeof *vertices);
+  frame->used += vertex_count;
+  vertex_count = 0;
+  draw_calls++;
+  return 1;
+}
+
+typedef struct {
+  int left, top, right, bottom;
+} WindowDamage;
+
+/* Bound both the old and new triangle, including a pixel for projection
+   rounding. Nonfinite or extreme coordinates require a full redraw. */
+static void include_vertices(WindowDamage *box, const Vertex *v, size_t n) {
+  for (size_t i = 0; i < n; ++i) {
+    float x = v[i].x, y = v[i].y;
+    if (!(x >= -65536 && x <= 65536 && y >= -65536 && y <= 65536)) {
+      *box = (WindowDamage){0, 0, view_width, view_height};
+      return;
+    }
+    if (x - 1 < box->left) {
+      box->left = (int)floorf(x) - 1;
+    }
+    if (x + 1 > box->right) {
+      box->right = (int)ceilf(x) + 1;
+    }
+    if (y - 1 < box->top) {
+      box->top = (int)floorf(y) - 1;
+    }
+    if (y + 1 > box->bottom) {
+      box->bottom = (int)ceilf(y) + 1;
+    }
+  }
+}
+
+static WindowDamage window_damage(void) {
+  const WindowFrame *old = &previous_frame, *now = &pending_frame;
+  WindowDamage full = {0, 0, view_width, view_height};
+  if (!preserved_frame || old->width != now->width || old->height != now->height ||
+      old->count != now->count || memcmp(&old->clear, &now->clear, sizeof old->clear)) {
+    return full;
+  }
+  WindowDamage box = {view_width, view_height, 0, 0};
+  for (size_t i = 0; i < now->count; ++i) {
+    const WindowBatch *a = &old->batches[i], *b = &now->batches[i];
+    const Vertex *p = old->vertices + a->first, *q = now->vertices + b->first;
+    if (a->texture != b->texture || a->count != b->count) {
+      include_vertices(&box, p, a->count);
+      include_vertices(&box, q, b->count);
+    } else if (memcmp(p, q, a->count * sizeof *p)) {
+      for (size_t j = 0; j < a->count; j += 3) {
+        if (memcmp(p + j, q + j, 3 * sizeof *p)) {
+          include_vertices(&box, p + j, 3);
+          include_vertices(&box, q + j, 3);
+        }
+      }
+    }
+  }
+  if (box.left < 0) {
+    box.left = 0;
+  }
+  if (box.top < 0) {
+    box.top = 0;
+  }
+  if (box.right > view_width) {
+    box.right = view_width;
+  }
+  if (box.bottom > view_height) {
+    box.bottom = view_height;
+  }
+  return box;
+}
+
+/* After comparison the old frame is spare storage. Preserve the complete new
+   frame for the next comparison, but upload only triangles that can reach the
+   scissor rectangle. Keep submission order, including transparent overlaps. */
+static WindowFrame *visible_triangles(WindowDamage box) {
+  WindowFrame *src = &pending_frame, *out = &previous_frame;
+  if (src->used > out->vertex_capacity || src->count > out->batch_capacity) {
+    return src;
+  }
+  float left = box.left - 1, top = box.top - 1, right = box.right + 1,
+        bottom = box.bottom + 1;
+  out->used = out->count = 0;
+  for (size_t i = 0; i < src->count; ++i) {
+    const WindowBatch *b = &src->batches[i];
+    size_t first = out->used;
+    for (size_t j = b->first; j < b->first + b->count; j += 3) {
+      const Vertex *v = src->vertices + j;
+      if ((v[0].x < left && v[1].x < left && v[2].x < left) ||
+          (v[0].x > right && v[1].x > right && v[2].x > right) ||
+          (v[0].y < top && v[1].y < top && v[2].y < top) ||
+          (v[0].y > bottom && v[1].y > bottom && v[2].y > bottom)) {
+        continue;
+      }
+      memcpy(out->vertices + out->used, v, 3 * sizeof *v);
+      out->used += 3;
+    }
+    if (out->used != first) {
+      out->batches[out->count++] = (WindowBatch){b->texture, first, out->used - first};
+    }
+  }
+  return out;
+}
+
+static void submit_window_frame(int complete) {
+  if (!recording_frame) {
+    preserved_frame = 0;
+    return;
+  }
+  recording_frame = 0;
+  WindowDamage box =
+      complete ? window_damage() : (WindowDamage){0, 0, view_width, view_height};
+  int w = box.right - box.left, h = box.bottom - box.top;
+  /* Only color is preserved by EGL. Depth and stencil must still be cleared
+     across the entire surface, including before an explicit state change. */
+  glDepthMask(GL_TRUE);
+  glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  glDepthMask(GL_FALSE);
+  if (w > 0 && h > 0) {
+    int clipped = w != view_width || h != view_height;
+    if (clipped) {
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(box.left, view_height - box.bottom, w, h);
+    }
+    glClear(GL_COLOR_BUFFER_BIT);
+    const WindowFrame *draw = clipped ? visible_triangles(box) : &pending_frame;
+    if (draw->count) {
+      glActiveTexture(GL_TEXTURE0);
+      use_draw_shader(LOVE_TEXTURE_2D, 0, target_projection, (LoveColor){1, 1, 1, 1});
+      glBindVertexArray(vertex_array);
+      glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer);
+      glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(draw->used * sizeof(Vertex)),
+                   draw->vertices, GL_STREAM_DRAW);
+      for (size_t i = 0; i < draw->count; ++i) {
+        const WindowBatch *b = &draw->batches[i];
+        glBindTexture(GL_TEXTURE_2D, b->texture);
+        glDrawArrays(GL_TRIANGLES, (GLint)b->first, (GLsizei)b->count);
+      }
+    }
+    if (clipped) {
+      glDisable(GL_SCISSOR_TEST);
+    }
+  }
+  preserved_frame = complete;
+  if (complete) {
+    WindowFrame swap = previous_frame;
+    previous_frame = pending_frame;
+    pending_frame = swap;
+  }
+}
+#else
+static int recording_frame;
+
+static void release_frames(void) {
+}
+
+static int record_window_frame(void) {
+  return 0;
+}
+
+static int record_window_batch(void) {
+  return 0;
+}
+
+static void submit_window_frame(int complete) {
+  (void)complete;
+}
+#endif
+#endif

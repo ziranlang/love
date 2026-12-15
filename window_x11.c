@@ -6,6 +6,7 @@
 #include <pthread.h>
 
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -28,6 +29,7 @@ static Atom delete_atom;
 static XIM input_method;
 static XIC input_context;
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
+static int supports_age, swapped;
 static EGLSurface egl_surface = EGL_NO_SURFACE;
 static EGLContext egl_context = EGL_NO_CONTEXT;
 static int window_width, window_height, focused = 1, open;
@@ -357,6 +359,12 @@ int love_window_open(const LoveSettings *s) {
     return 0;
   }
   eglSwapInterval(egl_display, s->vsync);
+  const char *extensions = eglQueryString(egl_display, EGL_EXTENSIONS);
+  const char *age = extensions ? strstr(extensions, "EGL_EXT_buffer_age") : NULL;
+  supports_age =
+      age && (age == extensions || age[-1] == ' ') &&
+      (!age[strlen("EGL_EXT_buffer_age")] || age[strlen("EGL_EXT_buffer_age")] == ' ');
+  swapped = 0;
   open = 1;
   visible = 1;
   if (s->fullscreen && !love_window_set_fullscreen(1)) {
@@ -409,9 +417,16 @@ int love_window_has_focus(void) {
   return focused;
 }
 
+int love_window_preserved(void) {
+  EGLint age = 0;
+  return open && swapped && supports_age &&
+         eglQuerySurface(egl_display, egl_surface, EGL_BUFFER_AGE_EXT, &age) &&
+         age == 1;
+}
+
 void love_window_present(void) {
   if (open) {
-    eglSwapBuffers(egl_display, egl_surface);
+    swapped = eglSwapBuffers(egl_display, egl_surface);
   }
 }
 
@@ -744,7 +759,11 @@ void love_window_pump(ZxRuntime *r) {
       love_event_push(r, "mousemoved", args, 5);
       break;
     }
+    case Expose:
+      swapped = 0;
+      break;
     case ConfigureNotify:
+      swapped = 0;
       if (event.xconfigure.width != window_width ||
           event.xconfigure.height != window_height) {
         window_width = event.xconfigure.width;
@@ -787,6 +806,7 @@ void love_window_pump(ZxRuntime *r) {
     case MapNotify:
     case UnmapNotify:
       if (event.xmap.window == window) {
+        swapped = 0;
         visible = event.type == MapNotify;
         minimized = !visible;
         ZxValue status = zx_boolean(visible);

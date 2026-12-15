@@ -33,6 +33,7 @@
       "bitmap_loader.h",
       "clipboard_x11.h",
       "compressed.h",
+      "damage_gl.h",
       "file.h",
       "fused.h",
       "joystick.h",

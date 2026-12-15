@@ -98,6 +98,9 @@ void love_window_dispose(void);
 #endif
 int love_window_is_open(void);
 void love_window_present(void);
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+int love_window_preserved(void);
+#endif
 void love_window_size(int *width, int *height);
 void love_window_set_title(const char *title);
 void love_window_pump(ZxRuntime *);
