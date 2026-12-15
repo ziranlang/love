@@ -204,6 +204,12 @@ int platform_window_visible(int visible) {
   return 0;
 }
 
+/* The game dispatches keys through ui_keypressed and ui_textinput.
+   This poller only handles wake descriptors and never queues PlatformKey. */
+int platform_key_pending(void) {
+  return 0;
+}
+
 void platform_poll_with(int descriptor) {
   (void)descriptor;
 }
