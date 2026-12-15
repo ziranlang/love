@@ -139,6 +139,7 @@ static char *default_font_path(void) {
 }
 #endif
 
+#if !defined(__linux__) || defined(__ANDROID__)
 static unsigned char *read_system_file(const char *path, size_t *length) {
 #ifdef _WIN32
   FILE *file = zx_windows_open_regular(path);
@@ -160,6 +161,7 @@ static unsigned char *read_system_file(const char *path, size_t *length) {
   *length = (size_t)size;
   return bytes;
 }
+#endif
 
 /* Sizes are em sizes in drawing units, as with FreeType's FT_Set_Pixel_Sizes
    at one pixel per unit. */
@@ -259,6 +261,7 @@ typedef struct {
 
 static SystemFile *system_files;
 static size_t system_file_count, system_file_capacity;
+static size_t default_file;
 
 static void release_system_file(unsigned char *bytes, size_t length) {
 #ifdef _WIN32
@@ -853,7 +856,7 @@ void love_font_stop(void) {
   }
   free(system_files);
   system_files = NULL;
-  system_file_count = system_file_capacity = 0;
+  system_file_count = system_file_capacity = default_file = 0;
 }
 
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
@@ -1046,19 +1049,39 @@ void love_font_metrics(LoveFont *font, int *ascent, int *descent) {
 
 static ZxValue font_value(ZxRuntime *r, LoveFont *font);
 
-LoveFont *love_font_default(ZxRuntime *r) {
-  ZxValue value = love_registry(r, "default_font");
-  LoveFont *font = zx_userdata_data(value, &love_font_class);
-  if (!font) {
+static LoveFont *default_font_at_size(int size) {
+#if defined(__linux__) && !defined(__ANDROID__)
+  /* Cache the file index, since adding a fallback can move system_files.
+     Each size still owns its metrics, glyph atlas and rendering settings. */
+  if (!default_file) {
     char *path = default_font_path();
-    size_t length;
-    unsigned char *file = read_system_file(path, &length);
+    SystemFile *file = system_file(path, 0);
     free(path);
     if (!file) {
       zx_error("love: the default font could not be read");
     }
-    font = font_create(file, length, 12);
-    font->system = 1;
+    default_file = (size_t)(file - system_files) + 1;
+  }
+  return system_font_from(&system_files[default_file - 1], size);
+#else
+  char *path = default_font_path();
+  size_t length;
+  unsigned char *file = read_system_file(path, &length);
+  free(path);
+  if (!file) {
+    zx_error("love: the default font could not be read");
+  }
+  LoveFont *font = font_create(file, length, size);
+  font->system = 1;
+  return font;
+#endif
+}
+
+LoveFont *love_font_default(ZxRuntime *r) {
+  ZxValue value = love_registry(r, "default_font");
+  LoveFont *font = zx_userdata_data(value, &love_font_class);
+  if (!font) {
+    font = default_font_at_size(12);
     love_set_registry(r, "default_font", font_value(r, font));
   }
   return font;
@@ -1334,17 +1357,7 @@ static LoveFont *load_font(ZxRuntime *r, const ZxValue *args, size_t n,
   love_boot(r);
   ZxValue first = love_argument(args, n, 0);
   if (first.type == ZX_NUMBER || love_is_nil(first)) {
-    char *path = default_font_path();
-    size_t length;
-    unsigned char *file = read_system_file(path, &length);
-    free(path);
-    if (!file) {
-      zx_error("love: the default font could not be read");
-    }
-    LoveFont *font =
-        font_create(file, length, (int)love_optional(args, n, 0, 12, function));
-    font->system = 1;
-    return font;
+    return default_font_at_size((int)love_optional(args, n, 0, 12, function));
   }
   if (first.type == ZX_OBJECT) {
     return load_font_resource(r, first, (int)love_optional(args, n, 1, 12, function));

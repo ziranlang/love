@@ -210,11 +210,61 @@ int love_window_set_fullscreen(int enable) {
   return 1;
 }
 
-/* EGL display initialization has no thread-local context. Keep all X11 calls
-   on this connection serialized and bind the API and context on the game thread. */
-static void *initialize_display(void *connection) {
-  EGLDisplay d = eglGetDisplay((EGLNativeDisplayType)connection);
-  return d != EGL_NO_DISPLAY && eglInitialize(d, NULL, NULL) ? d : EGL_NO_DISPLAY;
+/* EGL creation can overlap controller discovery. This is the only thread
+   using the X11 connection until the join. The context is never current on
+   the setup thread, so the first binding and all drawing stay on the game
+   thread. */
+static void *initialize_display(void *argument) {
+  int samples = *(const int *)argument;
+  EGLDisplay d = eglGetDisplay((EGLNativeDisplayType)display);
+  if (d == EGL_NO_DISPLAY || !eglInitialize(d, NULL, NULL)) {
+    return EGL_NO_DISPLAY;
+  }
+  if (!eglBindAPI(EGL_OPENGL_ES_API)) {
+    eglTerminate(d);
+    return EGL_NO_DISPLAY;
+  }
+  EGLint config_attributes[] = {EGL_SURFACE_TYPE,
+                                EGL_WINDOW_BIT,
+                                EGL_RENDERABLE_TYPE,
+                                EGL_OPENGL_ES3_BIT,
+                                EGL_RED_SIZE,
+                                8,
+                                EGL_GREEN_SIZE,
+                                8,
+                                EGL_BLUE_SIZE,
+                                8,
+                                EGL_ALPHA_SIZE,
+                                8,
+                                EGL_DEPTH_SIZE,
+                                24,
+                                EGL_STENCIL_SIZE,
+                                8,
+                                EGL_SAMPLE_BUFFERS,
+                                samples > 0 ? 1 : 0,
+                                EGL_SAMPLES,
+                                samples > 0 ? samples : 0,
+                                EGL_NONE};
+  EGLConfig config;
+  EGLint count = 0;
+  if (!eglChooseConfig(d, config_attributes, &config, 1, &count) || !count) {
+    eglTerminate(d);
+    return EGL_NO_DISPLAY;
+  }
+  egl_surface = eglCreateWindowSurface(d, config, (EGLNativeWindowType)window, NULL);
+  EGLint context_attributes[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  egl_context = eglCreateContext(d, config, EGL_NO_CONTEXT, context_attributes);
+  if (egl_surface == EGL_NO_SURFACE || egl_context == EGL_NO_CONTEXT) {
+    if (egl_surface != EGL_NO_SURFACE) {
+      eglDestroySurface(d, egl_surface);
+    }
+    if (egl_context != EGL_NO_CONTEXT) {
+      eglDestroyContext(d, egl_context);
+    }
+    eglTerminate(d);
+    return EGL_NO_DISPLAY;
+  }
+  return d;
 }
 
 int love_window_open(const LoveSettings *s) {
@@ -280,9 +330,10 @@ int love_window_open(const LoveSettings *s) {
   XMapWindow(display, window);
   XFlush(display);
 
+  int samples = s->msaa;
   if (s->default_loop) {
     pthread_t setup;
-    if (pthread_create(&setup, NULL, initialize_display, display)) {
+    if (pthread_create(&setup, NULL, initialize_display, &samples)) {
       zx_error("love: could not start EGL initialization");
     }
     /* The default loop polls SDL before its first update. Discover devices
@@ -293,44 +344,16 @@ int love_window_open(const LoveSettings *s) {
       zx_error("love: could not finish EGL initialization");
     }
   } else {
-    egl_display = initialize_display(display);
+    egl_display = initialize_display(&samples);
   }
-  if (egl_display == EGL_NO_DISPLAY || !eglBindAPI(EGL_OPENGL_ES_API)) {
+  if (egl_display == EGL_NO_DISPLAY) {
     return 0;
   }
-  EGLint config_attributes[] = {EGL_SURFACE_TYPE,
-                                EGL_WINDOW_BIT,
-                                EGL_RENDERABLE_TYPE,
-                                EGL_OPENGL_ES3_BIT,
-                                EGL_RED_SIZE,
-                                8,
-                                EGL_GREEN_SIZE,
-                                8,
-                                EGL_BLUE_SIZE,
-                                8,
-                                EGL_ALPHA_SIZE,
-                                8,
-                                EGL_DEPTH_SIZE,
-                                24,
-                                EGL_STENCIL_SIZE,
-                                8,
-                                EGL_SAMPLE_BUFFERS,
-                                s->msaa > 0 ? 1 : 0,
-                                EGL_SAMPLES,
-                                s->msaa > 0 ? s->msaa : 0,
-                                EGL_NONE};
-  EGLConfig config;
-  EGLint count = 0;
-  if (!eglChooseConfig(egl_display, config_attributes, &config, 1, &count) || !count) {
-    return 0;
-  }
-  egl_surface =
-      eglCreateWindowSurface(egl_display, config, (EGLNativeWindowType)window, NULL);
-  EGLint context_attributes[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
-  egl_context =
-      eglCreateContext(egl_display, config, EGL_NO_CONTEXT, context_attributes);
-  if (egl_surface == EGL_NO_SURFACE || egl_context == EGL_NO_CONTEXT ||
+  if (!eglBindAPI(EGL_OPENGL_ES_API) ||
       !eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context)) {
+    eglDestroyContext(egl_display, egl_context);
+    eglDestroySurface(egl_display, egl_surface);
+    eglTerminate(egl_display);
     return 0;
   }
   eglSwapInterval(egl_display, s->vsync);
