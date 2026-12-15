@@ -215,6 +215,9 @@ LOVE_NATIVE(create_handlers) {
 
 /* One iteration returns no values until a non-vetoed quit supplies a status. */
 LOVE_NATIVE(default_frame) {
+#ifndef __EMSCRIPTEN__
+  double frame_start = love_time();
+#endif
   love_thread_step(r);
   love_gamepad_step(r);
   love_window_pump(r);
@@ -248,17 +251,12 @@ LOVE_NATIVE(default_frame) {
   if (drawing) {
     love_graphics_begin_frame();
     love_call(r, "draw", NULL, 0, NULL);
-  }
-#ifndef __EMSCRIPTEN__
-  double before_present = love_time();
-#endif
-  if (drawing) {
     love_graphics_present();
   }
 #ifndef __EMSCRIPTEN__
-  /* A blocking swap already paces the loop. Keep the one millisecond
-     minimum for immediate swaps and for games with no open window. */
-  double remaining = 0.001 - (love_time() - before_present);
+  /* Pace the complete frame, including input, update, drawing and swap.
+     A windowless loop still yields for a full millisecond. */
+  double remaining = 0.001 - (drawing ? love_time() - frame_start : 0);
   if (remaining > 0) {
     struct timespec pause = {0, (long)(remaining * 1e9)};
     nanosleep(&pause, NULL);
