@@ -202,11 +202,14 @@ static void submit_window_frame(int complete) {
   WindowDamage box =
       complete ? window_damage() : (WindowDamage){0, 0, view_width, view_height};
   int w = box.right - box.left, h = box.bottom - box.top;
-  /* Only color is preserved by EGL. Depth and stencil must still be cleared
-     across the entire surface, including before an explicit state change. */
-  glDepthMask(GL_TRUE);
-  glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-  glDepthMask(GL_FALSE);
+  /* Recorded draws never use depth or stencil and EGL discards both on
+     swap. An explicit flush or a screenshot callback can still draw before
+     the swap, so those paths need the full clear. */
+  if (!complete || screenshot_count) {
+    glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glDepthMask(GL_FALSE);
+  }
   if (w > 0 && h > 0) {
     int clipped = w != view_width || h != view_height;
     if (clipped) {

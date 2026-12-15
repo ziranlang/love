@@ -781,7 +781,9 @@ void love_graphics_start(int width, int height) {
   glUniform4f(tint_uniform, 1, 1, 1, 1);
   create_batch(&vertex_array, &vertex_buffer);
   unsigned char pixel[] = {255, 255, 255, 255};
-  white = love_texture_create(1, 1, pixel, 1);
+  /* Either filter returns the same single white texel. On llvmpipe share
+     the linear sampler variant with font atlases. */
+  white = love_texture_create(1, 1, pixel, !software_rasterizer);
 #ifdef _WIN32
   bind_window_framebuffer();
 #endif
