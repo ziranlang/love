@@ -123,42 +123,93 @@ static void include_vertices(WindowDamage *box, const Vertex *v, size_t n) {
   }
 }
 
-static WindowDamage window_damage(void) {
+/* Keep two distant changes separate. Drawing their bounding rectangle can
+   otherwise redraw the entire background between two small moving sprites.
+   Every changed triangle is included, even if there are more than two groups. */
+static void include_change(WindowDamage *boxes, const Vertex *v, size_t n) {
+  WindowDamage part = {view_width, view_height, 0, 0};
+  include_vertices(&part, v, n);
+  WindowDamage *box = boxes;
+  if (box->right > box->left && (part.left > box->right || part.right < box->left ||
+                                 part.top > box->bottom || part.bottom < box->top)) {
+    box++;
+  }
+  if (part.left < box->left) {
+    box->left = part.left;
+  }
+  if (part.top < box->top) {
+    box->top = part.top;
+  }
+  if (part.right > box->right) {
+    box->right = part.right;
+  }
+  if (part.bottom > box->bottom) {
+    box->bottom = part.bottom;
+  }
+}
+
+static int window_damage(WindowDamage *boxes) {
   const WindowFrame *old = &previous_frame, *now = &pending_frame;
   WindowDamage full = {0, 0, view_width, view_height};
   if (!preserved_frame || old->width != now->width || old->height != now->height ||
       old->count != now->count || memcmp(&old->clear, &now->clear, sizeof old->clear)) {
-    return full;
+    boxes[0] = full;
+    return 1;
   }
-  WindowDamage box = {view_width, view_height, 0, 0};
+  boxes[0] = boxes[1] = (WindowDamage){view_width, view_height, 0, 0};
   for (size_t i = 0; i < now->count; ++i) {
     const WindowBatch *a = &old->batches[i], *b = &now->batches[i];
     const Vertex *p = old->vertices + a->first, *q = now->vertices + b->first;
     if (a->texture != b->texture || a->count != b->count) {
-      include_vertices(&box, p, a->count);
-      include_vertices(&box, q, b->count);
+      include_change(boxes, p, a->count);
+      include_change(boxes, q, b->count);
     } else if (memcmp(p, q, a->count * sizeof *p)) {
       for (size_t j = 0; j < a->count; j += 3) {
         if (memcmp(p + j, q + j, 3 * sizeof *p)) {
-          include_vertices(&box, p + j, 3);
-          include_vertices(&box, q + j, 3);
+          include_change(boxes, p + j, 3);
+          include_change(boxes, q + j, 3);
         }
       }
     }
   }
-  if (box.left < 0) {
-    box.left = 0;
+  int count = 0;
+  for (int i = 0; i < 2; ++i) {
+    WindowDamage box = boxes[i];
+    if (box.left < 0) {
+      box.left = 0;
+    }
+    if (box.top < 0) {
+      box.top = 0;
+    }
+    if (box.right > view_width) {
+      box.right = view_width;
+    }
+    if (box.bottom > view_height) {
+      box.bottom = view_height;
+    }
+    if (box.left < box.right && box.top < box.bottom) {
+      boxes[count++] = box;
+    }
   }
-  if (box.top < 0) {
-    box.top = 0;
+  if (count == 2) {
+    WindowDamage a = boxes[0], b = boxes[1];
+    WindowDamage both = {a.left < b.left ? a.left : b.left,
+                         a.top < b.top ? a.top : b.top,
+                         a.right > b.right ? a.right : b.right,
+                         a.bottom > b.bottom ? a.bottom : b.bottom};
+    /* Use one pass for overlapping or nearby damage. Charge the second
+       vertex scan and submission against the saved pixel work. */
+    if ((both.right - both.left) * (both.bottom - both.top) -
+                (a.right - a.left) * (a.bottom - a.top) -
+                (b.right - b.left) * (b.bottom - b.top) <
+            16384 ||
+        (a.left < b.right && a.right > b.left && a.top < b.bottom &&
+         a.bottom > b.top)) {
+      boxes[0] = both;
+      return 1;
+    }
   }
-  if (box.right > view_width) {
-    box.right = view_width;
-  }
-  if (box.bottom > view_height) {
-    box.bottom = view_height;
-  }
-  return box;
+  return count;
 }
 
 /* After comparison the old frame is spare storage. Preserve the complete new
@@ -199,9 +250,8 @@ static void submit_window_frame(int complete) {
     return;
   }
   recording_frame = 0;
-  WindowDamage box =
-      complete ? window_damage() : (WindowDamage){0, 0, view_width, view_height};
-  int w = box.right - box.left, h = box.bottom - box.top;
+  WindowDamage boxes[2] = {{0, 0, view_width, view_height}};
+  int count = complete ? window_damage(boxes) : 1;
   /* Recorded draws never use depth or stencil and EGL discards both on
      swap. An explicit flush or a screenshot callback can still draw before
      the swap, so those paths need the full clear. */
@@ -210,7 +260,9 @@ static void submit_window_frame(int complete) {
     glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     glDepthMask(GL_FALSE);
   }
-  if (w > 0 && h > 0) {
+  for (int pass = 0; pass < count; ++pass) {
+    WindowDamage box = boxes[pass];
+    int w = box.right - box.left, h = box.bottom - box.top;
     int clipped = w != view_width || h != view_height;
     if (clipped) {
       glEnable(GL_SCISSOR_TEST);
