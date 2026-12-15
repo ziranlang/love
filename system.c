@@ -97,6 +97,16 @@ LOVE_NATIVE(has_clipboard_text) {
   return zx_boolean(has);
 }
 
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32) && !defined(__ANDROID__)
+/* The embedded UI and love.system.openURL use the same desktop launcher.
+   The caller has already validated the scheme. Pass the URL as one argument. */
+int love_posix_open_url(const char *url) {
+  char *argv[] = {"xdg-open", (char *)url, NULL};
+  pid_t pid;
+  return posix_spawnp(&pid, "xdg-open", NULL, NULL, argv, environ);
+}
+#endif
+
 LOVE_NATIVE(open_url) {
   (void)self;
   char *url = love_string(r, args, n, 0, NULL, "openURL");
@@ -120,9 +130,7 @@ LOVE_NATIVE(open_url) {
            (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) > 32;
   free(wide);
 #else
-  char *argv[] = {"xdg-open", url, NULL};
-  pid_t pid;
-  int ok = posix_spawnp(&pid, "xdg-open", NULL, NULL, argv, environ) == 0;
+  int ok = love_posix_open_url(url) == 0;
 #endif
   free(url);
   return zx_boolean(ok);

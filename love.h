@@ -96,6 +96,9 @@ void love_browser_register(ZxRuntime *);
 void love_browser_set_vsync(int);
 void love_window_dispose(void);
 #endif
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32) && !defined(__ANDROID__)
+int love_posix_open_url(const char *url);
+#endif
 int love_window_is_open(void);
 void love_window_present(void);
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)

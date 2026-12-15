@@ -9,6 +9,7 @@
 #else
 #include <poll.h>
 #endif
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -184,6 +185,15 @@ int platform_dropped(const char *out[], int max) {
   (void)max;
   return 0;
 }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+void platform_open_url(const char *url) {
+  int error = love_posix_open_url(url);
+  if (error) {
+    fprintf(stderr, "love.ui: cannot open link: %s\n", strerror(error));
+  }
+}
+#endif
 
 #ifndef __ANDROID__
 void platform_raise_window(void) {
