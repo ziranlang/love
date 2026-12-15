@@ -8,11 +8,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { MAX_SPARES = 64, MAX_INLINE_ARGS = 9 };
+
 /* One FIFO per Lua registry. Trace only live entries so an event may keep
  * arbitrary Lua values alive until it is delivered or explicitly cleared. */
 typedef struct {
   ZxValue *items;
   size_t head, count, capacity;
+  ZxValue spares[MAX_SPARES];
+  size_t spare_count;
 } EventQueue;
 
 static void free_queue(void *data) {
@@ -25,6 +29,9 @@ static void trace_queue(void *data, void (*mark)(ZxValue)) {
   EventQueue *queue = data;
   for (size_t i = 0; i < queue->count; i++) {
     mark(queue->items[(queue->head + i) & (queue->capacity - 1)]);
+  }
+  for (size_t i = 0; i < queue->spare_count; i++) {
+    mark(queue->spares[i]);
   }
 }
 
@@ -42,7 +49,7 @@ static EventQueue *event_queue(ZxRuntime *r) {
   return queue;
 }
 
-static void enqueue(EventQueue *queue, ZxValue pack) {
+static void enqueue(ZxRuntime *r, EventQueue *queue, const ZxValue *args, size_t n) {
   if (queue->count == queue->capacity) {
     if (queue->capacity > SIZE_MAX / 2 / sizeof *queue->items) {
       zx_error("too many events");
@@ -60,16 +67,22 @@ static void enqueue(EventQueue *queue, ZxValue pack) {
     queue->head = 0;
     queue->capacity = capacity;
   }
+  ZxValue pack = queue->spare_count ? queue->spares[--queue->spare_count] : zx_void();
+  if (pack.type == ZX_ARRAY && pack.heap->length == n) {
+    memcpy(pack.heap->items, args, n * sizeof *args);
+  } else {
+    pack = zx_lua_pack(r, args, n);
+  }
   queue->items[(queue->head + queue->count++) & (queue->capacity - 1)] = pack;
 }
 
 void love_event_push(ZxRuntime *r, const char *name, const ZxValue *args,
                      size_t count) {
-  ZxValue local[9];
+  ZxValue local[MAX_INLINE_ARGS];
   if (count >= SIZE_MAX / sizeof *local) {
     zx_error("too many event arguments");
   }
-  ZxValue *all = count < 9 ? local : malloc((count + 1) * sizeof *all);
+  ZxValue *all = count < MAX_INLINE_ARGS ? local : malloc((count + 1) * sizeof *all);
   if (!all) {
     zx_error("out of memory");
   }
@@ -77,7 +90,7 @@ void love_event_push(ZxRuntime *r, const char *name, const ZxValue *args,
   if (count) {
     memcpy(all + 1, args, count * sizeof *args);
   }
-  enqueue(event_queue(r), zx_lua_pack(r, all, count + 1));
+  enqueue(r, event_queue(r), all, count + 1);
   if (all != local) {
     free(all);
   }
@@ -107,7 +120,7 @@ LOVE_NATIVE(event_push) {
       i++;
     }
     if (name.heap == args[0].heap && i == name.heap->length) {
-      enqueue(event_queue(r), zx_lua_pack(r, args, n));
+      enqueue(r, event_queue(r), args, n);
       return love_nothing(r);
     }
   }
@@ -132,13 +145,13 @@ static int push_events(const ZxNumberBatch *batch) {
     }
   }
   EventQueue *queue = event_queue(r);
-  ZxValue args[9];
+  ZxValue args[MAX_INLINE_ARGS];
   args[0] = name;
   for (uint32_t i = 0; i < batch->count; i++) {
     for (unsigned j = 0; j < batch->argc; j++) {
       args[j + 1] = zx_number(zx_series_at(batch->args[j], batch->offset + i));
     }
-    enqueue(queue, zx_lua_pack(r, args, batch->argc + 1));
+    enqueue(r, queue, args, batch->argc + 1);
   }
   return 1;
 }
@@ -183,6 +196,17 @@ static ZxValue poll_step(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t
 static size_t poll_span(ZxRuntime *r, const ZxValue **rows, size_t consumed) {
   EventQueue *queue = event_queue(r);
   if (consumed) {
+    /* Only a committed iterator span keeps its packs private. An ordinary
+     * poll or wait can return the pack itself, so never recycle those.
+     * Clear payloads before tracing the bounded pool of empty packs. */
+    for (size_t i = 0; i < consumed && queue->spare_count < MAX_SPARES; i++) {
+      ZxValue pack = queue->items[queue->head + i];
+      size_t n = pack.heap->length;
+      if (n && n <= MAX_INLINE_ARGS) {
+        memset(pack.heap->items, 0, n * sizeof *pack.heap->items);
+        queue->spares[queue->spare_count++] = pack;
+      }
+    }
     queue->head = (queue->head + consumed) & (queue->capacity - 1);
     queue->count -= consumed;
   }
