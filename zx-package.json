@@ -21,7 +21,7 @@
     "ziran/host": "4b8ff0335328e3eb10b80df78f8194800eaa1f50",
     "ziran/math": "5ec2d5266037a4572de9a98eec3d4bb0dfa8322b",
     "ziran/raster": "16434bdbaf42ff6888d35caf99029aae0c763bcc",
-    "ziran/zip": "2947a97e6c5602b4dd55fcb8871769a1f041ea50"
+    "ziran/zip": "97c7d852f2d84cd55f5a1022927d1010d6b470c6"
   },
   "hosts": {
     "native": "native.json",
