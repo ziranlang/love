@@ -163,6 +163,24 @@ const char *platform_text_input(void) {
   return typed;
 }
 
+/* love.ui receives committed text only. The game host owns composition. */
+const char *platform_composition_text(void) {
+  return "";
+}
+
+int platform_composition_caret(int *caret, int *start, int *end) {
+  if (caret) {
+    *caret = -1;
+  }
+  if (start) {
+    *start = -1;
+  }
+  if (end) {
+    *end = -1;
+  }
+  return 0;
+}
+
 void platform_clipboard_write(const char *text) {
   char *copy = strdup(text);
   if (!copy) {
