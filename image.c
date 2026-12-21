@@ -3,8 +3,6 @@
 #include "compressed.h"
 #include "file.h"
 #include "texture_gl.h"
-#include "zx/lua_ops.h"
-#include "zx/byte_map.h"
 
 #include <limits.h>
 #include <math.h>
@@ -185,7 +183,7 @@ LOVE_NATIVE(image_replace_pixels) {
   LoveTexture *texture = &image->texture;
   int level = love_is_nil(love_argument(args, n, 3))
                   ? 1
-                  : love_image_integer(args, n, 3, "replacePixels");
+                  : love_image_integer(r, args, n, 3, "replacePixels");
   if (level < 1 || level > texture->levels) {
     zx_error("Invalid mipmap index for replacePixels");
   }
@@ -194,14 +192,14 @@ LOVE_NATIVE(image_replace_pixels) {
                                                     : texture->slices;
   int slice = love_is_nil(love_argument(args, n, 2))
                   ? 1
-                  : love_image_integer(args, n, 2, "replacePixels");
+                  : love_image_integer(r, args, n, 2, "replacePixels");
   if (slice < 1 || slice > (slices > 0 ? slices : 1)) {
     zx_error("Invalid slice index for replacePixels");
   }
   int x = 0, y = 0;
   if (!love_is_nil(love_argument(args, n, 4))) {
-    x = love_image_integer(args, n, 4, "replacePixels");
-    y = love_image_integer(args, n, 5, "replacePixels");
+    x = love_image_integer(r, args, n, 4, "replacePixels");
+    y = love_image_integer(r, args, n, 5, "replacePixels");
   }
   if (x < 0 || y < 0 || x > (width > 0 ? width : 1) - data->width ||
       y > (height > 0 ? height : 1) - data->height) {
@@ -309,8 +307,8 @@ LOVE_NATIVE(new_image) {
     }
   }
   ZxValue settings = love_argument(args, n, 1);
-  int mipmaps = zx_lua_truth(love_field(r, settings, "mipmaps"));
-  int linear = zx_lua_truth(love_field(r, settings, "linear"));
+  int mipmaps = zlua_truth(love_field(r, settings, "mipmaps"));
+  int linear = zlua_truth(love_field(r, settings, "linear"));
   LoveImage *image = calloc(1, sizeof *image);
   if (!image) {
     stbi_image_free(pixels);
@@ -344,9 +342,9 @@ static ZxValue new_layered_image(ZxRuntime *r, const ZxValue *args, size_t n,
   love_boot(r);
   ZxValue source = love_argument(args, n, 0);
   ZxValue settings = love_argument(args, n, 1);
-  int mipmaps = zx_lua_truth(love_field(r, settings, "mipmaps"));
-  int linear = zx_lua_truth(love_field(r, settings, "linear"));
-  size_t count = source.type == ZX_TABLE ? zx_table_length(source) : 0;
+  int mipmaps = zlua_truth(love_field(r, settings, "mipmaps"));
+  int linear = zlua_truth(love_field(r, settings, "linear"));
+  size_t count = zlua_is_table(source) ? zlua_table_length(source) : 0;
   if (!count || count > INT_MAX || (type == LOVE_TEXTURE_CUBE && count != 6)) {
     zx_error("Expected an image slice table");
   }
@@ -359,7 +357,7 @@ static ZxValue new_layered_image(ZxRuntime *r, const ZxValue *args, size_t n,
   }
   int width = 0, height = 0, valid = 1;
   for (size_t i = 0; i < count && valid; i++) {
-    ZxValue item = zx_table_get(source, zx_number(i + 1));
+    ZxValue item = zlua_table_get(source, zx_number(i + 1));
     LoveImageData *data = zx_userdata_data(item, &love_image_data_class);
     int w = 0, h = 0;
     if (data) {
@@ -431,18 +429,18 @@ LOVE_NATIVE(quad_get_viewport) {
   LoveQuad *q = love_check(args, n, 0, &love_quad_class, "getViewport");
   ZxValue values[] = {zx_number(q->x), zx_number(q->y), zx_number(q->width),
                       zx_number(q->height)};
-  return zx_lua_pack(r, values, 4);
+  return zlua_pack(r, values, 4);
 }
 
 LOVE_NATIVE(quad_set_viewport) {
   (void)self;
   LoveQuad *q = love_check(args, n, 0, &love_quad_class, "setViewport");
-  q->x = love_number(args, n, 1, "setViewport");
-  q->y = love_number(args, n, 2, "setViewport");
-  q->width = love_number(args, n, 3, "setViewport");
-  q->height = love_number(args, n, 4, "setViewport");
-  q->source_width = love_optional(args, n, 5, q->source_width, "setViewport");
-  q->source_height = love_optional(args, n, 6, q->source_height, "setViewport");
+  q->x = love_number(r, args, n, 1, "setViewport");
+  q->y = love_number(r, args, n, 2, "setViewport");
+  q->width = love_number(r, args, n, 3, "setViewport");
+  q->height = love_number(r, args, n, 4, "setViewport");
+  q->source_width = love_optional(r, args, n, 5, q->source_width, "setViewport");
+  q->source_height = love_optional(r, args, n, 6, q->source_height, "setViewport");
   return love_nothing(r);
 }
 
@@ -450,7 +448,7 @@ LOVE_NATIVE(quad_get_texture_dimensions) {
   (void)self;
   LoveQuad *q = love_check(args, n, 0, &love_quad_class, "getTextureDimensions");
   ZxValue values[] = {zx_number(q->source_width), zx_number(q->source_height)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 static const LoveFunction quad_methods[] = {
@@ -468,27 +466,27 @@ LOVE_NATIVE(new_quad) {
   if (!q) {
     zx_error("out of memory");
   }
-  q->x = love_number(args, n, 0, "newQuad");
-  q->y = love_number(args, n, 1, "newQuad");
-  q->width = love_number(args, n, 2, "newQuad");
-  q->height = love_number(args, n, 3, "newQuad");
+  q->x = love_number(r, args, n, 0, "newQuad");
+  q->y = love_number(r, args, n, 1, "newQuad");
+  q->width = love_number(r, args, n, 2, "newQuad");
+  q->height = love_number(r, args, n, 3, "newQuad");
   const LoveTexture *texture = love_drawable_texture(love_argument(args, n, 4));
   if (texture) {
     q->source_width = texture->width;
     q->source_height = texture->height;
   } else {
-    q->source_width = love_number(args, n, 4, "newQuad");
-    q->source_height = love_number(args, n, 5, "newQuad");
+    q->source_width = love_number(r, args, n, 4, "newQuad");
+    q->source_height = love_number(r, args, n, 5, "newQuad");
   }
   return love_object(r, &love_quad_class, q, "Quad", quad_methods);
 }
 
 /* ImageData */
 
-static unsigned char *pixel(LoveImageData *data, const ZxValue *args, size_t n,
-                            const char *function) {
-  int x = love_image_integer(args, n, 1, function),
-      y = love_image_integer(args, n, 2, function);
+static unsigned char *pixel(ZxRuntime *r, LoveImageData *data, const ZxValue *args,
+                            size_t n, const char *function) {
+  int x = love_image_integer(r, args, n, 1, function),
+      y = love_image_integer(r, args, n, 2, function);
   if (x < 0 || y < 0 || x >= data->width || y >= data->height) {
     zx_error("Attempt to access out-of-range pixel!");
   }
@@ -498,10 +496,10 @@ static unsigned char *pixel(LoveImageData *data, const ZxValue *args, size_t n,
 LOVE_NATIVE(image_data_get_pixel) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getPixel");
-  unsigned char *p = pixel(data, args, n, "getPixel");
+  unsigned char *p = pixel(r, data, args, n, "getPixel");
   ZxValue values[] = {zx_number(p[0] / 255.0), zx_number(p[1] / 255.0),
                       zx_number(p[2] / 255.0), zx_number(p[3] / 255.0)};
-  return zx_lua_pack(r, values, 4);
+  return zlua_pack(r, values, 4);
 }
 
 static unsigned char byte_of(double value) {
@@ -510,30 +508,30 @@ static unsigned char byte_of(double value) {
 
 /* Validate before converting: a non-finite or out-of-range double cannot be
    converted to a C integer. Rectangle arithmetic below uses 64-bit values. */
-int love_image_integer(const ZxValue *args, size_t n, size_t index,
+int love_image_integer(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
                        const char *function) {
-  double value = love_number(args, n, index, function);
+  double value = love_number(r, args, n, index, function);
   if (!isfinite(value) || value < INT_MIN || value > INT_MAX) {
     zx_error("bad coordinate or dimension given to '%s'", function);
   }
   return (int)value;
 }
 
-static int image_optional_integer(const ZxValue *args, size_t n, size_t index,
-                                  int value, const char *function) {
+static int image_optional_integer(ZxRuntime *r, const ZxValue *args, size_t n,
+                                  size_t index, int value, const char *function) {
   return love_is_nil(love_argument(args, n, index))
              ? value
-             : love_image_integer(args, n, index, function);
+             : love_image_integer(r, args, n, index, function);
 }
 
 LOVE_NATIVE(image_data_set_pixel) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "setPixel");
-  unsigned char *p = pixel(data, args, n, "setPixel");
-  p[0] = byte_of(love_number(args, n, 3, "setPixel"));
-  p[1] = byte_of(love_number(args, n, 4, "setPixel"));
-  p[2] = byte_of(love_number(args, n, 5, "setPixel"));
-  p[3] = byte_of(love_optional(args, n, 6, 1, "setPixel"));
+  unsigned char *p = pixel(r, data, args, n, "setPixel");
+  p[0] = byte_of(love_number(r, args, n, 3, "setPixel"));
+  p[1] = byte_of(love_number(r, args, n, 4, "setPixel"));
+  p[2] = byte_of(love_number(r, args, n, 5, "setPixel"));
+  p[3] = byte_of(love_optional(r, args, n, 6, 1, "setPixel"));
   return love_nothing(r);
 }
 
@@ -555,7 +553,7 @@ LOVE_NATIVE(image_data_get_dimensions) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getDimensions");
   ZxValue values[] = {zx_number(data->width), zx_number(data->height)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(image_data_get_format) {
@@ -575,7 +573,7 @@ LOVE_NATIVE(image_data_get_string) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getString");
   return zx_byte_string(r, (const char *)data->pixels,
-                       (size_t)data->width * (size_t)data->height * 4);
+                        (size_t)data->width * (size_t)data->height * 4);
 }
 
 LOVE_NATIVE(image_data_clone);
@@ -587,27 +585,13 @@ LOVE_NATIVE(image_data_map_pixel) {
   if (fn.type != ZX_FUNCTION) {
     zx_error("bad argument #1 to 'mapPixel' (function expected)");
   }
-  int x = image_optional_integer(args, n, 2, 0, "mapPixel");
-  int y = image_optional_integer(args, n, 3, 0, "mapPixel");
-  int width = image_optional_integer(args, n, 4, data->width, "mapPixel");
-  int height = image_optional_integer(args, n, 5, data->height, "mapPixel");
+  int x = image_optional_integer(r, args, n, 2, 0, "mapPixel");
+  int y = image_optional_integer(r, args, n, 3, 0, "mapPixel");
+  int width = image_optional_integer(r, args, n, 4, data->width, "mapPixel");
+  int height = image_optional_integer(r, args, n, 5, data->height, "mapPixel");
   if (x < 0 || y < 0 || width <= 0 || height <= 0 || (int64_t)x + width > data->width ||
       (int64_t)y + height > data->height) {
     zx_error("Invalid rectangle dimensions");
-  }
-  ZxByteMap channels[4];
-  if ((size_t)width * height >= 256 && zx_byte_map(r, fn, 2, 4, channels, byte_of)) {
-    for (int row = y; row < y + height; row++) {
-      unsigned char *pixel = data->pixels + ((size_t)row * data->width + x) * 4;
-      for (int at = 0; at < width; at++, pixel += 4) {
-        unsigned char converted[] = {channels[0].bytes[pixel[channels[0].source]],
-                                     channels[1].bytes[pixel[channels[1].source]],
-                                     channels[2].bytes[pixel[channels[2].source]],
-                                     channels[3].bytes[pixel[channels[3].source]]};
-        memcpy(pixel, converted, sizeof converted);
-      }
-    }
-    return love_nothing(r);
   }
   for (int row = y; row < y + height; row++) {
     for (int column = x; column < x + width; column++) {
@@ -616,16 +600,16 @@ LOVE_NATIVE(image_data_map_pixel) {
       ZxValue inputs[] = {zx_number(column),       zx_number(row),
                           zx_number(p[0] / 255.0), zx_number(p[1] / 255.0),
                           zx_number(p[2] / 255.0), zx_number(p[3] / 255.0)};
-      ZxValue result = zx_lua_call(r, ZX_LUA_KEEP, fn, inputs, 6);
+      ZxValue result = zlua_call(r, ZLUA_KEEP, fn, inputs, 6);
       ZxValue channels[4];
       for (int i = 0; i < 4; i++) {
-        channels[i] = zx_lua_select(result, (uint32_t)i);
+        channels[i] = zlua_select(result, (uint32_t)i);
       }
       unsigned char converted[4];
       for (int i = 0; i < 4; i++) {
         converted[i] =
-            byte_of(i == 3 ? love_optional(channels, 4, 3, 1, "mapPixel")
-                           : love_number(channels, 4, (size_t)i, "mapPixel"));
+            byte_of(i == 3 ? love_optional(r, channels, 4, 3, 1, "mapPixel")
+                           : love_number(r, channels, 4, (size_t)i, "mapPixel"));
       }
       memcpy(p, converted, 4);
     }
@@ -637,12 +621,12 @@ LOVE_NATIVE(image_data_paste) {
   (void)self;
   LoveImageData *dst = love_check(args, n, 0, &love_image_data_class, "paste");
   LoveImageData *src = love_check(args, n, 1, &love_image_data_class, "paste");
-  int64_t dx = love_image_integer(args, n, 2, "paste");
-  int64_t dy = love_image_integer(args, n, 3, "paste");
-  int64_t sx = image_optional_integer(args, n, 4, 0, "paste");
-  int64_t sy = image_optional_integer(args, n, 5, 0, "paste");
-  int64_t width = image_optional_integer(args, n, 6, src->width, "paste");
-  int64_t height = image_optional_integer(args, n, 7, src->height, "paste");
+  int64_t dx = love_image_integer(r, args, n, 2, "paste");
+  int64_t dy = love_image_integer(r, args, n, 3, "paste");
+  int64_t sx = image_optional_integer(r, args, n, 4, 0, "paste");
+  int64_t sy = image_optional_integer(r, args, n, 5, 0, "paste");
+  int64_t width = image_optional_integer(r, args, n, 6, src->width, "paste");
+  int64_t height = image_optional_integer(r, args, n, 7, src->height, "paste");
   /* Clip corresponding source/destination coordinates without changing their
      offset. No pixels outside either image participate in the copy. */
   int64_t left = 0, top = 0, right = width, bottom = height;
@@ -723,8 +707,8 @@ LOVE_NATIVE(new_image_data) {
   int width, height;
   unsigned char *pixels;
   if (love_argument(args, n, 0).type == ZX_NUMBER) {
-    width = love_image_integer(args, n, 0, "newImageData");
-    height = love_image_integer(args, n, 1, "newImageData");
+    width = love_image_integer(r, args, n, 0, "newImageData");
+    height = love_image_integer(r, args, n, 1, "newImageData");
     if (width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4 / (size_t)height) {
       zx_error("Invalid image dimensions");
     }

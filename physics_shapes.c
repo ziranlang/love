@@ -27,7 +27,7 @@ double love_meter(ZxRuntime *r) {
 }
 
 LOVE_NATIVE(set_meter) {
-  double scale = love_number(args, n, 0, "setMeter");
+  double scale = love_number(r, args, n, 0, "setMeter");
   if (!(scale > 0) || !isfinite(scale)) {
     zx_error("Invalid physics meter");
   }
@@ -51,7 +51,7 @@ static Shape *check_shape(const ZxValue *args, size_t n) {
 
 #define SHAPE() check_shape(args, n)
 #define REQUIRE(kind) ((Shape *)love_check(args, n, 0, &classes[kind], __func__))
-#define NUM(i) love_number(args, n, i, __func__)
+#define NUM(i) love_number(r, args, n, i, __func__)
 #define POINT(i) ((Point){NUM(i) / scale, NUM((i) + 1) / scale})
 
 static ZxValue coordinates(ZxRuntime *r, Point p, double scale) {
@@ -98,7 +98,7 @@ LOVE_NATIVE(new_rectangle) {
   double scale = love_meter(r);
   Point center = n == 2 ? (Point){0, 0} : POINT(0);
   Point size = n == 2 ? POINT(0) : POINT(2);
-  double angle = love_optional(args, n, 4, 0, "newRectangleShape");
+  double angle = love_optional(r, args, n, 4, 0, "newRectangleShape");
   if (!(size.x > 0 && size.y > 0)) {
     zx_error("Invalid rectangle dimensions");
   }
@@ -120,10 +120,11 @@ LOVE_NATIVE(new_edge) {
   return wrap(r, s);
 }
 
-static double coordinate(const ZxValue *args, size_t n, ZxValue table, size_t i) {
-  ZxValue value = table.type == ZX_TABLE ? zx_table_get(table, zx_number(i + 1))
-                                         : love_argument(args, n, i);
-  double x = love_number(&value, 1, 0, "shape vertex");
+static double coordinate(ZxRuntime *r, const ZxValue *args, size_t n, ZxValue table,
+                         size_t i) {
+  ZxValue value = zlua_is_table(table) ? zlua_table_get(table, zx_number(i + 1))
+                                       : love_argument(args, n, i);
+  double x = love_number(r, &value, 1, 0, "shape vertex");
   if (!isfinite(x)) {
     zx_error("Invalid vertex");
   }
@@ -133,7 +134,7 @@ static double coordinate(const ZxValue *args, size_t n, ZxValue table, size_t i)
 static ZxValue vertices(ZxRuntime *r, const ZxValue *args, size_t n, ZpKind kind,
                         int loop) {
   ZxValue table = love_argument(args, n, 0);
-  size_t length = table.type == ZX_TABLE ? zx_table_length(table) : n;
+  size_t length = zlua_is_table(table) ? zlua_table_length(table) : n;
   size_t count = length / 2;
   if (length % 2 || count < 2 || ((loop || kind == POLYGON) && count < 3) ||
       (kind == POLYGON && count > 8)) {
@@ -141,12 +142,12 @@ static ZxValue vertices(ZxRuntime *r, const ZxValue *args, size_t n, ZpKind kind
   }
   double scale = love_meter(r);
   for (size_t i = 0; i < length; i++) {
-    coordinate(args, n, table, i);
+    coordinate(r, args, n, table, i);
   }
   Shape *s = allocate(kind, count + loop);
   for (size_t i = 0; i < count; i++) {
-    s->points[i] = (Point){coordinate(args, n, table, i * 2) / scale,
-                           coordinate(args, n, table, i * 2 + 1) / scale};
+    s->points[i] = (Point){coordinate(r, args, n, table, i * 2) / scale,
+                           coordinate(r, args, n, table, i * 2 + 1) / scale};
   }
   if (kind == POLYGON) {
     s->count = zp_hull(s->points, count);
@@ -300,7 +301,7 @@ ZxValue love_bounds(ZxRuntime *r, ZpBounds box) {
 LOVE_NATIVE(bounds) {
   Shape *s = SHAPE();
   double scale = love_meter(r);
-  size_t child = index_of(love_optional(args, n, 4, 1, "computeAABB"), children(s));
+  size_t child = index_of(love_optional(r, args, n, 4, 1, "computeAABB"), children(s));
   return love_bounds(r, zp_bounds(s, (ZpPose){POINT(1), NUM(3)}, child));
 }
 
@@ -318,7 +319,7 @@ LOVE_NATIVE(mass) {
 LOVE_NATIVE(ray_cast) {
   Shape *s = SHAPE();
   double scale = love_meter(r), fraction = NUM(5);
-  size_t child = index_of(love_optional(args, n, 9, 1, "rayCast"), children(s));
+  size_t child = index_of(love_optional(r, args, n, 9, 1, "rayCast"), children(s));
   Point normal;
   if (!zp_ray(s, (ZpPose){POINT(6), NUM(8)}, child, POINT(1), POINT(3), &fraction,
               &normal)) {

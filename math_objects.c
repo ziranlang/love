@@ -41,17 +41,17 @@ static ZxValue transform_value(ZxRuntime *r, const double matrix[16]) {
                      transform_methods);
 }
 
-static void transformation_args(double matrix[16], const ZxValue *args, size_t n,
-                                size_t offset, const char *function) {
-  double x = love_optional(args, n, offset, 0, function);
-  double y = love_optional(args, n, offset + 1, 0, function);
-  double angle = love_optional(args, n, offset + 2, 0, function);
-  double sx = love_optional(args, n, offset + 3, 1, function);
-  double sy = love_optional(args, n, offset + 4, sx, function);
-  double ox = love_optional(args, n, offset + 5, 0, function);
-  double oy = love_optional(args, n, offset + 6, 0, function);
-  double kx = love_optional(args, n, offset + 7, 0, function);
-  double ky = love_optional(args, n, offset + 8, 0, function);
+static void transformation_args(ZxRuntime *r, double matrix[16], const ZxValue *args,
+                                size_t n, size_t offset, const char *function) {
+  double x = love_optional(r, args, n, offset, 0, function);
+  double y = love_optional(r, args, n, offset + 1, 0, function);
+  double angle = love_optional(r, args, n, offset + 2, 0, function);
+  double sx = love_optional(r, args, n, offset + 3, 1, function);
+  double sy = love_optional(r, args, n, offset + 4, sx, function);
+  double ox = love_optional(r, args, n, offset + 5, 0, function);
+  double oy = love_optional(r, args, n, offset + 6, 0, function);
+  double kx = love_optional(r, args, n, offset + 7, 0, function);
+  double ky = love_optional(r, args, n, offset + 8, 0, function);
   zx_math_matrix_transform(matrix, x, y, angle, sx, sy, ox, oy, kx, ky);
 }
 
@@ -60,9 +60,9 @@ LOVE_NATIVE(new_transform) {
   if (love_is_nil(love_argument(args, n, 0))) {
     zx_math_matrix_identity(matrix);
   } else {
-    love_number(args, n, 0, "newTransform");
-    love_number(args, n, 1, "newTransform");
-    transformation_args(matrix, args, n, 0, "newTransform");
+    love_number(r, args, n, 0, "newTransform");
+    love_number(r, args, n, 1, "newTransform");
+    transformation_args(r, matrix, args, n, 0, "newTransform");
   }
   return transform_value(r, matrix);
 }
@@ -116,7 +116,7 @@ LOVE_NATIVE(transform_set_transformation) {
   LoveTransform *transform =
       love_check(args, n, 0, &transform_class, "setTransformation");
   double matrix[16];
-  transformation_args(matrix, args, n, 1, "setTransformation");
+  transformation_args(r, matrix, args, n, 1, "setTransformation");
   memcpy(transform->matrix, matrix, sizeof matrix);
   return args[0];
 }
@@ -125,8 +125,8 @@ LOVE_NATIVE(transform_translate) {
   LoveTransform *transform = love_check(args, n, 0, &transform_class, "translate");
   double matrix[16];
   zx_math_matrix_identity(matrix);
-  matrix[3] = love_number(args, n, 1, "translate");
-  matrix[7] = love_number(args, n, 2, "translate");
+  matrix[3] = love_number(r, args, n, 1, "translate");
+  matrix[7] = love_number(r, args, n, 2, "translate");
   zx_math_matrix_multiply(transform->matrix, transform->matrix, matrix);
   return args[0];
 }
@@ -134,8 +134,8 @@ LOVE_NATIVE(transform_translate) {
 LOVE_NATIVE(transform_rotate) {
   LoveTransform *transform = love_check(args, n, 0, &transform_class, "rotate");
   double matrix[16];
-  zx_math_matrix_transform(matrix, 0, 0, love_number(args, n, 1, "rotate"), 1, 1, 0, 0,
-                           0, 0);
+  zx_math_matrix_transform(matrix, 0, 0, love_number(r, args, n, 1, "rotate"), 1, 1, 0,
+                           0, 0, 0);
   zx_math_matrix_multiply(transform->matrix, transform->matrix, matrix);
   return args[0];
 }
@@ -144,8 +144,8 @@ LOVE_NATIVE(transform_scale) {
   LoveTransform *transform = love_check(args, n, 0, &transform_class, "scale");
   double matrix[16];
   zx_math_matrix_identity(matrix);
-  matrix[0] = love_number(args, n, 1, "scale");
-  matrix[5] = love_optional(args, n, 2, matrix[0], "scale");
+  matrix[0] = love_number(r, args, n, 1, "scale");
+  matrix[5] = love_optional(r, args, n, 2, matrix[0], "scale");
   zx_math_matrix_multiply(transform->matrix, transform->matrix, matrix);
   return args[0];
 }
@@ -154,8 +154,8 @@ LOVE_NATIVE(transform_shear) {
   LoveTransform *transform = love_check(args, n, 0, &transform_class, "shear");
   double matrix[16];
   zx_math_matrix_identity(matrix);
-  matrix[1] = love_number(args, n, 1, "shear");
-  matrix[4] = love_number(args, n, 2, "shear");
+  matrix[1] = love_number(r, args, n, 1, "shear");
+  matrix[4] = love_number(r, args, n, 2, "shear");
   zx_math_matrix_multiply(transform->matrix, transform->matrix, matrix);
   return args[0];
 }
@@ -185,19 +185,20 @@ LOVE_NATIVE(transform_set_matrix) {
   }
   ZxValue table = love_argument(args, n, offset);
   int nested =
-      table.type == ZX_TABLE && zx_table_get(table, zx_number(1)).type == ZX_TABLE;
+      zlua_is_table(table) && zlua_is_table(zlua_table_get(table, zx_number(1)));
   double matrix[16];
   for (size_t i = 0; i < 16; i++) {
     ZxValue value;
-    if (table.type == ZX_TABLE) {
-      value = nested ? zx_table_get(zx_table_get(table, zx_number((double)(i / 4) + 1)),
-                                    zx_number((double)(i % 4) + 1))
-                     : zx_table_get(table, zx_number((double)i + 1));
+    if (zlua_is_table(table)) {
+      value =
+          nested ? zlua_table_get(zlua_table_get(table, zx_number((double)(i / 4) + 1)),
+                                  zx_number((double)(i % 4) + 1))
+                 : zlua_table_get(table, zx_number((double)i + 1));
     } else {
       value = love_argument(args, n, offset + i);
     }
     double number;
-    if (!zx_lua_tonumber(value, &number)) {
+    if (!zlua_tonumber(r, value, &number)) {
       zx_error("setMatrix requires sixteen numbers");
     }
     matrix[column ? (i % 4) * 4 + i / 4 : i] = number;
@@ -210,8 +211,8 @@ static ZxValue transform_point_value(ZxRuntime *r, const ZxValue *args, size_t n
                                      int inverse) {
   const char *function = inverse ? "inverseTransformPoint" : "transformPoint";
   LoveTransform *transform = love_check(args, n, 0, &transform_class, function);
-  double x = love_number(args, n, 1, function);
-  double y = love_number(args, n, 2, function);
+  double x = love_number(r, args, n, 1, function);
+  double y = love_number(r, args, n, 2, function);
   double matrix[16], out_x, out_y;
   const double *m = transform->matrix;
   if (inverse) {
@@ -255,13 +256,13 @@ static ZxMathPoint *bezier_allocate(size_t count) {
   return points;
 }
 
-static double bezier_coordinate(const ZxValue *args, size_t n, ZxValue table,
-                                size_t index) {
-  if (table.type != ZX_TABLE) {
-    return love_number(args, n, index, "newBezierCurve");
+static double bezier_coordinate(ZxRuntime *r, const ZxValue *args, size_t n,
+                                ZxValue table, size_t index) {
+  if (!zlua_is_table(table)) {
+    return love_number(r, args, n, index, "newBezierCurve");
   }
   double value;
-  if (!zx_lua_tonumber(zx_table_get(table, zx_number((double)index + 1)), &value)) {
+  if (!zlua_tonumber(r, zlua_table_get(table, zx_number((double)index + 1)), &value)) {
     zx_error("newBezierCurve requires numeric coordinates");
   }
   return value;
@@ -269,18 +270,18 @@ static double bezier_coordinate(const ZxValue *args, size_t n, ZxValue table,
 
 LOVE_NATIVE(new_bezier) {
   ZxValue table = love_argument(args, n, 0);
-  size_t coordinates = table.type == ZX_TABLE ? zx_table_length(table) : n;
+  size_t coordinates = zlua_is_table(table) ? zlua_table_length(table) : n;
   if (coordinates % 2) {
     zx_error("newBezierCurve requires coordinate pairs");
   }
   for (size_t i = 0; i < coordinates; i++) {
-    bezier_coordinate(args, n, table, i);
+    bezier_coordinate(r, args, n, table, i);
   }
   size_t count = coordinates / 2;
   ZxMathPoint *points = bezier_allocate(count);
   for (size_t i = 0; i < count; i++) {
-    points[i].x = bezier_coordinate(args, n, table, i * 2);
-    points[i].y = bezier_coordinate(args, n, table, i * 2 + 1);
+    points[i].x = bezier_coordinate(r, args, n, table, i * 2);
+    points[i].y = bezier_coordinate(r, args, n, table, i * 2 + 1);
   }
   return bezier_value(r, points, count);
 }
@@ -324,7 +325,7 @@ LOVE_NATIVE(bezier_degree) {
 
 LOVE_NATIVE(bezier_get_point) {
   LoveBezier *curve = love_check(args, n, 0, &bezier_class, "getControlPoint");
-  size_t index = bezier_index(curve, love_number(args, n, 1, "getControlPoint"), 0);
+  size_t index = bezier_index(curve, love_number(r, args, n, 1, "getControlPoint"), 0);
   ZxValue values[] = {zx_number(curve->points[index].x),
                       zx_number(curve->points[index].y)};
   return love_values(r, values, 2);
@@ -332,19 +333,19 @@ LOVE_NATIVE(bezier_get_point) {
 
 LOVE_NATIVE(bezier_set_point) {
   LoveBezier *curve = love_check(args, n, 0, &bezier_class, "setControlPoint");
-  size_t index = bezier_index(curve, love_number(args, n, 1, "setControlPoint"), 0);
-  double x = love_number(args, n, 2, "setControlPoint");
-  double y = love_number(args, n, 3, "setControlPoint");
+  size_t index = bezier_index(curve, love_number(r, args, n, 1, "setControlPoint"), 0);
+  double x = love_number(r, args, n, 2, "setControlPoint");
+  double y = love_number(r, args, n, 3, "setControlPoint");
   curve->points[index] = (ZxMathPoint){x, y};
   return love_nothing(r);
 }
 
 LOVE_NATIVE(bezier_insert_point) {
   LoveBezier *curve = love_check(args, n, 0, &bezier_class, "insertControlPoint");
-  double x = love_number(args, n, 1, "insertControlPoint");
-  double y = love_number(args, n, 2, "insertControlPoint");
+  double x = love_number(r, args, n, 1, "insertControlPoint");
+  double y = love_number(r, args, n, 2, "insertControlPoint");
   size_t index =
-      bezier_index(curve, love_optional(args, n, 3, -1, "insertControlPoint"), 1);
+      bezier_index(curve, love_optional(r, args, n, 3, -1, "insertControlPoint"), 1);
   if (curve->count == SIZE_MAX / sizeof *curve->points) {
     zx_error("too many control points");
   }
@@ -361,7 +362,8 @@ LOVE_NATIVE(bezier_insert_point) {
 
 LOVE_NATIVE(bezier_remove_point) {
   LoveBezier *curve = love_check(args, n, 0, &bezier_class, "removeControlPoint");
-  size_t index = bezier_index(curve, love_number(args, n, 1, "removeControlPoint"), 0);
+  size_t index =
+      bezier_index(curve, love_number(r, args, n, 1, "removeControlPoint"), 0);
   memmove(curve->points + index, curve->points + index + 1,
           (curve->count - index - 1) * sizeof *curve->points);
   curve->count--;
@@ -374,10 +376,10 @@ static ZxValue bezier_transform(ZxRuntime *r, const ZxValue *args, size_t n,
                          : operation == 1 ? "rotate"
                                           : "scale";
   LoveBezier *curve = love_check(args, n, 0, &bezier_class, function);
-  double first = love_number(args, n, 1, function);
-  double second = operation == 0 ? love_number(args, n, 2, function) : 0;
-  double ox = operation ? love_optional(args, n, 2, 0, function) : 0;
-  double oy = operation ? love_optional(args, n, 3, 0, function) : 0;
+  double first = love_number(r, args, n, 1, function);
+  double second = operation == 0 ? love_number(r, args, n, 2, function) : 0;
+  double ox = operation ? love_optional(r, args, n, 2, 0, function) : 0;
+  double oy = operation ? love_optional(r, args, n, 3, 0, function) : 0;
   double matrix[16];
   zx_math_matrix_transform(matrix, operation ? ox : first, operation ? oy : second,
                            operation == 1 ? first : 0, operation == 2 ? first : 1,
@@ -403,7 +405,7 @@ LOVE_NATIVE(bezier_scale) {
 
 LOVE_NATIVE(bezier_evaluate) {
   LoveBezier *curve = love_check(args, n, 0, &bezier_class, "evaluate");
-  double t = love_number(args, n, 1, "evaluate");
+  double t = love_number(r, args, n, 1, "evaluate");
   if (curve->count < 2 || !isfinite(t) || t < 0 || t > 1) {
     zx_error("evaluate requires at least two control points and a parameter between "
              "zero and one");
@@ -428,8 +430,8 @@ LOVE_NATIVE(bezier_derivative) {
 
 LOVE_NATIVE(bezier_segment) {
   LoveBezier *curve = love_check(args, n, 0, &bezier_class, "getSegment");
-  double start = love_number(args, n, 1, "getSegment");
-  double end = love_number(args, n, 2, "getSegment");
+  double start = love_number(r, args, n, 1, "getSegment");
+  double end = love_number(r, args, n, 2, "getSegment");
   if (!curve->count || !isfinite(start) || !isfinite(end) || start < 0 || end > 1 ||
       start >= end) {
     zx_error("getSegment requires zero <= start < end <= one and control points");
@@ -446,9 +448,9 @@ static ZxValue bezier_render_value(ZxRuntime *r, const ZxValue *args, size_t n,
                                    int segment) {
   const char *function = segment ? "renderSegment" : "render";
   LoveBezier *curve = love_check(args, n, 0, &bezier_class, function);
-  double start = segment ? love_number(args, n, 1, function) : 0;
-  double end = segment ? love_number(args, n, 2, function) : 1;
-  double accuracy = love_optional(args, n, segment ? 3 : 1, 5, function);
+  double start = segment ? love_number(r, args, n, 1, function) : 0;
+  double end = segment ? love_number(r, args, n, 2, function) : 1;
+  double accuracy = love_optional(r, args, n, segment ? 3 : 1, 5, function);
   if (curve->count < 2 || !isfinite(accuracy) || !isfinite(start) || !isfinite(end) ||
       start < 0 || start > 1 || end < 0 || end > 1 || accuracy >= sizeof(size_t) * 8) {
     zx_error("invalid curve render parameters");
@@ -467,14 +469,14 @@ static ZxValue bezier_render_value(ZxRuntime *r, const ZxValue *args, size_t n,
     finish = (size_t)(end * count + 0.5);
   }
   /* LÖVE 11.5 returns the complete polygon for decreasing intervals. */
-  ZxValue table = zx_table(r, (finish - begin) * 2, 0);
+  ZxValue table = zlua_table(r, (finish - begin) * 2, 0);
   ZxRoots roots = {r->roots, &table, 1};
   r->roots = &roots;
   for (size_t i = begin; i < finish; i++) {
-    zx_table_set(r, table, zx_number((double)(i - begin) * 2 + 1),
-                 zx_number(points[i].x));
-    zx_table_set(r, table, zx_number((double)(i - begin) * 2 + 2),
-                 zx_number(points[i].y));
+    zlua_table_set(r, table, zx_number((double)(i - begin) * 2 + 1),
+                   zx_number(points[i].x));
+    zlua_table_set(r, table, zx_number((double)(i - begin) * 2 + 2),
+                   zx_number(points[i].y));
   }
   r->roots = roots.parent;
   free(points);

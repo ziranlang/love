@@ -1,5 +1,4 @@
 #include "controller.h"
-#include "zx/lua_ops.h"
 #if defined(__EMSCRIPTEN__) || (defined(__linux__) && !defined(__ANDROID__))
 #define LOVE_HARDWARE_PADS
 #endif
@@ -31,8 +30,8 @@ static const LoveFunction joystick_methods[];
 
 static ZxValue devices(ZxRuntime *r) {
   ZxValue list = love_registry(r, "pad.devices");
-  if (list.type != ZX_TABLE) {
-    list = zx_table(r, 4, 0);
+  if (!zlua_is_table(list)) {
+    list = zlua_table(r, 4, 0);
     love_set_registry(r, "pad.devices", list);
   }
   return list;
@@ -45,7 +44,7 @@ static ZxValue connect_pad(ZxRuntime *r, Joystick *j) {
   }
   ZxValue list = devices(r),
           value = love_object(r, &joystick_class, j, "Joystick", joystick_methods);
-  zx_table_set(r, list, zx_number(zx_table_length(list) + 1), value);
+  zlua_table_set(r, list, zx_number(zlua_table_length(list) + 1), value);
   love_event_push(r, "joystickadded", &value, 1);
   return value;
 }
@@ -141,8 +140,8 @@ static int vibrate(ZxRuntime *r, Joystick *j, double left, double right,
   p->high = right;
   p->expires = duration > 0 ? love_time() + duration : 0;
   if (p->software) {
-    zx_lua_call(r, 0, j->haptics,
-                (ZxValue[]){zx_number(left), zx_number(right), zx_number(duration)}, 3);
+    zlua_call(r, 0, j->haptics,
+              (ZxValue[]){zx_number(left), zx_number(right), zx_number(duration)}, 3);
   }
   return 1;
 }
@@ -155,12 +154,12 @@ static void expire(ZxRuntime *r, Joystick *j) {
 
 void love_gamepad_step(ZxRuntime *r) {
   ZxValue list = devices(r);
-  size_t count = zx_table_length(list), keep = 0;
+  size_t count = zlua_table_length(list), keep = 0;
 #ifdef LOVE_HARDWARE_PADS
   int total = zx_controller_count();
 #endif
   for (size_t i = 1; i <= count; i++) {
-    ZxValue v = zx_table_get(list, zx_number(i));
+    ZxValue v = zlua_table_get(list, zx_number(i));
     Joystick *j = zx_userdata_data(v, &joystick_class);
     if (!j) {
       continue;
@@ -183,11 +182,11 @@ void love_gamepad_step(ZxRuntime *r) {
     expire(r, j);
     keep++;
     if (keep != i) {
-      zx_table_set(r, list, zx_number(keep), v);
+      zlua_table_set(r, list, zx_number(keep), v);
     }
   }
   for (size_t i = keep + 1; i <= count; i++) {
-    zx_table_set(r, list, zx_number(i), zx_void());
+    zlua_table_set(r, list, zx_number(i), zx_void());
   }
 #ifdef LOVE_HARDWARE_PADS
   for (int i = 0; i < total; i++) {
@@ -197,7 +196,8 @@ void love_gamepad_step(ZxRuntime *r) {
     }
     int found = 0;
     for (size_t k = 1; k <= keep; k++) {
-      Joystick *j = zx_userdata_data(zx_table_get(list, zx_number(k)), &joystick_class);
+      Joystick *j =
+          zx_userdata_data(zlua_table_get(list, zx_number(k)), &joystick_class);
       if (!j->pad.software && j->pad.instance == instance) {
         found = 1;
         break;
@@ -222,16 +222,16 @@ void love_gamepad_step(ZxRuntime *r) {
 
 LOVE_NATIVE(pads_count) {
   love_gamepad_step(r);
-  return zx_number(zx_table_length(devices(r)));
+  return zx_number(zlua_table_length(devices(r)));
 }
 
 LOVE_NATIVE(pads_list) {
   love_gamepad_step(r);
   ZxValue list = devices(r);
-  size_t count = zx_table_length(list);
-  ZxValue result = zx_table(r, count, 0);
+  size_t count = zlua_table_length(list);
+  ZxValue result = zlua_table(r, count, 0);
   for (size_t i = 1; i <= count; i++) {
-    zx_table_set(r, result, zx_number(i), zx_table_get(list, zx_number(i)));
+    zlua_table_set(r, result, zx_number(i), zlua_table_get(list, zx_number(i)));
   }
   return result;
 }
@@ -286,28 +286,29 @@ LOVE_NATIVE(joy_axes) {
   return love_values(r, out, p->axes);
 }
 
-static unsigned input_index(const ZxValue *args, size_t n, size_t at, unsigned limit) {
-  double value = love_number(args, n, at, "joystick");
+static unsigned input_index(ZxRuntime *r, const ZxValue *args, size_t n, size_t at,
+                            unsigned limit) {
+  double value = love_number(r, args, n, at, "joystick");
   return value >= 1 && value <= limit && floor(value) == value ? (unsigned)value - 1
                                                                : limit;
 }
 
 LOVE_NATIVE(joy_axis) {
   ZxController *p = PAD;
-  unsigned index = input_index(args, n, 1, p->axes);
+  unsigned index = input_index(r, args, n, 1, p->axes);
   return zx_number(index < p->axes ? p->state.axes[index] : 0);
 }
 
 LOVE_NATIVE(joy_hat) {
   ZxController *p = PAD;
-  unsigned i = input_index(args, n, 1, p->hats);
+  unsigned i = input_index(r, args, n, 1, p->hats);
   return love_text(r, i < p->hats ? zx_pad_direction(p->state.hats[i]) : "");
 }
 
 LOVE_NATIVE(joy_down) {
   ZxController *p = PAD;
   for (size_t k = 1; k < n; k++) {
-    unsigned i = input_index(args, n, k, p->buttons);
+    unsigned i = input_index(r, args, n, k, p->buttons);
     if (i < p->buttons && p->state.buttons[i]) {
       return zx_boolean(1);
     }
@@ -371,9 +372,10 @@ LOVE_NATIVE(joy_haptic) {
 
 LOVE_NATIVE(joy_set_vibration) {
   Joystick *j = JOY;
-  double left = love_optional(args, n, 1, 0, "setVibration");
-  return zx_boolean(vibrate(r, j, left, love_optional(args, n, 2, left, "setVibration"),
-                            love_optional(args, n, 3, -1, "setVibration")));
+  double left = love_optional(r, args, n, 1, 0, "setVibration");
+  return zx_boolean(vibrate(r, j, left,
+                            love_optional(r, args, n, 2, left, "setVibration"),
+                            love_optional(r, args, n, 3, -1, "setVibration")));
 }
 
 LOVE_NATIVE(joy_vibration) {
@@ -387,7 +389,7 @@ LOVE_NATIVE(new_virtual) {
   ZxPadMapping key = mapping_key(r, args, n);
   unsigned sizes[6] = {64, 256, 16, 65535, 65535, 65535};
   for (unsigned i = 0; i < 6; i++) {
-    double v = love_optional(args, n, 2 + i, 0, "newVirtualJoystick");
+    double v = love_optional(r, args, n, 2 + i, 0, "newVirtualJoystick");
     if (!(v >= 0 && v <= sizes[i] && v == floor(v))) {
       zx_error("Invalid joystick descriptor");
     }
@@ -434,7 +436,7 @@ LOVE_NATIVE(virtual_input) {
                    : type == ZX_PAD_BUTTON ? p->buttons
                    : type == ZX_PAD_HAT    ? p->hats
                                            : 0;
-  unsigned i = input_index(args, n, 2, limit);
+  unsigned i = input_index(r, args, n, 2, limit);
   if (i == limit) {
     zx_error("Unknown input");
   }
@@ -448,13 +450,13 @@ LOVE_NATIVE(virtual_input) {
     }
     p->state.hats[i] = hat;
   } else if (type == ZX_PAD_AXIS) {
-    double axis = love_number(args, n, 3, "setVirtualInput");
+    double axis = love_number(r, args, n, 3, "setVirtualInput");
     if (!(axis >= -1 && axis <= 1)) {
       zx_error("Axis outside range");
     }
     p->state.axes[i] = axis;
   } else {
-    p->state.buttons[i] = zx_lua_truth(love_argument(args, n, 3));
+    p->state.buttons[i] = zlua_truth(love_argument(args, n, 3));
   }
   transitions(r, args[0], p, &old);
   return love_nothing(r);

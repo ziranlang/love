@@ -140,14 +140,14 @@ LOVE_NATIVE(get_preferred_locales) {
   (void)self;
   (void)args;
   (void)n;
-  ZxValue locales = zx_table(r, 1, 0);
+  ZxValue locales = zlua_table(r, 1, 0);
 #ifdef __EMSCRIPTEN__
   for (int i = 0;; i++) {
     char *locale = browser_locale(i);
     if (!locale) {
       break;
     }
-    zx_table_set(r, locales, zx_number(i + 1), love_text(r, locale));
+    zlua_table_set(r, locales, zx_number(i + 1), love_text(r, locale));
     free(locale);
   }
 #elif defined(_WIN32)
@@ -160,7 +160,7 @@ LOVE_NATIVE(get_preferred_locales) {
       for (ULONG i = 0; i < count && *at; i++, at += wcslen(at) + 1) {
         char *locale = zx_windows_utf8(at);
         if (locale) {
-          zx_table_set(r, locales, zx_number(i + 1), love_text(r, locale));
+          zlua_table_set(r, locales, zx_number(i + 1), love_text(r, locale));
           free(locale);
         }
       }
@@ -184,7 +184,7 @@ LOVE_NATIVE(get_preferred_locales) {
         *c = '-';
       }
     }
-    zx_table_set(r, locales, zx_number(1), love_text(r, locale));
+    zlua_table_set(r, locales, zx_number(1), love_text(r, locale));
   }
 #endif
   return locales;
@@ -302,7 +302,7 @@ LOVE_NATIVE(get_power_info) {
                       reading.seconds < 0 || state != ZX_POWER_BATTERY
                           ? zx_void()
                           : zx_number(floor(reading.seconds))};
-  return zx_lua_pack(r, values, 3);
+  return zlua_pack(r, values, 3);
 }
 
 LOVE_NATIVE(has_background_music) {
@@ -311,7 +311,7 @@ LOVE_NATIVE(has_background_music) {
 
 LOVE_NATIVE(vibrate) {
   (void)self;
-  double seconds = love_optional(args, n, 0, 0.5, "vibrate");
+  double seconds = love_optional(r, args, n, 0, 0.5, "vibrate");
   if (!isfinite(seconds) || seconds < 0) {
     zx_error("Invalid vibration duration");
   }

@@ -64,8 +64,8 @@ static ZxValue bitmap_result(ZxRuntime *r, ZrBitmapFont bitmap, int loaded,
 
 static ZxValue load_strip(ZxRuntime *r, const ZxValue *args, size_t n, int raster) {
   love_boot(r);
-  double spacing = love_optional(args, n, 2, 0, "image font");
-  double scale = love_optional(args, n, 3, 1, "image font");
+  double spacing = love_optional(r, args, n, 2, 0, "image font");
+  double scale = love_optional(r, args, n, 3, 1, "image font");
   if (!(spacing >= -65536 && spacing <= 65536)) {
     zx_error("Invalid glyph spacing");
   }
@@ -100,14 +100,14 @@ LOVE_NATIVE(new_image_raster) {
 
 LOVE_NATIVE(new_bm_raster) {
   love_boot(r);
-  double scale = love_optional(args, n, 2, 1, "BMFont");
+  double scale = love_optional(r, args, n, 2, 1, "BMFont");
   ZxValue source = love_argument(args, n, 0), images = love_argument(args, n, 1);
   size_t size;
   char *text = (char *)font_input(r, source, &size);
   if (!text) {
     zx_error("Cannot read BMFont descriptor");
   }
-  size_t count = images.type == ZX_TABLE ? zx_table_length(images) : 1;
+  size_t count = zlua_is_table(images) ? zlua_table_length(images) : 1;
   if (!count || count > 256) {
     free(text);
     zx_error("Invalid BMFont page count");
@@ -161,7 +161,7 @@ LOVE_NATIVE(new_bm_raster) {
   } else {
     for (size_t i = 0; i < count; i++) {
       pages[i] = font_page(
-          r, images.type == ZX_TABLE ? zx_table_get(images, zx_number(i + 1)) : images,
+          r, zlua_is_table(images) ? zlua_table_get(images, zx_number(i + 1)) : images,
           &owned[i]);
     }
   }

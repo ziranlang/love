@@ -1,5 +1,4 @@
 #include "love.h"
-#include "zx/lua_ops.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -28,12 +27,12 @@ static void defaults(LoveSettings *s) {
 static int integer_field(ZxRuntime *r, ZxValue table, const char *key, int fallback) {
   double number;
   ZxValue value = love_field(r, table, key);
-  return zx_lua_tonumber(value, &number) ? (int)number : fallback;
+  return zlua_tonumber(r, value, &number) ? (int)number : fallback;
 }
 
 static int boolean_field(ZxRuntime *r, ZxValue table, const char *key, int fallback) {
   ZxValue value = love_field(r, table, key);
-  return love_is_nil(value) ? fallback : zx_lua_truth(value);
+  return love_is_nil(value) ? fallback : zlua_truth(value);
 }
 
 static void text_field(ZxRuntime *r, ZxValue table, const char *key, char *out,
@@ -56,32 +55,32 @@ void love_settings_from_conf(ZxRuntime *r, LoveSettings *s) {
   if (conf.type != ZX_FUNCTION) {
     return;
   }
-  ZxValue t = zx_table(r, 0, 16), window = zx_table(r, 0, 16),
-          modules = zx_table(r, 0, 16), audio = zx_table(r, 0, 4);
+  ZxValue t = zlua_table(r, 0, 16), window = zlua_table(r, 0, 16),
+          modules = zlua_table(r, 0, 16), audio = zlua_table(r, 0, 4);
   ZxValue all[] = {t, window, modules, audio};
   ZxRoots roots = {r->roots, all, 4};
   r->roots = &roots;
-  zx_table_set(r, t, love_text(r, "window"), window);
-  zx_table_set(r, t, love_text(r, "modules"), modules);
-  zx_table_set(r, t, love_text(r, "audio"), audio);
-  zx_table_set(r, t, love_text(r, "version"), love_text(r, "11.5"));
-  zx_table_set(r, t, love_text(r, "console"), zx_boolean(0));
-  zx_table_set(r, window, love_text(r, "title"), love_text(r, s->title));
-  zx_table_set(r, window, love_text(r, "width"), zx_number(s->width));
-  zx_table_set(r, window, love_text(r, "height"), zx_number(s->height));
-  zx_table_set(r, window, love_text(r, "resizable"), zx_boolean(0));
-  zx_table_set(r, window, love_text(r, "vsync"), zx_number(1));
-  zx_table_set(r, window, love_text(r, "msaa"), zx_number(0));
-  zx_table_set(r, window, love_text(r, "minwidth"), zx_number(1));
-  zx_table_set(r, window, love_text(r, "minheight"), zx_number(1));
+  zlua_table_set(r, t, love_text(r, "window"), window);
+  zlua_table_set(r, t, love_text(r, "modules"), modules);
+  zlua_table_set(r, t, love_text(r, "audio"), audio);
+  zlua_table_set(r, t, love_text(r, "version"), love_text(r, "11.5"));
+  zlua_table_set(r, t, love_text(r, "console"), zx_boolean(0));
+  zlua_table_set(r, window, love_text(r, "title"), love_text(r, s->title));
+  zlua_table_set(r, window, love_text(r, "width"), zx_number(s->width));
+  zlua_table_set(r, window, love_text(r, "height"), zx_number(s->height));
+  zlua_table_set(r, window, love_text(r, "resizable"), zx_boolean(0));
+  zlua_table_set(r, window, love_text(r, "vsync"), zx_number(1));
+  zlua_table_set(r, window, love_text(r, "msaa"), zx_number(0));
+  zlua_table_set(r, window, love_text(r, "minwidth"), zx_number(1));
+  zlua_table_set(r, window, love_text(r, "minheight"), zx_number(1));
   static const char *const names[] = {
       "audio",    "data",  "event", "font",    "graphics", "image",  "joystick",
       "keyboard", "math",  "mouse", "physics", "sound",    "system", "thread",
       "timer",    "touch", "video", "window",  NULL};
   for (int i = 0; names[i]; i++) {
-    zx_table_set(r, modules, love_text(r, names[i]), zx_boolean(1));
+    zlua_table_set(r, modules, love_text(r, names[i]), zx_boolean(1));
   }
-  zx_lua_call(r, 0, conf, &t, 1);
+  zlua_call(r, 0, conf, &t, 1);
   text_field(r, t, "identity", s->identity, sizeof s->identity);
   s->exclusive_save = boolean_field(r, t, "exclusiveSave", 0);
   text_field(r, window, "title", s->title, sizeof s->title);
@@ -109,10 +108,10 @@ void love_boot(ZxRuntime *r) {
   }
 #endif
   ZxValue love = love_table(r);
-  if (love.type == ZX_TABLE) {
-    ZxValue run = zx_table_get(love, love_text(r, "run"));
-    love_settings.default_loop = run.type == ZX_FUNCTION &&
-                                 zx_lua_raw_equal(run, love_registry(r, "default_run"));
+  if (zlua_is_table(love)) {
+    ZxValue run = zlua_table_get(love, love_text(r, "run"));
+    love_settings.default_loop =
+        run.type == ZX_FUNCTION && zlua_raw_equal(run, love_registry(r, "default_run"));
   }
   if (!love_window_open(&love_settings)) {
     zx_error("love: could not open a window (is a display available?)");
@@ -126,7 +125,7 @@ void love_boot(ZxRuntime *r) {
 static int quit_confirmed(ZxRuntime *r) {
   int called;
   ZxValue result = love_call(r, "quit", NULL, 0, &called);
-  return !(called && zx_lua_truth(result));
+  return !(called && zlua_truth(result));
 }
 
 /* LÖVE 11.5's public handlers have fixed signatures, including nil arguments.
@@ -175,13 +174,12 @@ LOVE_NATIVE(event_handler) {
     return love_nothing(r);
   }
   ZxValue fn = love_field(r, love_table(r), name);
-  if (zx_lua_truth(fn)) {
+  if (zlua_truth(fn)) {
     ZxValue values[6];
     for (size_t i = 0; i < callbacks[index].arguments; i++) {
       values[i] = love_argument(args, n, i);
     }
-    ZxValue result =
-        zx_lua_call(r, ZX_LUA_KEEP, fn, values, callbacks[index].arguments);
+    ZxValue result = zlua_call(r, ZLUA_KEEP, fn, values, callbacks[index].arguments);
     if (strcmp(name, "lowmemory")) {
       return result;
     }
@@ -195,20 +193,20 @@ LOVE_NATIVE(event_handler) {
 
 LOVE_NATIVE(unknown_event) {
   ZxValue parts[] = {love_text(r, "Unknown event: "), love_argument(args, n, 1)};
-  zx_throw(r, zx_lua_concat(r, parts, 2));
+  zx_throw(r, zlua_concat(r, parts, 2));
 }
 
 LOVE_NATIVE(create_handlers) {
-  ZxValue handlers = zx_table(r, 0, 32);
-  zx_table_set(r, love_table(r), love_text(r, "handlers"), handlers);
-  ZxValue meta = zx_table(r, 0, 1);
-  zx_table_set_metatable(handlers, meta);
-  zx_table_set(r, meta, love_text(r, "__index"),
-               zx_native_closure(r, unknown_event, NULL, 0));
+  ZxValue handlers = zlua_table(r, 0, 32);
+  zlua_table_set(r, love_table(r), love_text(r, "handlers"), handlers);
+  ZxValue meta = zlua_table(r, 0, 1);
+  zlua_table_set_meta(handlers, meta);
+  zlua_table_set(r, meta, love_text(r, "__index"),
+                 zx_native_closure(r, unknown_event, NULL, 0));
   for (size_t i = 0; i < sizeof callbacks / sizeof callbacks[0]; i++) {
     ZxValue capture = zx_number((double)i);
-    zx_table_set(r, handlers, love_text(r, callbacks[i].name),
-                 zx_native_closure(r, event_handler, &capture, 1));
+    zlua_table_set(r, handlers, love_text(r, callbacks[i].name),
+                   zx_native_closure(r, event_handler, &capture, 1));
   }
   return love_nothing(r);
 }
@@ -226,21 +224,20 @@ LOVE_NATIVE(default_frame) {
     ZxRoots roots = {r->roots, &event, 1};
     r->roots = &roots;
     const ZxValue *items;
-    size_t count = zx_lua_unpack(event, &items);
-    if (count && zx_lua_raw_equal(items[0], love_text(r, "quit")) &&
-        quit_confirmed(r)) {
+    size_t count = zlua_unpack(event, &items);
+    if (count && zlua_raw_equal(items[0], love_text(r, "quit")) && quit_confirmed(r)) {
       ZxValue status = love_argument(items, count, 1);
       r->roots = roots.parent;
-      return zx_lua_truth(status) ? status : zx_number(0);
+      return zlua_truth(status) ? status : zx_number(0);
     }
     if (count) {
       ZxValue handlers = love_field(r, love_table(r), "handlers");
-      ZxValue handler = zx_lua_index(r, handlers, items[0]);
+      ZxValue handler = zlua_index(r, handlers, items[0]);
       ZxValue values[6];
       for (size_t i = 0; i < 6; i++) {
         values[i] = love_argument(items, count, i + 1);
       }
-      zx_lua_call(r, 0, handler, values, 6);
+      zlua_call(r, 0, handler, values, 6);
     }
     r->roots = roots.parent;
   }
@@ -267,12 +264,12 @@ LOVE_NATIVE(default_frame) {
 
 LOVE_NATIVE(default_run) {
   love_boot(r);
-  ZxValue raw = love_field(r, zx_lua_globals(r), "arg");
-  ZxValue arguments[] = {zx_table(r, 0, 0), raw};
-  if (raw.type == ZX_TABLE) {
-    for (size_t i = 1; i <= zx_table_length(raw); i++) {
+  ZxValue raw = love_field(r, zlua_globals(r), "arg");
+  ZxValue arguments[] = {zlua_table(r, 0, 0), raw};
+  if (zlua_is_table(raw)) {
+    for (size_t i = 1; i <= zlua_table_length(raw); i++) {
       ZxValue key = zx_number((double)i);
-      zx_table_set(r, arguments[0], key, zx_table_get(raw, key));
+      zlua_table_set(r, arguments[0], key, zlua_table_get(raw, key));
     }
   }
   love_call(r, "load", arguments, 2, NULL);
@@ -287,11 +284,11 @@ LOVE_NATIVE(error_frame) {
     ZxRoots roots = {r->roots, &event, 1};
     r->roots = &roots;
     const ZxValue *items;
-    size_t count = zx_lua_unpack(event, &items);
-    int quit = count &&
-               (zx_lua_raw_equal(items[0], love_text(r, "quit")) ||
-                (count >= 2 && zx_lua_raw_equal(items[0], love_text(r, "keypressed")) &&
-                 zx_lua_raw_equal(items[1], love_text(r, "escape"))));
+    size_t count = zlua_unpack(event, &items);
+    int quit =
+        count && (zlua_raw_equal(items[0], love_text(r, "quit")) ||
+                  (count >= 2 && zlua_raw_equal(items[0], love_text(r, "keypressed")) &&
+                   zlua_raw_equal(items[1], love_text(r, "escape"))));
     r->roots = roots.parent;
     if (quit) {
       return zx_number(1);
@@ -310,8 +307,8 @@ LOVE_NATIVE(error_frame) {
   ZxValue text[] = {self.heap->items[0], zx_number(24), zx_number(24),
                     zx_number(width > 48 ? width - 48 : width)};
   love_graphics_begin_frame();
-  zx_lua_call(r, 0, clear, blue, 3);
-  zx_lua_call(r, 0, print, text, 4);
+  zlua_call(r, 0, clear, blue, 3);
+  zlua_call(r, 0, print, text, 4);
   love_graphics_present();
 #ifndef __EMSCRIPTEN__
   struct timespec pause = {0, 16000000};
@@ -321,7 +318,7 @@ LOVE_NATIVE(error_frame) {
 }
 
 LOVE_NATIVE(default_errorhandler) {
-  ZxValue message = zx_lua_tostring(r, love_argument(args, n, 0));
+  ZxValue message = zlua_tostring(r, love_argument(args, n, 0));
   char *text = zx_to_utf8(r, message);
   fprintf(stderr, "Error: %s\n", text);
   free(text);
@@ -334,10 +331,10 @@ LOVE_NATIVE(default_errorhandler) {
   love_window_set_cursor(-1);
 #endif
   ZxValue graphics = love_field(r, love_table(r), "graphics");
-  zx_lua_call(r, 0, love_field(r, graphics, "setCanvas"), NULL, 0);
+  zlua_call(r, 0, love_field(r, graphics, "setCanvas"), NULL, 0);
   love_graphics_reset();
   ZxValue parts[] = {love_text(r, "Error\n\n"), message};
-  ZxValue formatted = zx_lua_concat(r, parts, 2);
+  ZxValue formatted = zlua_concat(r, parts, 2);
   return zx_native_closure(r, error_frame, &formatted, 1);
 }
 
@@ -350,24 +347,24 @@ static ZxValue dispatch_error(ZxRuntime *r, ZxValue error) {
   ZxValue result = zx_void();
   if (handler.type == ZX_FUNCTION &&
       zx_protected_call(r, handler, &error, 1, &result)) {
-    return zx_lua_first(result);
+    return zlua_first(result);
   }
-  char *message = zx_to_utf8(r, zx_lua_tostring(r, error));
+  char *message = zx_to_utf8(r, zlua_tostring(r, error));
   fprintf(stderr, "love: %s\n", message);
   free(message);
   return zx_void();
 }
 
 void love_install_callbacks(ZxRuntime *r, ZxValue love) {
-  zx_table_set(r, love, love_text(r, "createhandlers"),
-               zx_native_closure(r, create_handlers, NULL, 0));
+  zlua_table_set(r, love, love_text(r, "createhandlers"),
+                 zx_native_closure(r, create_handlers, NULL, 0));
   create_handlers(r, zx_void(), NULL, 0);
   ZxValue run = zx_native_closure(r, default_run, NULL, 0);
-  zx_table_set(r, love, love_text(r, "run"), run);
+  zlua_table_set(r, love, love_text(r, "run"), run);
   love_set_registry(r, "default_run", run);
   ZxValue errorhandler = zx_native_closure(r, default_errorhandler, NULL, 0);
-  zx_table_set(r, love, love_text(r, "errorhandler"), errorhandler);
-  zx_table_set(r, love, love_text(r, "errhand"), errorhandler);
+  zlua_table_set(r, love, love_text(r, "errorhandler"), errorhandler);
+  zlua_table_set(r, love, love_text(r, "errhand"), errorhandler);
 }
 
 #ifdef __EMSCRIPTEN__
@@ -432,7 +429,7 @@ static ZxValue browser_frame(ZxRuntime *r, ZxValue self, const ZxValue *args,
   (void)args;
   (void)count;
   ZxValue step = love_registry(r, "browser_step");
-  ZxValue result = zx_lua_call(r, 0, step, NULL, 0);
+  ZxValue result = zlua_call(r, 0, step, NULL, 0);
   zx_safepoint(r);
   return zx_boolean(love_is_nil(result));
 }
@@ -455,7 +452,7 @@ static void browser_tick(void *data) {
       return;
     }
   }
-  if (!ok || !zx_lua_truth(zx_lua_first(result))) {
+  if (!ok || !zlua_truth(zlua_first(result))) {
     stop_browser_loop(loop);
     love_set_registry(r, "browser_step", zx_void());
   }
@@ -485,7 +482,7 @@ ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t 
   (void)args;
   (void)n;
   ZxValue love = love_table(r);
-  if (love.type != ZX_TABLE) {
+  if (!zlua_is_table(love)) {
     return zx_void();
   }
   love_boot(r);
@@ -495,7 +492,7 @@ ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t 
   if (handling_error) {
     step = dispatch_error(r, step);
   } else {
-    step = zx_lua_first(step);
+    step = zlua_first(step);
   }
   if (step.type == ZX_FUNCTION) {
 #ifdef __EMSCRIPTEN__
@@ -518,7 +515,7 @@ ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t 
         }
         continue;
       }
-      if (!love_is_nil(zx_lua_first(result))) {
+      if (!love_is_nil(zlua_first(result))) {
         break;
       }
       zx_safepoint(r);

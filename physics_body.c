@@ -1,7 +1,7 @@
 #include "physics_objects.h"
 
-double finite_arg(const ZxValue *args, size_t n, size_t i) {
-  double x = love_number(args, n, i, "physics");
+double finite_arg(ZxRuntime *r, const ZxValue *args, size_t n, size_t i) {
+  double x = love_number(r, args, n, i, "physics");
   if (!isfinite(x)) {
     zx_error("Expected a finite number");
   }
@@ -145,7 +145,7 @@ const ZxClass fixture_class = {
     .name = "Fixture", .trace = trace_fixture, .finalize = free};
 
 ZxValue list_values(ZxRuntime *r, Links *list, Body *filter, int contacts) {
-  ZxValue out = zx_table(r, list->count, 0);
+  ZxValue out = zlua_table(r, list->count, 0);
   size_t count = 0;
   for (size_t i = 0; i < list->count; i++) {
     Handle *h = list->items[i];
@@ -162,7 +162,7 @@ ZxValue list_values(ZxRuntime *r, Links *list, Body *filter, int contacts) {
         }
       }
     }
-    zx_table_set(r, out, zx_number(++count), h->value);
+    zlua_table_set(r, out, zx_number(++count), h->value);
   }
   return out;
 }
@@ -751,7 +751,7 @@ LOVE_NATIVE(group_set) {
   return love_nothing(r);
 }
 
-static unsigned bits(const ZxValue *args, size_t n) {
+static unsigned bits(ZxRuntime *r, const ZxValue *args, size_t n) {
   unsigned mask = 0;
   for (size_t i = 1; i < n; i++) {
     mask |= 1u << (integer(NUM(i), 1, 16) - 1);
@@ -775,7 +775,7 @@ LOVE_NATIVE(category_get) {
 }
 
 LOVE_NATIVE(category_set) {
-  FIXTURE()->category = bits(args, n);
+  FIXTURE()->category = bits(r, args, n);
   return love_nothing(r);
 }
 
@@ -784,7 +784,7 @@ LOVE_NATIVE(mask_get) {
 }
 
 LOVE_NATIVE(mask_set) {
-  FIXTURE()->mask = 65535 ^ bits(args, n);
+  FIXTURE()->mask = 65535 ^ bits(r, args, n);
   return love_nothing(r);
 }
 
@@ -887,7 +887,7 @@ static ZxValue callback(ZxRuntime *r, World *w, ZxValue fn, const ZxValue *value
     w->locked = 0;
     zx_throw(r, result);
   }
-  return zx_lua_first(result);
+  return zlua_first(result);
 }
 
 static void notify(ZxRuntime *r, World *w, int phase, Contact *c) {
@@ -911,7 +911,7 @@ static int accepts(ZxRuntime *r, World *w, Fixture *a, Fixture *b) {
   }
   if (w->callback[4].type == ZX_FUNCTION) {
     ZxValue pair[] = {a->h.value, b->h.value};
-    return zx_lua_truth(callback(r, w, w->callback[4], pair, 2));
+    return zlua_truth(callback(r, w, w->callback[4], pair, 2));
   }
   return 1;
 }
@@ -1142,7 +1142,7 @@ static ZxValue query(ZxRuntime *r, const ZxValue *args, size_t n, int ray) {
             limit = out.number;
           }
         } else if (zp_overlap((ZpBounds){a, b}, zp_bounds(s, body->state.pose, k)) &&
-                   !zx_lua_truth(callback(r, w, fn, &f->h.value, 1))) {
+                   !zlua_truth(callback(r, w, fn, &f->h.value, 1))) {
           limit = 0;
         }
       }

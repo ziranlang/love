@@ -21,9 +21,9 @@ static const char *fullscreen_type(void) {
   return love_settings.fullscreen_exclusive ? "exclusive" : "desktop";
 }
 
-static int vsync_value(ZxValue value) {
-  return value.type == ZX_BOOLEAN ? zx_lua_truth(value)
-                                  : love_image_integer(&value, 1, 0, "setVSync");
+static int vsync_value(ZxRuntime *r, ZxValue value) {
+  return value.type == ZX_BOOLEAN ? zlua_truth(value)
+                                  : love_image_integer(r, &value, 1, 0, "setVSync");
 }
 
 LOVE_NATIVE(window_set_title) {
@@ -50,7 +50,7 @@ LOVE_NATIVE(window_get_dimensions) {
   int width, height;
   love_window_size(&width, &height);
   ZxValue values[] = {zx_number(width), zx_number(height)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(window_get_width) {
@@ -74,30 +74,30 @@ LOVE_NATIVE(window_get_height) {
 }
 
 static void apply_flags(ZxRuntime *r, ZxValue flags) {
-  if (flags.type != ZX_TABLE) {
+  if (!zlua_is_table(flags)) {
     return;
   }
   ZxValue value = love_field(r, flags, "resizable");
   if (!love_is_nil(value)) {
-    love_settings.resizable = zx_lua_truth(value);
+    love_settings.resizable = zlua_truth(value);
   }
   value = love_field(r, flags, "fullscreen");
   if (!love_is_nil(value)) {
-    love_settings.fullscreen = zx_lua_truth(value);
+    love_settings.fullscreen = zlua_truth(value);
   }
   double number;
-  if (zx_lua_tonumber(love_field(r, flags, "minwidth"), &number)) {
+  if (zlua_tonumber(r, love_field(r, flags, "minwidth"), &number)) {
     love_settings.min_width = (int)number;
   }
-  if (zx_lua_tonumber(love_field(r, flags, "minheight"), &number)) {
+  if (zlua_tonumber(r, love_field(r, flags, "minheight"), &number)) {
     love_settings.min_height = (int)number;
   }
-  if (zx_lua_tonumber(love_field(r, flags, "msaa"), &number)) {
+  if (zlua_tonumber(r, love_field(r, flags, "msaa"), &number)) {
     love_settings.msaa = (int)number;
   }
   value = love_field(r, flags, "vsync");
   if (!love_is_nil(value)) {
-    love_settings.vsync = vsync_value(value);
+    love_settings.vsync = vsync_value(r, value);
   }
   value = love_field(r, flags, "fullscreentype");
   if (!love_is_nil(value)) {
@@ -107,8 +107,8 @@ static void apply_flags(ZxRuntime *r, ZxValue flags) {
 
 LOVE_NATIVE(window_set_mode) {
   (void)self;
-  int width = (int)love_number(args, n, 0, "setMode");
-  int height = (int)love_number(args, n, 1, "setMode");
+  int width = (int)love_number(r, args, n, 0, "setMode");
+  int height = (int)love_number(r, args, n, 1, "setMode");
   apply_flags(r, love_argument(args, n, 2));
   love_settings.width = width;
   love_settings.height = height;
@@ -130,22 +130,23 @@ LOVE_NATIVE(window_get_mode) {
   (void)args;
   (void)n;
   love_boot(r);
-  ZxValue flags = zx_table(r, 0, 8);
-  zx_table_set(r, flags, love_text(r, "resizable"),
-               zx_boolean(love_settings.resizable));
-  zx_table_set(r, flags, love_text(r, "fullscreen"),
-               zx_boolean(love_window_fullscreen()));
-  zx_table_set(r, flags, love_text(r, "fullscreentype"),
-               love_text(r, fullscreen_type()));
-  zx_table_set(r, flags, love_text(r, "vsync"), zx_number(love_settings.vsync));
-  zx_table_set(r, flags, love_text(r, "msaa"), zx_number(love_settings.msaa));
-  zx_table_set(r, flags, love_text(r, "minwidth"), zx_number(love_settings.min_width));
-  zx_table_set(r, flags, love_text(r, "minheight"),
-               zx_number(love_settings.min_height));
+  ZxValue flags = zlua_table(r, 0, 8);
+  zlua_table_set(r, flags, love_text(r, "resizable"),
+                 zx_boolean(love_settings.resizable));
+  zlua_table_set(r, flags, love_text(r, "fullscreen"),
+                 zx_boolean(love_window_fullscreen()));
+  zlua_table_set(r, flags, love_text(r, "fullscreentype"),
+                 love_text(r, fullscreen_type()));
+  zlua_table_set(r, flags, love_text(r, "vsync"), zx_number(love_settings.vsync));
+  zlua_table_set(r, flags, love_text(r, "msaa"), zx_number(love_settings.msaa));
+  zlua_table_set(r, flags, love_text(r, "minwidth"),
+                 zx_number(love_settings.min_width));
+  zlua_table_set(r, flags, love_text(r, "minheight"),
+                 zx_number(love_settings.min_height));
   int width, height;
   love_window_size(&width, &height);
   ZxValue values[] = {zx_number(width), zx_number(height), flags};
-  return zx_lua_pack(r, values, 3);
+  return zlua_pack(r, values, 3);
 }
 
 LOVE_NATIVE(window_set_fullscreen) {
@@ -169,7 +170,7 @@ LOVE_NATIVE(window_get_fullscreen) {
   (void)n;
   ZxValue values[] = {zx_boolean(love_window_fullscreen()),
                       love_text(r, fullscreen_type())};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 static int display_index(ZxRuntime *r, const ZxValue *args, size_t n, size_t i) {
@@ -178,7 +179,7 @@ static int display_index(ZxRuntime *r, const ZxValue *args, size_t n, size_t i) 
     int x, y;
     return love_platform_get_position(&x, &y);
   }
-  int index = love_image_integer(args, n, i, "display index");
+  int index = love_image_integer(r, args, n, i, "display index");
   if (index < 1 || index > love_platform_display_count()) {
     zx_error("Invalid display index");
   }
@@ -196,7 +197,7 @@ static LoveDisplay window_display(ZxRuntime *r, const ZxValue *args, size_t n) {
 LOVE_NATIVE(window_get_desktop_dimensions) {
   LoveDisplay display = window_display(r, args, n);
   ZxValue values[] = {zx_number(display.width), zx_number(display.height)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(window_get_display_count) {
@@ -219,17 +220,18 @@ LOVE_NATIVE(window_get_display_orientation) {
 LOVE_NATIVE(window_get_fullscreen_modes) {
   LoveDisplayMode *modes = NULL;
   int count = love_platform_modes(display_index(r, args, n, 0), &modes);
-  ZxValue list = zx_table(r, count, 0);
+  ZxValue list = zlua_table(r, count, 0);
   ZxValue item = zx_void();
   ZxValue roots_values[] = {list, item};
   ZxRoots roots = {r->roots, roots_values, 2};
   r->roots = &roots;
   for (int i = 0; i < count; i++) {
-    roots_values[1] = zx_table(r, 0, 2);
-    zx_table_set(r, roots_values[1], love_text(r, "width"), zx_number(modes[i].width));
-    zx_table_set(r, roots_values[1], love_text(r, "height"),
-                 zx_number(modes[i].height));
-    zx_table_set(r, list, zx_number(i + 1), roots_values[1]);
+    roots_values[1] = zlua_table(r, 0, 2);
+    zlua_table_set(r, roots_values[1], love_text(r, "width"),
+                   zx_number(modes[i].width));
+    zlua_table_set(r, roots_values[1], love_text(r, "height"),
+                   zx_number(modes[i].height));
+    zlua_table_set(r, list, zx_number(i + 1), roots_values[1]);
   }
   free(modes);
   r->roots = roots.parent;
@@ -237,8 +239,8 @@ LOVE_NATIVE(window_get_fullscreen_modes) {
 }
 
 LOVE_NATIVE(window_set_position) {
-  int x = love_image_integer(args, n, 0, "setPosition");
-  int y = love_image_integer(args, n, 1, "setPosition");
+  int x = love_image_integer(r, args, n, 0, "setPosition");
+  int y = love_image_integer(r, args, n, 1, "setPosition");
   love_platform_move(x, y, display_index(r, args, n, 2));
   return love_nothing(r);
 }
@@ -247,7 +249,7 @@ LOVE_NATIVE(window_get_position) {
   int x = 0, y = 0;
   int index = love_platform_get_position(&x, &y);
   ZxValue result[] = {zx_number(x), zx_number(y), zx_number(index + 1)};
-  return zx_lua_pack(r, result, 3);
+  return zlua_pack(r, result, 3);
 }
 
 LOVE_NATIVE(window_set_icon) {
@@ -296,7 +298,7 @@ LOVE_NATIVE(window_set_display_sleep_enabled) {
 }
 
 LOVE_NATIVE(window_set_vsync) {
-  int vsync = vsync_value(love_argument(args, n, 0));
+  int vsync = vsync_value(r, love_argument(args, n, 0));
   love_boot(r);
   if (love_platform_set_state(WINDOW_VSYNC, vsync)) {
     love_settings.vsync = vsync;
@@ -328,7 +330,7 @@ LOVE_NATIVE(window_get_safe_area) {
   int width, height;
   love_window_size(&width, &height);
   ZxValue values[] = {zx_number(0), zx_number(0), zx_number(width), zx_number(height)};
-  return zx_lua_pack(r, values, 4);
+  return zlua_pack(r, values, 4);
 }
 
 LOVE_NATIVE(window_get_dpi_scale) {
@@ -352,8 +354,8 @@ LOVE_NATIVE(window_show_message_box) {
 
   static const char *const names[] = {"info", "warning", "error"};
   ZxValue options = love_argument(args, n, 2);
-  int custom = options.type == ZX_TABLE;
-  size_t count = custom ? zx_table_length(options) : 1;
+  int custom = zlua_is_table(options);
+  size_t count = custom ? zlua_table_length(options) : 1;
   if (count < 1 || count > MAX_BUTTONS) {
     zx_error("Invalid number of message box buttons");
   }
@@ -376,15 +378,15 @@ LOVE_NATIVE(window_show_message_box) {
     ZxValue default_escape = love_field(r, options, "escapebutton");
     enter = love_is_nil(default_enter)
                 ? 0
-                : love_image_integer(&default_enter, 1, 0, "enterbutton") - 1;
+                : love_image_integer(r, &default_enter, 1, 0, "enterbutton") - 1;
     escape = love_is_nil(default_escape)
                  ? escape
-                 : love_image_integer(&default_escape, 1, 0, "escapebutton") - 1;
+                 : love_image_integer(r, &default_escape, 1, 0, "escapebutton") - 1;
     if (enter < -1 || escape < -1 || enter >= (int)count || escape >= (int)count) {
       zx_error("Invalid message box default button");
     }
     for (size_t i = 0; i < count; i++) {
-      ZxValue button = zx_table_get(options, zx_number(i + 1));
+      ZxValue button = zlua_table_get(options, zx_number(i + 1));
       if (button.type != ZX_STRING) {
         zx_error("Message box buttons must be strings");
       }
@@ -394,7 +396,7 @@ LOVE_NATIVE(window_show_message_box) {
   char *message = love_string(r, args, n, 1, NULL, "showMessageBox");
   if (custom) {
     for (size_t i = 0; i < count; i++) {
-      ZxValue button = zx_table_get(options, zx_number(i + 1));
+      ZxValue button = zlua_table_get(options, zx_number(i + 1));
       buttons[i] = love_string(r, &button, 1, 0, NULL, "showMessageBox button");
     }
   }
@@ -415,7 +417,7 @@ static ZxValue convert_pixels(ZxRuntime *r, const ZxValue *args, size_t n,
   ZxValue out[2];
   size_t count = n == 1 ? 1 : 2;
   for (size_t i = 0; i < count; i++) {
-    out[i] = zx_number(love_number(args, n, i, "pixels") * factor);
+    out[i] = zx_number(love_number(r, args, n, i, "pixels") * factor);
   }
   return love_values(r, out, count);
 }

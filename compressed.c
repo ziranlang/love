@@ -1,6 +1,5 @@
 #include "compressed.h"
 #include "file.h"
-#include "zx/lua_ops.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -132,11 +131,11 @@ static LoveCompressedImage *check_data(const ZxValue *args, size_t n) {
   return love_check(args, n, 0, &love_compressed_image_class, "CompressedImageData");
 }
 
-static LoveMipLevel level(const ZxValue *args, size_t n) {
+static LoveMipLevel level(ZxRuntime *r, const ZxValue *args, size_t n) {
   LoveCompressedImage *data = check_data(args, n);
   int index = love_is_nil(love_argument(args, n, 1))
                   ? 1
-                  : love_image_integer(args, n, 1, "mipmap");
+                  : love_image_integer(r, args, n, 1, "mipmap");
   if (index < 1 || index > data->levels) {
     zx_error("Invalid mipmap index");
   }
@@ -144,15 +143,15 @@ static LoveMipLevel level(const ZxValue *args, size_t n) {
 }
 
 LOVE_NATIVE(get_width) {
-  return zx_number(level(args, n).width);
+  return zx_number(level(r, args, n).width);
 }
 
 LOVE_NATIVE(get_height) {
-  return zx_number(level(args, n).height);
+  return zx_number(level(r, args, n).height);
 }
 
 LOVE_NATIVE(get_dimensions) {
-  LoveMipLevel mip = level(args, n);
+  LoveMipLevel mip = level(r, args, n);
   ZxValue pair[] = {zx_number(mip.width), zx_number(mip.height)};
   return love_values(r, pair, 2);
 }

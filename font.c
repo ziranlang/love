@@ -1160,7 +1160,7 @@ LOVE_NATIVE(font_get_line_height) {
 LOVE_NATIVE(font_set_line_height) {
   (void)self;
   font_argument(args, n, "setLineHeight")->line_height =
-      (float)love_number(args, n, 1, "setLineHeight");
+      (float)love_number(r, args, n, 1, "setLineHeight");
   return love_nothing(r);
 }
 
@@ -1222,23 +1222,23 @@ LOVE_NATIVE(font_get_wrap) {
   LoveFont *font = font_argument(args, n, "getWrap");
   size_t length;
   char *text = love_string(r, args, n, 1, &length, "getWrap");
-  double limit = love_number(args, n, 2, "getWrap");
+  double limit = love_number(r, args, n, 2, "getWrap");
   Lines lines = wrap(font, text, length, limit);
-  ZxValue table = zx_table(r, lines.count, 0);
+  ZxValue table = zlua_table(r, lines.count, 0);
   float widest = 0;
   ZxRoots roots = {r->roots, &table, 1};
   r->roots = &roots;
   for (size_t i = 0; i < lines.count; i++) {
     Line *line = &lines.items[i];
     widest = line->width > widest ? line->width : widest;
-    zx_table_set(r, table, zx_number((double)i + 1),
-                 zx_byte_string(r, text + line->start, line->length));
+    zlua_table_set(r, table, zx_number((double)i + 1),
+                   zx_byte_string(r, text + line->start, line->length));
   }
   r->roots = roots.parent;
   free(lines.items);
   free(text);
   ZxValue values[] = {zx_number(floor(widest + 0.5)), table};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(font_has_glyphs) {
@@ -1366,10 +1366,11 @@ static LoveFont *load_font(ZxRuntime *r, const ZxValue *args, size_t n,
   love_boot(r);
   ZxValue first = love_argument(args, n, 0);
   if (first.type == ZX_NUMBER || love_is_nil(first)) {
-    return default_font_at_size((int)love_optional(args, n, 0, 12, function));
+    return default_font_at_size((int)love_optional(r, args, n, 0, 12, function));
   }
   if (first.type == ZX_OBJECT) {
-    return load_font_resource(r, first, (int)love_optional(args, n, 1, 12, function));
+    return load_font_resource(r, first,
+                              (int)love_optional(r, args, n, 1, 12, function));
   }
   char *name = love_string(r, args, n, 0, NULL, function);
   char shown[256];
@@ -1380,7 +1381,7 @@ static LoveFont *load_font(ZxRuntime *r, const ZxValue *args, size_t n,
   if (!file) {
     zx_error("Could not open file %s. Does not exist.", shown);
   }
-  return font_create(file, length, (int)love_optional(args, n, 1, 12, function));
+  return font_create(file, length, (int)love_optional(r, args, n, 1, 12, function));
 }
 
 LOVE_NATIVE(new_font) {
@@ -1417,22 +1418,22 @@ LOVE_NATIVE(get_font) {
 static char *text_argument(ZxRuntime *r, const ZxValue *args, size_t n, size_t *length,
                            LoveColor *color, const char *function) {
   ZxValue value = love_argument(args, n, 0);
-  if (value.type != ZX_TABLE) {
+  if (!zlua_is_table(value)) {
     return love_string(r, args, n, 0, length, function);
   }
-  size_t count = zx_table_length(value), total = 0;
+  size_t count = zlua_table_length(value), total = 0;
   char *joined = malloc(1);
   for (size_t i = 1; i <= count; i++) {
-    ZxValue part = zx_table_get(value, zx_number((double)i));
-    if (part.type == ZX_TABLE) {
+    ZxValue part = zlua_table_get(value, zx_number((double)i));
+    if (zlua_is_table(part)) {
       double c[4] = {1, 1, 1, 1};
       for (int k = 0; k < 4; k++) {
-        zx_lua_tonumber(zx_table_get(part, zx_number(k + 1)), &c[k]);
+        zlua_tonumber(r, zlua_table_get(part, zx_number(k + 1)), &c[k]);
       }
       *color = (LoveColor){(float)c[0], (float)c[1], (float)c[2], (float)c[3]};
     } else if (part.type == ZX_STRING || part.type == ZX_NUMBER) {
       size_t piece;
-      char *bytes = zx_to_utf8_bytes(r, zx_lua_tostring(r, part), &piece);
+      char *bytes = zx_to_utf8_bytes(r, zlua_tostring(r, part), &piece);
       joined = realloc(joined, total + piece + 1);
       memcpy(joined + total, bytes, piece);
       total += piece;
@@ -1458,17 +1459,17 @@ LOVE_NATIVE(print) {
   }
   LoveMatrix m = love_matrix_multiply(
       *love_graphics_transform(),
-      love_matrix_compose(love_optional(args, n, at, 0, "print"),
-                          love_optional(args, n, at + 1, 0, "print"),
-                          love_optional(args, n, at + 2, 0, "print"),
-                          love_optional(args, n, at + 3, 1, "print"),
-                          love_optional(args, n, at + 4,
-                                        love_optional(args, n, at + 3, 1, "print"),
+      love_matrix_compose(love_optional(r, args, n, at, 0, "print"),
+                          love_optional(r, args, n, at + 1, 0, "print"),
+                          love_optional(r, args, n, at + 2, 0, "print"),
+                          love_optional(r, args, n, at + 3, 1, "print"),
+                          love_optional(r, args, n, at + 4,
+                                        love_optional(r, args, n, at + 3, 1, "print"),
                                         "print"),
-                          love_optional(args, n, at + 5, 0, "print"),
-                          love_optional(args, n, at + 6, 0, "print"),
-                          love_optional(args, n, at + 7, 0, "print"),
-                          love_optional(args, n, at + 8, 0, "print")));
+                          love_optional(r, args, n, at + 5, 0, "print"),
+                          love_optional(r, args, n, at + 6, 0, "print"),
+                          love_optional(r, args, n, at + 7, 0, "print"),
+                          love_optional(r, args, n, at + 8, 0, "print")));
   love_font_print(font, text, length, m, color);
   free(text);
   return love_nothing(r);
@@ -1487,21 +1488,21 @@ LOVE_NATIVE(print_formatted) {
   } else {
     font = love_font_current(r);
   }
-  double x = love_number(args, n, at, "printf"),
-         y = love_number(args, n, at + 1, "printf");
-  double limit = love_number(args, n, at + 2, "printf");
+  double x = love_number(r, args, n, at, "printf"),
+         y = love_number(r, args, n, at + 1, "printf");
+  double limit = love_number(r, args, n, at + 2, "printf");
   char *align = love_is_nil(love_argument(args, n, at + 3))
                     ? strdup("left")
                     : love_string(r, args, n, at + 3, NULL, "printf");
-  double sx = love_optional(args, n, at + 5, 1, "printf");
+  double sx = love_optional(r, args, n, at + 5, 1, "printf");
   LoveMatrix m = love_matrix_multiply(
       *love_graphics_transform(),
-      love_matrix_compose(x, y, love_optional(args, n, at + 4, 0, "printf"), sx,
-                          love_optional(args, n, at + 6, sx, "printf"),
-                          love_optional(args, n, at + 7, 0, "printf"),
-                          love_optional(args, n, at + 8, 0, "printf"),
-                          love_optional(args, n, at + 9, 0, "printf"),
-                          love_optional(args, n, at + 10, 0, "printf")));
+      love_matrix_compose(x, y, love_optional(r, args, n, at + 4, 0, "printf"), sx,
+                          love_optional(r, args, n, at + 6, sx, "printf"),
+                          love_optional(r, args, n, at + 7, 0, "printf"),
+                          love_optional(r, args, n, at + 8, 0, "printf"),
+                          love_optional(r, args, n, at + 9, 0, "printf"),
+                          love_optional(r, args, n, at + 10, 0, "printf")));
   love_font_printf(font, text, length, limit, align, m, color);
   free(align);
   free(text);
@@ -1707,7 +1708,8 @@ LOVE_NATIVE(new_raster) {
     }
     free(mode);
   }
-  double scale = love_optional(args, n, at + 1, love_graphics_dpi(), "newRasterizer");
+  double scale =
+      love_optional(r, args, n, at + 1, love_graphics_dpi(), "newRasterizer");
   if (!(scale > 0 && scale < 65536)) {
     zx_error("Invalid DPI scale");
   }
@@ -1784,7 +1786,7 @@ static ZxValue store_run(ZxRuntime *r, Text *t, const ZxValue *args, size_t n,
   TextRun run = {
       .limit = INFINITY, .color = {1, 1, 1, 1}, .transform = {1, 0, 0, 1, 0, 0}};
   if (formatted) {
-    run.limit = love_number(args, n, 1, "Text");
+    run.limit = love_number(r, args, n, 1, "Text");
     char *align = love_string(r, args, n, 2, NULL, "Text");
     while (run.align < 4 && strcmp(alignments[run.align], align)) {
       run.align++;
@@ -1795,7 +1797,7 @@ static ZxValue store_run(ZxRuntime *r, Text *t, const ZxValue *args, size_t n,
     }
   }
   if (append) {
-    run.transform = love_local_matrix(args, n, formatted ? 3 : 1);
+    run.transform = love_local_matrix(r, args, n, formatted ? 3 : 1);
   }
   run.bytes = text_argument(r, args, n, &run.length, &run.color, "Text");
   if (!append) {
@@ -1851,9 +1853,9 @@ LOVE_NATIVE(text_set_font) {
   return love_nothing(r);
 }
 
-static TextRun *text_run(const ZxValue *args, size_t n) {
+static TextRun *text_run(ZxRuntime *r, const ZxValue *args, size_t n) {
   Text *t = TEXT;
-  double index = love_optional(args, n, 1, t->count, "Text");
+  double index = love_optional(r, args, n, 1, t->count, "Text");
   if (!t->count) {
     return NULL;
   }
@@ -1864,17 +1866,17 @@ static TextRun *text_run(const ZxValue *args, size_t n) {
 }
 
 LOVE_NATIVE(text_width) {
-  TextRun *run = text_run(args, n);
+  TextRun *run = text_run(r, args, n);
   return zx_number(run ? run->width : 0);
 }
 
 LOVE_NATIVE(text_height) {
-  TextRun *run = text_run(args, n);
+  TextRun *run = text_run(r, args, n);
   return zx_number(run ? run->height : 0);
 }
 
 LOVE_NATIVE(text_dimensions) {
-  TextRun *run = text_run(args, n);
+  TextRun *run = text_run(r, args, n);
   return love_values(
       r, (ZxValue[]){zx_number(run ? run->width : 0), zx_number(run ? run->height : 0)},
       2);

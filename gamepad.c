@@ -66,7 +66,7 @@ static ZxPadMapping mapping_key(ZxRuntime *r, const ZxValue *args, size_t n) {
 
 LOVE_NATIVE(set_mapping) {
   ZxPadMapping key = mapping_key(r, args, n);
-  double index = love_number(args, n, 3, "setGamepadMapping");
+  double index = love_number(r, args, n, 3, "setGamepadMapping");
   if (!(index >= 1 && index <= 256 && index == (int)index)) {
     zx_error("Invalid input index");
   }

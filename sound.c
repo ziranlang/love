@@ -196,7 +196,7 @@ static ZxValue load(ZxRuntime *r, const ZxValue *args, size_t n, size_t block) {
 }
 
 LOVE_NATIVE(new_decoder) {
-  double block = love_optional(args, n, 1, 16384, "newDecoder");
+  double block = love_optional(r, args, n, 1, 16384, "newDecoder");
   if (!(block >= 1 && block <= INT32_MAX)) {
     zx_error("Invalid decoder buffer size");
   }
@@ -216,9 +216,9 @@ LOVE_NATIVE(new_data) {
   if (first.type != ZX_NUMBER) {
     return load(r, args, n, 0);
   }
-  double rate = love_optional(args, n, 1, 44100, "newSoundData"),
-         bits = love_optional(args, n, 2, 16, "newSoundData"),
-         channels = love_optional(args, n, 3, 1, "newSoundData");
+  double rate = love_optional(r, args, n, 1, 44100, "newSoundData"),
+         bits = love_optional(r, args, n, 2, 16, "newSoundData"),
+         channels = love_optional(r, args, n, 3, 1, "newSoundData");
   if (!(rate >= 1 && rate <= UINT32_MAX / 16 && channels >= 1 && channels <= 8 &&
         (bits == 8 || bits == 16) && first.number >= 1 &&
         first.number <= (UINT32_MAX - 64) / (channels * (bits / 8)))) {
@@ -272,7 +272,7 @@ LOVE_NATIVE(copy_decoder) {
 
 LOVE_NATIVE(seek) {
   Sound *s = DECODER();
-  double seconds = love_number(args, n, 1, "seek");
+  double seconds = love_number(r, args, n, 1, "seek");
   if (!(seconds >= 0 && seconds <= (double)s->format.frames / s->format.rate)) {
     zx_error("Seek outside audio data");
   }
@@ -295,11 +295,12 @@ LOVE_NATIVE(decode) {
   return wrap(r, out);
 }
 
-static unsigned char *sample(Sound *s, const ZxValue *args, size_t n, int channel) {
-  double index = love_number(args, n, 1, "sample");
+static unsigned char *sample(ZxRuntime *r, Sound *s, const ZxValue *args, size_t n,
+                             int channel) {
+  double index = love_number(r, args, n, 1, "sample");
   LovePcm f = s->format;
   if (channel) {
-    double c = love_number(args, n, 2, "sample");
+    double c = love_number(r, args, n, 2, "sample");
     if (!(c >= 1 && c <= f.channels && floor(c) == c)) {
       zx_error("Invalid channel");
     }
@@ -316,15 +317,15 @@ static unsigned char *sample(Sound *s, const ZxValue *args, size_t n, int channe
 
 LOVE_NATIVE(get_sample) {
   Sound *s = DATA();
-  unsigned char *p = sample(s, args, n, n > 2);
+  unsigned char *p = sample(r, s, args, n, n > 2);
   return zx_number(s->format.bits == 8 ? ((int)*p - 128) / 127.0
                                        : (int16_t)read16(p) / 32767.0);
 }
 
 LOVE_NATIVE(set_sample) {
   Sound *s = DATA();
-  unsigned char *p = sample(s, args, n, n > 3);
-  double v = love_number(args, n, n > 3 ? 3 : 2, "setSample");
+  unsigned char *p = sample(r, s, args, n, n > 3);
+  double v = love_number(r, args, n, n > 3 ? 3 : 2, "setSample");
   v = fmin(1, fmax(-1, v));
   if (s->format.bits == 8) {
     *p = (unsigned char)(128 + (int)(127 * v));

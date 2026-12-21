@@ -69,7 +69,7 @@ static void control(ZxRuntime *r, ZxValue value, const char *name, double time) 
   Video *v = zx_userdata_data(value, &video_class);
   if (v && !love_is_nil(v->source)) {
     ZxValue method = zx_get(r, v->source, zx_utf8(r, name));
-    zx_lua_call(r, 0, method, (ZxValue[]){zx_number(time)}, time >= 0 ? 1 : 0);
+    zlua_call(r, 0, method, (ZxValue[]){zx_number(time)}, time >= 0 ? 1 : 0);
   }
 }
 
@@ -112,7 +112,7 @@ static void seek_to(ZxRuntime *r, ZxValue value, double time) {
 }
 
 LOVE_NATIVE(seek) {
-  double time = love_number(args, n, 1, "seek");
+  double time = love_number(r, args, n, 1, "seek");
   seek_to(r, args[0], time);
   return love_nothing(r);
 }
@@ -213,7 +213,7 @@ LOVE_NATIVE(new_stream) {
   ZxValue input = love_argument(args, n, 0);
   if (input.type == ZX_USERDATA && (!strcmp(zx_type_name(input), "File") ||
                                     !strcmp(zx_type_name(input), "FileData"))) {
-    input = zx_lua_call(r, 0, zx_get(r, input, zx_utf8(r, "getFilename")), NULL, 0);
+    input = zlua_call(r, 0, zx_get(r, input, zx_utf8(r, "getFilename")), NULL, 0);
   }
   char *name = love_string(r, &input, 1, 0, NULL, "newVideoStream");
   size_t size;
@@ -241,11 +241,11 @@ LOVE_NATIVE(new_video) {
   }
   Stream *s = stream(input);
   ZxValue source = zx_void(), audio = love_field(r, love_argument(args, n, 1), "audio");
-  if (s->movie.audio && (love_is_nil(audio) || zx_lua_truth(audio))) {
+  if (s->movie.audio && (love_is_nil(audio) || zlua_truth(audio))) {
     ZxValue fn = love_field(r, love_field(r, love_table(r), "audio"), "newSource");
-    source = zx_lua_call(r, 0, fn,
-                         (ZxValue[]){love_text(r, s->name), love_text(r, "stream")}, 2);
-  } else if (!s->movie.audio && zx_lua_truth(audio)) {
+    source = zlua_call(r, 0, fn,
+                       (ZxValue[]){love_text(r, s->name), love_text(r, "stream")}, 2);
+  } else if (!s->movie.audio && zlua_truth(audio)) {
     zx_error("Video has no audio track");
   }
   Video *v = calloc(1, sizeof *v);

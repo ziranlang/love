@@ -35,7 +35,7 @@ LOVE_NATIVE(get_position) {
   (void)args;
   (void)n;
   ZxValue values[] = {zx_number(mouse_x), zx_number(mouse_y)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(get_x) {
@@ -64,19 +64,19 @@ static void warp_mouse(ZxRuntime *r, int x, int y) {
 }
 
 LOVE_NATIVE(set_position) {
-  int x = love_image_integer(args, n, 0, "setPosition");
-  int y = love_image_integer(args, n, 1, "setPosition");
+  int x = love_image_integer(r, args, n, 0, "setPosition");
+  int y = love_image_integer(r, args, n, 1, "setPosition");
   warp_mouse(r, x, y);
   return love_nothing(r);
 }
 
 LOVE_NATIVE(set_x) {
-  warp_mouse(r, love_image_integer(args, n, 0, "setX"), (int)mouse_y);
+  warp_mouse(r, love_image_integer(r, args, n, 0, "setX"), (int)mouse_y);
   return love_nothing(r);
 }
 
 LOVE_NATIVE(set_y) {
-  warp_mouse(r, (int)mouse_x, love_image_integer(args, n, 0, "setY"));
+  warp_mouse(r, (int)mouse_x, love_image_integer(r, args, n, 0, "setY"));
   return love_nothing(r);
 }
 
@@ -84,7 +84,7 @@ LOVE_NATIVE(is_down) {
   (void)r;
   (void)self;
   for (size_t i = 0; i < n; i++) {
-    int button = (int)love_number(args, n, i, "isDown");
+    int button = (int)love_number(r, args, n, i, "isDown");
     if (button > 0 && button < 16 && buttons[button]) {
       return zx_boolean(1);
     }
@@ -127,7 +127,7 @@ LOVE_NATIVE(get_grabbed) {
 }
 
 LOVE_NATIVE(legacy_grabbed) {
-  if (zx_lua_truth(love_registry(r, "love.deprecations"))) {
+  if (zlua_truth(love_registry(r, "love.deprecations"))) {
     fputs("love.mouse.getGrabbed is deprecated. Use isGrabbed.\n", stderr);
   }
   return get_grabbed(r, self, args, n);
@@ -238,14 +238,14 @@ LOVE_NATIVE(new_cursor) {
   ZxValue source = love_argument(args, n, 0);
   int x = love_is_nil(love_argument(args, n, 1))
               ? 0
-              : love_image_integer(args, n, 1, "newCursor");
+              : love_image_integer(r, args, n, 1, "newCursor");
   int y = love_is_nil(love_argument(args, n, 2))
               ? 0
-              : love_image_integer(args, n, 2, "newCursor");
+              : love_image_integer(r, args, n, 2, "newCursor");
   LoveImageData *data = zx_userdata_data(source, &love_image_data_class);
   if (!data) {
     ZxValue image = love_field(r, love_table(r), "image");
-    source = zx_lua_call(r, 0, love_field(r, image, "newImageData"), &source, 1);
+    source = zlua_call(r, 0, love_field(r, image, "newImageData"), &source, 1);
     data = love_check(&source, 1, 0, &love_image_data_class, "newCursor");
   }
   if (x < 0 || y < 0 || x >= data->width || y >= data->height) {
@@ -273,16 +273,16 @@ LOVE_NATIVE(get_system_cursor) {
     if (strlen(type) == length && memcmp(type, name, length) == 0) {
       free(name);
       ZxValue cache = love_registry(r, "love.mouse.systemCursors");
-      if (cache.type != ZX_TABLE) {
-        cache = zx_table(r, 0, 12);
+      if (!zlua_is_table(cache)) {
+        cache = zlua_table(r, 0, 12);
         love_set_registry(r, "love.mouse.systemCursors", cache);
       }
       ZxValue key = zx_number((double)index + 1);
-      ZxValue cursor = zx_table_get(cache, key);
+      ZxValue cursor = zlua_table_get(cache, key);
       if (love_is_nil(cursor)) {
         cursor = love_object(r, &system_cursor, (void *)&system_names[index],
                              "love.cursor.methods", cursor_methods);
-        zx_table_set(r, cache, key, cursor);
+        zlua_table_set(r, cache, key, cursor);
       }
       return cursor;
     }

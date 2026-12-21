@@ -34,10 +34,10 @@ LOVE_NATIVE(math_random) {
   if (!n) {
     return zx_number(u);
   }
-  double low = 1, high = floor(love_number(args, n, 0, "random"));
+  double low = 1, high = floor(love_number(r, args, n, 0, "random"));
   if (n > 1) {
     low = floor(high);
-    high = floor(love_number(args, n, 1, "random"));
+    high = floor(love_number(r, args, n, 1, "random"));
   }
   return zx_number(floor(u * (high - low + 1)) + low);
 }
@@ -45,15 +45,15 @@ LOVE_NATIVE(math_random) {
 LOVE_NATIVE(random_normal) {
   (void)r;
   (void)self;
-  double deviation = love_optional(args, n, 0, 1, "randomNormal");
-  double mean = love_optional(args, n, 1, 0, "randomNormal");
+  double deviation = love_optional(r, args, n, 0, 1, "randomNormal");
+  double mean = love_optional(r, args, n, 1, 0, "randomNormal");
   return zx_number(zx_math_random_normal(random_state(), deviation, mean));
 }
 
 LOVE_NATIVE(set_random_seed) {
   (void)self;
-  double low = love_number(args, n, 0, "setRandomSeed");
-  double high = love_optional(args, n, 1, 0, "setRandomSeed");
+  double low = love_number(r, args, n, 0, "setRandomSeed");
+  double high = love_optional(r, args, n, 1, 0, "setRandomSeed");
   if (n < 2) {
     high = floor(low / 4294967296.0);
     low = fmod(low, 4294967296.0);
@@ -67,15 +67,15 @@ LOVE_NATIVE(get_random_seed) {
   (void)args;
   (void)n;
   ZxValue values[] = {zx_number(seed_low), zx_number(seed_high)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(noise) {
   (void)r;
   (void)self;
-  double x = love_number(args, n, 0, "noise");
-  double y = love_optional(args, n, 1, 0.5, "noise");
-  double z = love_optional(args, n, 2, 0.5, "noise");
+  double x = love_number(r, args, n, 0, "noise");
+  double y = love_optional(r, args, n, 1, 0.5, "noise");
+  double z = love_optional(r, args, n, 2, 0.5, "noise");
   return zx_number(zx_math_perlin(x, y, z) * 0.5 + 0.5);
 }
 
@@ -84,8 +84,8 @@ LOVE_NATIVE(color_from_bytes) {
   ZxValue values[4];
   size_t count = n < 4 ? n : 4;
   for (size_t i = 0; i < count; i++) {
-    values[i] =
-        zx_number(zx_math_color_from_byte(love_number(args, n, i, "colorFromBytes")));
+    values[i] = zx_number(
+        zx_math_color_from_byte(love_number(r, args, n, i, "colorFromBytes")));
   }
   return love_values(r, values, count);
 }
@@ -95,7 +95,7 @@ LOVE_NATIVE(color_to_bytes) {
   ZxValue values[4];
   size_t count = n < 4 ? n : 4;
   for (size_t i = 0; i < count; i++) {
-    double c = love_number(args, n, i, "colorToBytes");
+    double c = love_number(r, args, n, i, "colorToBytes");
     values[i] = zx_number(zx_math_color_to_byte(c));
   }
   return love_values(r, values, count);
@@ -123,8 +123,8 @@ static void random_seed(LoveRandom *random, double low, double high) {
 
 LOVE_NATIVE(random_object_set_seed) {
   LoveRandom *random = love_check(args, n, 0, &love_random_class, "setSeed");
-  double low = love_number(args, n, 1, "setSeed");
-  double high = love_optional(args, n, 2, 0, "setSeed");
+  double low = love_number(r, args, n, 1, "setSeed");
+  double high = love_optional(r, args, n, 2, 0, "setSeed");
   if (n < 3) {
     high = floor(low / 4294967296.0);
     low = fmod(low, 4294967296.0);
@@ -136,7 +136,7 @@ LOVE_NATIVE(random_object_set_seed) {
 LOVE_NATIVE(random_object_get_seed) {
   LoveRandom *random = love_check(args, n, 0, &love_random_class, "getSeed");
   ZxValue values[] = {zx_number(random->seed_low), zx_number(random->seed_high)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 static ZxValue random_state_text(ZxRuntime *r, const ZxMathRandom *random) {
@@ -202,18 +202,18 @@ LOVE_NATIVE(random_object_random) {
   if (n < 2) {
     return zx_number(u);
   }
-  double low = 1, high = floor(love_number(args, n, 1, "random"));
+  double low = 1, high = floor(love_number(r, args, n, 1, "random"));
   if (n > 2) {
     low = floor(high);
-    high = floor(love_number(args, n, 2, "random"));
+    high = floor(love_number(r, args, n, 2, "random"));
   }
   return zx_number(floor(u * (high - low + 1)) + low);
 }
 
 LOVE_NATIVE(random_object_normal) {
   LoveRandom *random = love_check(args, n, 0, &love_random_class, "randomNormal");
-  double deviation = love_optional(args, n, 1, 1, "randomNormal");
-  double mean = love_optional(args, n, 2, 0, "randomNormal");
+  double deviation = love_optional(r, args, n, 1, 1, "randomNormal");
+  double mean = love_optional(r, args, n, 2, 0, "randomNormal");
   return zx_number(zx_math_random_normal(&random->state, deviation, mean));
 }
 
@@ -231,8 +231,8 @@ LOVE_NATIVE(new_random) {
   if (!random) {
     zx_error("out of memory");
   }
-  double low = love_optional(args, n, 0, 0xCBBF7A44, "newRandom");
-  double high = love_optional(args, n, 1, 0, "newRandom");
+  double low = love_optional(r, args, n, 0, 0xCBBF7A44, "newRandom");
+  double high = love_optional(r, args, n, 1, 0, "newRandom");
   if (n == 1) {
     high = floor(low / 4294967296.0);
     low = fmod(low, 4294967296.0);
@@ -267,26 +267,26 @@ static void outline_add(Outline *o, double x, double y) {
 static void outline_collect(ZxRuntime *r, const ZxValue *args, size_t n, Outline *o,
                             const char *function) {
   ZxValue first = love_argument(args, n, 0);
-  if (first.type == ZX_TABLE) {
-    ZxValue vertex = zx_table_get(first, zx_number(1));
-    if (vertex.type == ZX_TABLE) {
-      size_t count = zx_table_length(first);
+  if (zlua_is_table(first)) {
+    ZxValue vertex = zlua_table_get(first, zx_number(1));
+    if (zlua_is_table(vertex)) {
+      size_t count = zlua_table_length(first);
       for (size_t i = 1; i <= count; i++) {
-        ZxValue point = zx_table_get(first, zx_number((double)i));
+        ZxValue point = zlua_table_get(first, zx_number((double)i));
         double x, y;
-        if (!zx_lua_tonumber(zx_table_get(point, zx_number(1)), &x) ||
-            !zx_lua_tonumber(zx_table_get(point, zx_number(2)), &y)) {
+        if (!zlua_tonumber(r, zlua_table_get(point, zx_number(1)), &x) ||
+            !zlua_tonumber(r, zlua_table_get(point, zx_number(2)), &y)) {
           zx_error("bad coordinates given to '%s'", function);
         }
         outline_add(o, x, y);
       }
       return;
     }
-    size_t length = zx_table_length(first);
+    size_t length = zlua_table_length(first);
     for (size_t i = 1; i + 1 <= length; i += 2) {
       double x, y;
-      if (!zx_lua_tonumber(zx_table_get(first, zx_number((double)i)), &x) ||
-          !zx_lua_tonumber(zx_table_get(first, zx_number((double)i + 1)), &y)) {
+      if (!zlua_tonumber(r, zlua_table_get(first, zx_number((double)i)), &x) ||
+          !zlua_tonumber(r, zlua_table_get(first, zx_number((double)i + 1)), &y)) {
         zx_error("bad coordinates given to '%s'", function);
       }
       outline_add(o, x, y);
@@ -295,8 +295,8 @@ static void outline_collect(ZxRuntime *r, const ZxValue *args, size_t n, Outline
   }
   (void)r;
   for (size_t i = 0; i + 1 < n; i += 2) {
-    outline_add(o, love_number(args, n, i, function),
-                love_number(args, n, i + 1, function));
+    outline_add(o, love_number(r, args, n, i, function),
+                love_number(r, args, n, i + 1, function));
   }
 }
 
@@ -425,16 +425,16 @@ LOVE_NATIVE(triangulate) {
     free(triangles);
     zx_error("polygon is degenerate");
   }
-  ZxValue values[] = {zx_table(r, out, 0), zx_void()};
+  ZxValue values[] = {zlua_table(r, out, 0), zx_void()};
   ZxRoots roots = {r->roots, values, 2};
   r->roots = &roots;
   for (size_t i = 0; i < out; i++) {
-    values[1] = zx_table(r, 6, 0);
+    values[1] = zlua_table(r, 6, 0);
     for (size_t j = 0; j < 6; j++) {
-      zx_table_set(r, values[1], zx_number((double)j + 1),
-                   zx_number(triangles[i * 6 + j]));
+      zlua_table_set(r, values[1], zx_number((double)j + 1),
+                     zx_number(triangles[i * 6 + j]));
     }
-    zx_table_set(r, values[0], zx_number((double)i + 1), values[1]);
+    zlua_table_set(r, values[0], zx_number((double)i + 1), values[1]);
   }
   r->roots = roots.parent;
   free(triangles);
@@ -452,8 +452,8 @@ static double gamma_transfer(double value, int to_linear) {
 static ZxValue gamma_convert(ZxRuntime *r, const ZxValue *args, size_t n, int to_linear,
                              const char *function) {
   ZxValue first = love_argument(args, n, 0);
-  int table = first.type == ZX_TABLE;
-  size_t channels = table ? zx_table_length(first) : n;
+  int table = zlua_is_table(first);
+  size_t channels = table ? zlua_table_length(first) : n;
   if (!channels) {
     zx_error("bad argument #1 to '%s' (number expected)", function);
   }
@@ -463,8 +463,8 @@ static ZxValue gamma_convert(ZxRuntime *r, const ZxValue *args, size_t n, int to
   ZxValue values[4];
   for (size_t i = 0; i < channels; i++) {
     double channel;
-    ZxValue value = table ? zx_table_get(first, zx_number((double)i + 1)) : args[i];
-    if (!zx_lua_tonumber(value, &channel)) {
+    ZxValue value = table ? zlua_table_get(first, zx_number((double)i + 1)) : args[i];
+    if (!zlua_tonumber(r, value, &channel)) {
       zx_error("bad color given to '%s'", function);
     }
     channel = fmin(1, fmax(0, channel));

@@ -78,9 +78,9 @@ ZxValue list_values(ZxRuntime *, Links *, Body *filter, int contacts);
 ZxValue vector_value(ZxRuntime *, ZpVec, double);
 ZxValue pair_number(ZxRuntime *, double, double);
 int option_index(ZxRuntime *, const ZxValue *, size_t, size_t, const char *const *);
-double finite_arg(const ZxValue *, size_t, size_t);
+double finite_arg(ZxRuntime *r, const ZxValue *, size_t, size_t);
 double nonnegative(double);
-#define NUM(i) finite_arg(args, n, i)
+#define NUM(i) finite_arg(r, args, n, i)
 #define OPT(i, d) (love_is_nil(love_argument(args, n, i)) ? (d) : NUM(i))
 #define BOOL(i) love_boolean(args, n, i, 0)
 #define UNITS love_meter(r)

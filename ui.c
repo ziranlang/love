@@ -129,10 +129,10 @@ static void fling(double now) {
 LOVE_NATIVE(ui_draw) {
   (void)self;
   require_open("draw");
-  int x = (int)floor(love_number(args, n, 0, "draw"));
-  int y = (int)floor(love_number(args, n, 1, "draw"));
-  int w = (int)floor(love_number(args, n, 2, "draw"));
-  int h = (int)floor(love_number(args, n, 3, "draw"));
+  int x = (int)floor(love_number(r, args, n, 0, "draw"));
+  int y = (int)floor(love_number(r, args, n, 1, "draw"));
+  int w = (int)floor(love_number(r, args, n, 2, "draw"));
+  int h = (int)floor(love_number(r, args, n, 3, "draw"));
   if (w <= 0 || h <= 0) {
     return zx_boolean(0);
   }
@@ -164,9 +164,9 @@ LOVE_NATIVE(ui_draw) {
 LOVE_NATIVE(ui_mousepressed) {
   (void)self;
   require_open("mousepressed");
-  double x = love_number(args, n, 0, "mousepressed");
-  double y = love_number(args, n, 1, "mousepressed");
-  int button = (int)love_optional(args, n, 2, 1, "mousepressed");
+  double x = love_number(r, args, n, 0, "mousepressed");
+  double y = love_number(r, args, n, 1, "mousepressed");
+  int button = (int)love_optional(r, args, n, 2, 1, "mousepressed");
   int touch = love_boolean(args, n, 3, 0);
   if (!inside(x, y) && !zx_ui.dropdown.open && !zx_ui.popovers.count) {
     return zx_boolean(0);
@@ -190,8 +190,8 @@ LOVE_NATIVE(ui_mousepressed) {
 LOVE_NATIVE(ui_mousemoved) {
   (void)self;
   require_open("mousemoved");
-  double x = love_number(args, n, 0, "mousemoved");
-  double y = love_number(args, n, 1, "mousemoved");
+  double x = love_number(r, args, n, 0, "mousemoved");
+  double y = love_number(r, args, n, 1, "mousemoved");
   int touch = love_boolean(args, n, 4, 0);
   int lx = local_x(x), ly = local_y(y);
   if (touch && touching && !captured) {
@@ -227,10 +227,10 @@ LOVE_NATIVE(ui_mousemoved) {
 LOVE_NATIVE(ui_mousereleased) {
   (void)self;
   require_open("mousereleased");
-  double x = love_number(args, n, 0, "mousereleased");
-  double y = love_number(args, n, 1, "mousereleased");
+  double x = love_number(r, args, n, 0, "mousereleased");
+  double y = love_number(r, args, n, 1, "mousereleased");
   int touch = love_boolean(args, n, 3, 0);
-  int cancelled = love_optional(args, n, 4, 1, "mousereleased") == 0;
+  int cancelled = love_optional(r, args, n, 4, 1, "mousereleased") == 0;
   int lx = local_x(x), ly = local_y(y);
   if (touch && touching) {
     touching = 0;
@@ -259,8 +259,8 @@ LOVE_NATIVE(ui_mousereleased) {
 LOVE_NATIVE(ui_wheelmoved) {
   (void)self;
   require_open("wheelmoved");
-  double dx = love_number(args, n, 0, "wheelmoved");
-  double dy = love_number(args, n, 1, "wheelmoved");
+  double dx = love_number(r, args, n, 0, "wheelmoved");
+  double dy = love_number(r, args, n, 1, "wheelmoved");
   if (!zx_ui.pointer.valid) {
     return zx_boolean(0);
   }

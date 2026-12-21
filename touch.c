@@ -71,7 +71,7 @@ LOVE_NATIVE(touch_get_position) {
     zx_error("Unknown active touch");
   }
   ZxValue result[] = {zx_number(touch->x), zx_number(touch->y)};
-  return zx_lua_pack(r, result, 2);
+  return zlua_pack(r, result, 2);
 }
 
 LOVE_NATIVE(touch_get_pressure) {
@@ -83,7 +83,7 @@ LOVE_NATIVE(touch_get_pressure) {
 }
 
 LOVE_NATIVE(touch_get_touches) {
-  ZxValue list = zx_table(r, LOVE_TOUCH_SLOTS, 0);
+  ZxValue list = zlua_table(r, LOVE_TOUCH_SLOTS, 0);
   ZxRoots roots = {r->roots, &list, 1};
   r->roots = &roots;
   double at = 1;
@@ -91,7 +91,7 @@ LOVE_NATIVE(touch_get_touches) {
     if (love_touches[i].used) {
       char text[24];
       id_text(text, love_touches[i].id);
-      zx_table_set(r, list, zx_number(at++), love_text(r, text));
+      zlua_table_set(r, list, zx_number(at++), love_text(r, text));
     }
   }
   r->roots = roots.parent;

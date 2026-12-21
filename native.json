@@ -9,6 +9,7 @@
   "native": {
     "sources": [
       "module.c",
+      "registry.c",
       "thread.c",
       "data.c",
       "encode.c",
@@ -67,6 +68,7 @@
   "windows": {
     "sources": [
       "module.c",
+      "registry.c",
       "thread.c",
       "data.c",
       "encode.c",
@@ -111,6 +113,7 @@
   "android": {
     "sources": [
       "module.c",
+      "registry.c",
       "thread.c",
       "data.c",
       "encode.c",
@@ -152,6 +155,7 @@
   "web": {
     "sources": [
       "module.c",
+      "registry.c",
       "thread.c",
       "data.c",
       "encode.c",

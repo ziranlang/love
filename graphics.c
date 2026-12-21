@@ -599,8 +599,8 @@ static int supports_format(const GLint *codes, GLint count, unsigned code) {
 LOVE_NATIVE(get_image_formats) {
   love_boot(r);
   ZxValue result = love_argument(args, n, 0);
-  if (result.type != ZX_TABLE) {
-    result = zx_table(r, 0, 64);
+  if (!zlua_is_table(result)) {
+    result = zlua_table(r, 0, 64);
   }
   ZxRoots roots = {r->roots, &result, 1};
   r->roots = &roots;
@@ -609,7 +609,8 @@ LOVE_NATIVE(get_image_formats) {
                                     "rg32f",   "rgba32f",  "rgba4", "rgb5a1",  "rgb565",
                                     "rgb10a2", "rg11b10f", NULL};
   for (int i = 0; raw[i]; i++) {
-    zx_table_set(r, result, love_text(r, raw[i]), zx_boolean(!strcmp(raw[i], "rgba8")));
+    zlua_table_set(r, result, love_text(r, raw[i]),
+                   zx_boolean(!strcmp(raw[i], "rgba8")));
   }
   GLint count;
   GLint *codes = compressed_formats(&count);
@@ -620,7 +621,7 @@ LOVE_NATIVE(get_image_formats) {
       format++;
       supported |= supports_format(codes, count, format->linear);
     }
-    zx_table_set(r, result, love_text(r, format->name), zx_boolean(supported));
+    zlua_table_set(r, result, love_text(r, format->name), zx_boolean(supported));
   }
   free(codes);
   r->roots = roots.parent;
@@ -954,8 +955,8 @@ LOVE_NATIVE(get_front) {
   return love_text(r, windings[STATE.clockwise]);
 }
 
-static int stencil_ref(const ZxValue *args, size_t n, size_t i, int def) {
-  double x = love_optional(args, n, i, def, "stencil");
+static int stencil_ref(ZxRuntime *r, const ZxValue *args, size_t n, size_t i, int def) {
+  double x = love_optional(r, args, n, i, def, "stencil");
   if (!(x >= 0 && x <= 255)) {
     zx_error("Invalid stencil reference");
   }
@@ -969,7 +970,7 @@ LOVE_NATIVE(set_stencil) {
   int mode = love_is_nil(love_argument(args, n, 0))
                  ? 0
                  : option(r, args, n, 0, comparisons, "setStencilTest");
-  int ref = stencil_ref(args, n, 1, 0);
+  int ref = stencil_ref(r, args, n, 1, 0);
   love_graphics_flush();
   STATE.compare_stencil = mode;
   STATE.reference = ref;
@@ -991,9 +992,9 @@ LOVE_NATIVE(stencil) {
   int action = love_is_nil(love_argument(args, n, 1))
                    ? 0
                    : option(r, args, n, 1, actions, "stencil");
-  int ref = stencil_ref(args, n, 2, 1);
+  int ref = stencil_ref(r, args, n, 2, 1);
   int numeric = love_argument(args, n, 3).type == ZX_NUMBER;
-  int initial = numeric ? stencil_ref(args, n, 3, 0) : 0;
+  int initial = numeric ? stencil_ref(r, args, n, 3, 0) : 0;
   int clear = numeric || !love_boolean(args, n, 3, 0);
   love_graphics_flush();
   if (target_canvas && canvas_texture == &target_canvas->texture) {
@@ -1556,11 +1557,11 @@ LOVE_NATIVE(capture_screenshot) {
   }
   ZxValue queue = love_registry(r, "graphics.screenshots");
   if (!screenshot_count) {
-    queue = zx_table(r, 0, 0);
+    queue = zlua_table(r, 0, 0);
     love_set_registry(r, "graphics.screenshots", queue);
   }
   screenshot_runtime = r;
-  zx_table_set(r, queue, zx_number(++screenshot_count), destination);
+  zlua_table_set(r, queue, zx_number(++screenshot_count), destination);
   return love_nothing(r);
 }
 
@@ -1609,13 +1610,13 @@ static void deliver_screenshots(int x, int y, int width, int height) {
   }
   values[1] = love_image_data(r, width, height, pixels);
   for (size_t i = 1; i <= count; i++) {
-    ZxValue destination = zx_table_get(values[0], zx_number(i));
+    ZxValue destination = zlua_table_get(values[0], zx_number(i));
     int ok;
     if (destination.type == ZX_FUNCTION) {
       ok = zx_protected_call(r, destination, values + 1, 1, &values[3]);
     } else {
       values[2] = love_text(r, screenshot_format(r, destination));
-      ZxValue encoder = zx_lua_index(r, values[1], love_text(r, "encode"));
+      ZxValue encoder = zlua_index(r, values[1], love_text(r, "encode"));
       ZxValue encode_args[] = {values[1], values[2], destination};
       ok = zx_protected_call(r, encoder, encode_args, 3, &values[3]);
     }
@@ -1662,13 +1663,14 @@ void love_graphics_present(void) {
 
 /* Drawing parameters */
 
-static LoveColor color_arguments(const ZxValue *args, size_t n, const char *function) {
+static LoveColor color_arguments(ZxRuntime *r, const ZxValue *args, size_t n,
+                                 const char *function) {
   ZxValue first = love_argument(args, n, 0);
-  if (first.type == ZX_TABLE) {
+  if (zlua_is_table(first)) {
     double c[4] = {1, 1, 1, 1};
     for (int i = 0; i < 4; i++) {
       double number;
-      if (zx_lua_tonumber(zx_table_get(first, zx_number(i + 1)), &number)) {
+      if (zlua_tonumber(r, zlua_table_get(first, zx_number(i + 1)), &number)) {
         c[i] = number;
       } else if (i < 3) {
         zx_error("bad argument #1 to '%s' (expected four numbers)", function);
@@ -1676,20 +1678,20 @@ static LoveColor color_arguments(const ZxValue *args, size_t n, const char *func
     }
     return (LoveColor){(float)c[0], (float)c[1], (float)c[2], (float)c[3]};
   }
-  return (LoveColor){(float)love_number(args, n, 0, function),
-                     (float)love_number(args, n, 1, function),
-                     (float)love_number(args, n, 2, function),
-                     (float)love_optional(args, n, 3, 1, function)};
+  return (LoveColor){(float)love_number(r, args, n, 0, function),
+                     (float)love_number(r, args, n, 1, function),
+                     (float)love_number(r, args, n, 2, function),
+                     (float)love_optional(r, args, n, 3, 1, function)};
 }
 
 static ZxValue color_values(ZxRuntime *r, LoveColor c) {
   ZxValue values[] = {zx_number(c.r), zx_number(c.g), zx_number(c.b), zx_number(c.a)};
-  return zx_lua_pack(r, values, 4);
+  return zlua_pack(r, values, 4);
 }
 
 LOVE_NATIVE(set_color) {
   (void)self;
-  STATE.color = color_arguments(args, n, "setColor");
+  STATE.color = color_arguments(r, args, n, "setColor");
   return love_nothing(r);
 }
 
@@ -1702,7 +1704,7 @@ LOVE_NATIVE(get_color) {
 
 LOVE_NATIVE(set_background_color) {
   (void)self;
-  background = color_arguments(args, n, "setBackgroundColor");
+  background = color_arguments(r, args, n, "setBackgroundColor");
   return love_nothing(r);
 }
 
@@ -1720,24 +1722,22 @@ LOVE_NATIVE(clear) {
   LoveColor c = background;
   int has_color = n && !love_is_nil(args[0]) && args[0].type != ZX_BOOLEAN;
   if (has_color) {
-    c = color_arguments(args, n, "clear");
+    c = color_arguments(r, args, n, "clear");
   }
-  size_t tests_at = has_color && args[0].type != ZX_TABLE ? 4 : 1;
+  size_t tests_at = has_color && !zlua_is_table(args[0]) ? 4 : 1;
   ZxValue stencil = love_argument(args, n, tests_at);
   ZxValue clear_depth = love_argument(args, n, tests_at + 1);
   int stencil_value = stencil.type == ZX_NUMBER
-                          ? love_image_integer(&stencil, 1, 0, "clear stencil")
+                          ? love_image_integer(r, &stencil, 1, 0, "clear stencil")
                           : 0;
   double depth_value = clear_depth.type == ZX_NUMBER ? clear_depth.number : 1;
   if (!isfinite(depth_value)) {
     zx_error("Invalid depth clear value");
   }
-  GLbitfield mask = !n || args[0].type != ZX_BOOLEAN || zx_lua_truth(args[0])
-                        ? GL_COLOR_BUFFER_BIT
-                        : 0;
-  mask |=
-      stencil.type != ZX_BOOLEAN || zx_lua_truth(stencil) ? GL_STENCIL_BUFFER_BIT : 0;
-  mask |= clear_depth.type != ZX_BOOLEAN || zx_lua_truth(clear_depth)
+  GLbitfield mask =
+      !n || args[0].type != ZX_BOOLEAN || zlua_truth(args[0]) ? GL_COLOR_BUFFER_BIT : 0;
+  mask |= stencil.type != ZX_BOOLEAN || zlua_truth(stencil) ? GL_STENCIL_BUFFER_BIT : 0;
+  mask |= clear_depth.type != ZX_BOOLEAN || zlua_truth(clear_depth)
               ? GL_DEPTH_BUFFER_BIT
               : 0;
   glClearColor(c.r, c.g, c.b, c.a);
@@ -1781,15 +1781,15 @@ LOVE_NATIVE(translate) {
                   0,
                   0,
                   1,
-                  (float)love_number(args, n, 0, "translate"),
-                  (float)love_number(args, n, 1, "translate")};
+                  (float)love_number(r, args, n, 0, "translate"),
+                  (float)love_number(r, args, n, 1, "translate")};
   STATE.transform = love_matrix_multiply(STATE.transform, t);
   return love_nothing(r);
 }
 
 LOVE_NATIVE(rotate) {
   (void)self;
-  double angle = love_number(args, n, 0, "rotate");
+  double angle = love_number(r, args, n, 0, "rotate");
   float c = (float)cos(angle), s = (float)sin(angle);
   STATE.transform =
       love_matrix_multiply(STATE.transform, (LoveMatrix){c, s, -s, c, 0, 0});
@@ -1798,8 +1798,8 @@ LOVE_NATIVE(rotate) {
 
 LOVE_NATIVE(scale) {
   (void)self;
-  double sx = love_number(args, n, 0, "scale");
-  double sy = love_optional(args, n, 1, sx, "scale");
+  double sx = love_number(r, args, n, 0, "scale");
+  double sy = love_optional(r, args, n, 1, sx, "scale");
   STATE.transform = love_matrix_multiply(
       STATE.transform, (LoveMatrix){(float)sx, 0, 0, (float)sy, 0, 0});
   return love_nothing(r);
@@ -1807,8 +1807,8 @@ LOVE_NATIVE(scale) {
 
 LOVE_NATIVE(shear) {
   (void)self;
-  float kx = (float)love_number(args, n, 0, "shear");
-  float ky = (float)love_number(args, n, 1, "shear");
+  float kx = (float)love_number(r, args, n, 0, "shear");
+  float ky = (float)love_number(r, args, n, 1, "shear");
   STATE.transform =
       love_matrix_multiply(STATE.transform, (LoveMatrix){1, ky, kx, 1, 0, 0});
   return love_nothing(r);
@@ -1886,26 +1886,27 @@ LOVE_NATIVE(pop) {
 LOVE_NATIVE(transform_point) {
   (void)self;
   float out[2];
-  love_graphics_point(STATE.transform, (float)love_number(args, n, 0, "transformPoint"),
-                      (float)love_number(args, n, 1, "transformPoint"), out);
+  love_graphics_point(STATE.transform,
+                      (float)love_number(r, args, n, 0, "transformPoint"),
+                      (float)love_number(r, args, n, 1, "transformPoint"), out);
   ZxValue values[] = {zx_number(out[0]), zx_number(out[1])};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(inverse_transform_point) {
   (void)self;
   LoveMatrix m = STATE.transform;
   double det = m.a * m.d - m.b * m.c;
-  double x = love_number(args, n, 0, "inverseTransformPoint") - m.e;
-  double y = love_number(args, n, 1, "inverseTransformPoint") - m.f;
+  double x = love_number(r, args, n, 0, "inverseTransformPoint") - m.e;
+  double y = love_number(r, args, n, 1, "inverseTransformPoint") - m.f;
   ZxValue values[] = {zx_number((m.d * x - m.c * y) / det),
                       zx_number((-m.b * x + m.a * y) / det)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(set_line_width) {
   (void)self;
-  STATE.line_width = (float)love_number(args, n, 0, "setLineWidth");
+  STATE.line_width = (float)love_number(r, args, n, 0, "setLineWidth");
   return love_nothing(r);
 }
 
@@ -1919,7 +1920,7 @@ LOVE_NATIVE(get_line_width) {
 
 LOVE_NATIVE(set_point_size) {
   (void)self;
-  STATE.point_size = (float)love_number(args, n, 0, "setPointSize");
+  STATE.point_size = (float)love_number(r, args, n, 0, "setPointSize");
   return love_nothing(r);
 }
 
@@ -2032,7 +2033,7 @@ LOVE_NATIVE(get_blend_mode) {
   ZxValue values[] = {
       love_text(r, blend_names[STATE.blend]),
       love_text(r, STATE.premultiplied ? "premultiplied" : "alphamultiply")};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(set_scissor) {
@@ -2043,7 +2044,8 @@ LOVE_NATIVE(set_scissor) {
   } else {
     STATE.scissor = 1;
     for (int i = 0; i < 4; i++) {
-      STATE.scissor_rect[i] = (int)floor(love_number(args, n, (size_t)i, "setScissor"));
+      STATE.scissor_rect[i] =
+          (int)floor(love_number(r, args, n, (size_t)i, "setScissor"));
     }
     if (STATE.scissor_rect[2] < 0) {
       STATE.scissor_rect[2] = 0;
@@ -2058,10 +2060,10 @@ LOVE_NATIVE(set_scissor) {
 
 LOVE_NATIVE(intersect_scissor) {
   (void)self;
-  int x = (int)love_number(args, n, 0, "intersectScissor");
-  int y = (int)love_number(args, n, 1, "intersectScissor");
-  int w = (int)love_number(args, n, 2, "intersectScissor");
-  int h = (int)love_number(args, n, 3, "intersectScissor");
+  int x = (int)love_number(r, args, n, 0, "intersectScissor");
+  int y = (int)love_number(r, args, n, 1, "intersectScissor");
+  int w = (int)love_number(r, args, n, 2, "intersectScissor");
+  int h = (int)love_number(r, args, n, 3, "intersectScissor");
   if (STATE.scissor) {
     int x2 = fmin(x + w, STATE.scissor_rect[0] + STATE.scissor_rect[2]);
     int y2 = fmin(y + h, STATE.scissor_rect[1] + STATE.scissor_rect[3]);
@@ -2090,7 +2092,7 @@ LOVE_NATIVE(get_scissor) {
   ZxValue values[] = {
       zx_number(STATE.scissor_rect[0]), zx_number(STATE.scissor_rect[1]),
       zx_number(STATE.scissor_rect[2]), zx_number(STATE.scissor_rect[3])};
-  return zx_lua_pack(r, values, 4);
+  return zlua_pack(r, values, 4);
 }
 
 /* The drawing area: a canvas while one is set; for a guest, the area its
@@ -2139,7 +2141,7 @@ LOVE_NATIVE(get_dimensions) {
   double width, height;
   area(r, &width, &height);
   ZxValue values[] = {zx_number(width), zx_number(height)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(get_pixel_width) {
@@ -2155,7 +2157,7 @@ LOVE_NATIVE(get_pixel_height) {
 LOVE_NATIVE(get_pixel_dimensions) {
   love_boot(r);
   ZxValue values[] = {zx_number(view_width), zx_number(view_height)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(get_stack_depth) {
@@ -2189,7 +2191,7 @@ LOVE_NATIVE(get_default_filter) {
   (void)n;
   ZxValue name = love_text(r, default_nearest ? "nearest" : "linear");
   ZxValue values[] = {name, name, zx_number(1)};
-  return zx_lua_pack(r, values, 3);
+  return zlua_pack(r, values, 3);
 }
 
 LOVE_NATIVE(is_active) {
@@ -2301,13 +2303,13 @@ static void mesh_trace(void *data, void (*mark)(ZxValue)) {
 const ZxClass love_mesh_class = {
     .name = "Mesh", .finalize = mesh_finalize, .trace = mesh_trace};
 
-static double mesh_component(ZxValue vertex, int index, double fallback) {
+static double mesh_component(ZxRuntime *r, ZxValue vertex, int index, double fallback) {
   double number;
-  ZxValue value = zx_table_get(vertex, zx_number(index));
+  ZxValue value = zlua_table_get(vertex, zx_number(index));
   if (love_is_nil(value)) {
     return fallback;
   }
-  if (!zx_lua_tonumber(value, &number)) {
+  if (!zlua_tonumber(r, value, &number)) {
     zx_error("bad argument #1 to 'newMesh' (vertex component %d must be a number)",
              index);
   }
@@ -2349,16 +2351,17 @@ static size_t checked_index(double x, size_t count) {
   return (size_t)x - 1;
 }
 
-static ZmRange draw_range(const ZxValue *args, size_t n) {
+static ZmRange draw_range(ZxRuntime *r, const ZxValue *args, size_t n) {
   if (love_is_nil(love_argument(args, n, 1))) {
     return (ZmRange){0};
   }
-  return (ZmRange){checked_index(love_number(args, n, 1, "setDrawRange"), INT32_MAX),
-                   checked_index(love_number(args, n, 2, "setDrawRange"), INT32_MAX) +
-                       1};
+  return (ZmRange){
+      checked_index(love_number(r, args, n, 1, "setDrawRange"), INT32_MAX),
+      checked_index(love_number(r, args, n, 2, "setDrawRange"), INT32_MAX) + 1};
 }
 
-static void set_components(LoveMesh *m, size_t i, int a, const ZxValue *v, size_t n) {
+static void set_components(ZxRuntime *r, LoveMesh *m, size_t i, int a, const ZxValue *v,
+                           size_t n) {
   if (m->attributes) {
     int first = a ? a - 1 : 0, end = a ? a : m->attributes;
     float *destination = m->custom + (i * m->attributes + first) * 4;
@@ -2368,9 +2371,9 @@ static void set_components(LoveMesh *m, size_t i, int a, const ZxValue *v, size_
       destination[3] = 1;
       for (int component = 0; component < entry->components; component++, input++) {
         double default_value = entry->kind ? 1 : 0;
-        double value = n && v->type == ZX_TABLE
-                           ? mesh_component(v[0], input + 1, default_value)
-                           : love_optional(v, n, input, default_value, "setVertex");
+        double value = n && zlua_is_table(*v)
+                           ? mesh_component(r, v[0], input + 1, default_value)
+                           : love_optional(r, v, n, input, default_value, "setVertex");
         if (entry->kind) {
           double units = entry->kind == 1 ? 255 : 65535;
           value = floor(fmin(1, fmax(0, value)) * units) / units;
@@ -2391,10 +2394,10 @@ static void set_components(LoveMesh *m, size_t i, int a, const ZxValue *v, size_
   for (int j = start; j < end; j++) {
     double d = j >= 4 ? 1 : 0;
     int k = j - start;
-    if (n && v->type == ZX_TABLE) {
-      d = mesh_component(v[0], k + 1, d);
+    if (n && zlua_is_table(*v)) {
+      d = mesh_component(r, v[0], k + 1, d);
     } else {
-      d = love_optional(v, n, k, d, "setVertex");
+      d = love_optional(r, v, n, k, d, "setVertex");
     }
     data[j] = j >= 4 ? zm_channel((float)d) / 255.f : (float)d;
   }
@@ -2433,9 +2436,9 @@ static ZxValue get_components(ZxRuntime *r, LoveMesh *m, size_t i, int a) {
 }
 
 #define MESH LoveMesh *m = love_check(args, n, 0, &love_mesh_class, "Mesh")
-#define VERTEX checked_index(love_number(args, n, 1, "Mesh"), m->count)
+#define VERTEX checked_index(love_number(r, args, n, 1, "Mesh"), m->count)
 #define ATTRIBUTE                                                                      \
-  (int)checked_index(love_number(args, n, 2, "Mesh"),                                  \
+  (int)checked_index(love_number(r, args, n, 2, "Mesh"),                               \
                      m->attributes ? m->attributes : 3) +                              \
       1
 
@@ -2461,7 +2464,7 @@ LOVE_NATIVE(mesh_range) {
 
 LOVE_NATIVE(mesh_set_range) {
   MESH;
-  m->range = draw_range(args, n);
+  m->range = draw_range(r, args, n);
   return love_nothing(r);
 }
 
@@ -2481,7 +2484,7 @@ LOVE_NATIVE(mesh_set_vertex) {
   if (n < 3) {
     zx_error("Expected vertex");
   }
-  set_components(m, i, 0, args + 2, n - 2);
+  set_components(r, m, i, 0, args + 2, n - 2);
   return love_nothing(r);
 }
 
@@ -2492,26 +2495,27 @@ LOVE_NATIVE(mesh_set_attribute) {
   if (n < 4) {
     zx_error("Expected attribute");
   }
-  set_components(m, i, a, args + 3, n - 3);
+  set_components(r, m, i, a, args + 3, n - 3);
   return love_nothing(r);
 }
 
 LOVE_NATIVE(mesh_set_vertices) {
   MESH;
-  if (love_argument(args, n, 1).type != ZX_TABLE) {
+  if (!zlua_is_table(love_argument(args, n, 1))) {
     zx_error("Expected vertices");
   }
-  size_t first = checked_index(love_optional(args, n, 2, 1, "setVertices"), m->count),
-         count = zx_table_length(args[1]);
+  size_t first =
+             checked_index(love_optional(r, args, n, 2, 1, "setVertices"), m->count),
+         count = zlua_table_length(args[1]);
   if (count > m->count - first) {
     zx_error("Too many vertices");
   }
   for (size_t i = 0; i < count; i++) {
-    ZxValue v = zx_table_get(args[1], zx_number(i + 1));
-    if (v.type != ZX_TABLE) {
+    ZxValue v = zlua_table_get(args[1], zx_number(i + 1));
+    if (!zlua_is_table(v)) {
       zx_error("Expected vertex");
     }
-    set_components(m, i + first, 0, &v, 1);
+    set_components(r, m, i + first, 0, &v, 1);
   }
   return love_nothing(r);
 }
@@ -2610,21 +2614,21 @@ LOVE_NATIVE(mesh_enable) {
 LOVE_NATIVE(mesh_format) {
   MESH;
   int count = m->attributes ? m->attributes : 3;
-  ZxValue values[] = {zx_table(r, count, 0), zx_void()};
+  ZxValue values[] = {zlua_table(r, count, 0), zx_void()};
   ZxRoots roots = {r->roots, values, 2};
   r->roots = &roots;
   for (int i = 0; i < count; i++) {
     const MeshAttribute *entry = &m->format[i];
-    values[1] = zx_table(r, 3, 0);
-    zx_table_set(r, values[1], zx_number(1),
-                 love_text(r, m->attributes ? entry->name : attributes[i]));
-    zx_table_set(r, values[1], zx_number(2),
-                 love_text(r, attribute_kinds[m->attributes ? entry->kind : i == 2]));
-    zx_table_set(r, values[1], zx_number(3),
-                 zx_number(m->attributes ? entry->components
-                           : i == 2      ? 4
-                                         : 2));
-    zx_table_set(r, values[0], zx_number(i + 1), values[1]);
+    values[1] = zlua_table(r, 3, 0);
+    zlua_table_set(r, values[1], zx_number(1),
+                   love_text(r, m->attributes ? entry->name : attributes[i]));
+    zlua_table_set(r, values[1], zx_number(2),
+                   love_text(r, attribute_kinds[m->attributes ? entry->kind : i == 2]));
+    zlua_table_set(r, values[1], zx_number(3),
+                   zx_number(m->attributes ? entry->components
+                             : i == 2      ? 4
+                                           : 2));
+    zlua_table_set(r, values[0], zx_number(i + 1), values[1]);
   }
   r->roots = roots.parent;
   return values[0];
@@ -2635,9 +2639,9 @@ LOVE_NATIVE(mesh_map) {
   if (!m->indices) {
     return zx_null();
   }
-  ZxValue t = zx_table(r, m->mapped, 0);
+  ZxValue t = zlua_table(r, m->mapped, 0);
   for (size_t i = 0; i < m->mapped; i++) {
-    zx_table_set(r, t, zx_number(i + 1), zx_number(m->indices[i] + 1));
+    zlua_table_set(r, t, zx_number(i + 1), zx_number(m->indices[i] + 1));
   }
   return t;
 }
@@ -2681,19 +2685,19 @@ LOVE_NATIVE(mesh_set_map) {
     m->mapped = count;
     return love_nothing(r);
   }
-  int table = v.type == ZX_TABLE;
-  size_t count = love_is_nil(v) ? 0 : table ? zx_table_length(v) : n - 1;
+  int table = zlua_is_table(v);
+  size_t count = love_is_nil(v) ? 0 : table ? zlua_table_length(v) : n - 1;
   for (size_t i = 0; i < count; i++) {
-    ZxValue x = table ? zx_table_get(v, zx_number(i + 1)) : args[i + 1];
-    checked_index(love_number(&x, 1, 0, "setVertexMap"), m->count);
+    ZxValue x = table ? zlua_table_get(v, zx_number(i + 1)) : args[i + 1];
+    checked_index(love_number(r, &x, 1, 0, "setVertexMap"), m->count);
   }
   size_t *indices = count ? calloc(count, sizeof(*indices)) : NULL;
   if (count && !indices) {
     zx_error("out of memory");
   }
   for (size_t i = 0; i < count; i++) {
-    ZxValue x = table ? zx_table_get(v, zx_number(i + 1)) : args[i + 1];
-    indices[i] = checked_index(love_number(&x, 1, 0, "setVertexMap"), m->count);
+    ZxValue x = table ? zlua_table_get(v, zx_number(i + 1)) : args[i + 1];
+    indices[i] = checked_index(love_number(r, &x, 1, 0, "setVertexMap"), m->count);
   }
   free(m->indices);
   m->indices = indices;
@@ -2739,11 +2743,11 @@ LOVE_NATIVE(new_mesh) {
   love_boot(r);
   ZxValue format = love_argument(args, n, 0);
   ZxValue head =
-      format.type == ZX_TABLE ? zx_table_get(format, zx_number(1)) : zx_void();
+      zlua_is_table(format) ? zlua_table_get(format, zx_number(1)) : zx_void();
   int custom =
-      head.type == ZX_TABLE && zx_table_get(head, zx_number(1)).type == ZX_STRING;
+      zlua_is_table(head) && zlua_table_get(head, zx_number(1)).type == ZX_STRING;
   ZxValue vertices = love_argument(args, n, custom);
-  if (vertices.type != ZX_TABLE && vertices.type != ZX_NUMBER) {
+  if (!zlua_is_table(vertices) && vertices.type != ZX_NUMBER) {
     zx_error("bad argument to 'newMesh' (table or vertex count expected)");
   }
   int mode = love_is_nil(love_argument(args, n, 1 + custom))
@@ -2751,8 +2755,8 @@ LOVE_NATIVE(new_mesh) {
                  : option(r, args, n, 1 + custom, topologies, "newMesh");
   size_t count = vertices.type == ZX_NUMBER
                      ? checked_index(vertices.number, INT32_MAX / 6) + 1
-                     : zx_table_length(vertices);
-  size_t attribute_count = custom ? zx_table_length(format) : 0;
+                     : zlua_table_length(vertices);
+  size_t attribute_count = custom ? zlua_table_length(format) : 0;
   if (!count || count > INT32_MAX / 6 || attribute_count > LOVE_MAX_ATTRIBUTES ||
       (attribute_count && count > SIZE_MAX / sizeof(float) / 4 / attribute_count)) {
     zx_error("Invalid mesh size or vertex format");
@@ -2771,15 +2775,16 @@ LOVE_NATIVE(new_mesh) {
       zx_error("out of memory");
     }
     for (size_t i = 0; i < attribute_count; i++) {
-      ZxValue entry = zx_table_get(format, zx_number(i + 1));
-      ZxValue fields[] = {zx_table_get(entry, zx_number(1)),
-                          zx_table_get(entry, zx_number(2)),
-                          zx_table_get(entry, zx_number(3))};
+      ZxValue entry = zlua_table_get(format, zx_number(i + 1));
+      ZxValue fields[] = {zlua_table_get(entry, zx_number(1)),
+                          zlua_table_get(entry, zx_number(2)),
+                          zlua_table_get(entry, zx_number(3))};
       MeshAttribute *attr = &mesh->format[i];
       attr->kind = (unsigned char)option(r, fields, 3, 1, attribute_kinds,
                                          "newMesh vertex format");
       attr->components =
-          (unsigned char)(checked_index(love_number(fields, 3, 2, "newMesh"), 4) + 1);
+          (unsigned char)(checked_index(love_number(r, fields, 3, 2, "newMesh"), 4) +
+                          1);
       attr->name = love_string(r, fields, 3, 0, NULL, "newMesh attribute name");
     }
   } else {
@@ -2792,14 +2797,14 @@ LOVE_NATIVE(new_mesh) {
   }
   for (size_t i = 0; i < count; i++) {
     if (vertices.type == ZX_NUMBER) {
-      set_components(mesh, i, 0, NULL, 0);
+      set_components(r, mesh, i, 0, NULL, 0);
       continue;
     }
-    ZxValue vertex = zx_table_get(vertices, zx_number((double)(i + 1)));
-    if (vertex.type != ZX_TABLE) {
+    ZxValue vertex = zlua_table_get(vertices, zx_number((double)(i + 1)));
+    if (!zlua_is_table(vertex)) {
       zx_error("bad argument #1 to 'newMesh' (vertex %zu must be a table)", i + 1);
     }
-    set_components(mesh, i, 0, &vertex, 1);
+    set_components(r, mesh, i, 0, &vertex, 1);
   }
   mesh->count = count;
   mesh->mode = mode;
@@ -2979,7 +2984,7 @@ static void draw_mesh_instanced(const LoveMesh *mesh, LoveMatrix matrix,
 
 static ZxValue draw_mesh(ZxRuntime *r, const LoveMesh *mesh, const ZxValue *args,
                          size_t n, size_t at, int instances) {
-  LoveMatrix m = zm_concat(STATE.transform, love_local_matrix(args, n, at));
+  LoveMatrix m = zm_concat(STATE.transform, love_local_matrix(r, args, n, at));
   size_t count = zm_visible(mesh->range, mesh->indices ? mesh->mapped : mesh->count);
   if (!count || !instances) {
     return love_nothing(r);
@@ -3038,26 +3043,26 @@ static ZxValue draw_mesh(ZxRuntime *r, const LoveMesh *mesh, const ZxValue *args
 LOVE_NATIVE(draw_instanced) {
   love_boot(r);
   LoveMesh *mesh = love_check(args, n, 0, &love_mesh_class, "drawInstanced");
-  int instances = love_image_integer(args, n, 1, "drawInstanced");
+  int instances = love_image_integer(r, args, n, 1, "drawInstanced");
   if (instances < 0) {
     zx_error("Invalid number of mesh instances");
   }
   return draw_mesh(r, mesh, args, n, 2, instances);
 }
 
-LoveMatrix love_local_matrix(const ZxValue *args, size_t n, size_t at) {
+LoveMatrix love_local_matrix(ZxRuntime *r, const ZxValue *args, size_t n, size_t at) {
   if (love_argument(args, n, at).type == ZX_USERDATA) {
     return love_transform_matrix(args + at, n - at);
   }
-  double sx = love_optional(args, n, at + 3, 1, "draw");
-  return love_matrix_compose(love_optional(args, n, at, 0, "draw"),
-                             love_optional(args, n, at + 1, 0, "draw"),
-                             love_optional(args, n, at + 2, 0, "draw"), sx,
-                             love_optional(args, n, at + 4, sx, "draw"),
-                             love_optional(args, n, at + 5, 0, "draw"),
-                             love_optional(args, n, at + 6, 0, "draw"),
-                             love_optional(args, n, at + 7, 0, "draw"),
-                             love_optional(args, n, at + 8, 0, "draw"));
+  double sx = love_optional(r, args, n, at + 3, 1, "draw");
+  return love_matrix_compose(love_optional(r, args, n, at, 0, "draw"),
+                             love_optional(r, args, n, at + 1, 0, "draw"),
+                             love_optional(r, args, n, at + 2, 0, "draw"), sx,
+                             love_optional(r, args, n, at + 4, sx, "draw"),
+                             love_optional(r, args, n, at + 5, 0, "draw"),
+                             love_optional(r, args, n, at + 6, 0, "draw"),
+                             love_optional(r, args, n, at + 7, 0, "draw"),
+                             love_optional(r, args, n, at + 8, 0, "draw"));
 }
 
 typedef struct {
@@ -3120,7 +3125,7 @@ static ZxValue sprite_store(ZxRuntime *r, const ZxValue *args, size_t n, int upd
                             int layered) {
   SPRITES;
   size_t i =
-      update ? checked_index(love_number(args, n, 1, "set"), s->count) : s->count;
+      update ? checked_index(love_number(r, args, n, 1, "set"), s->count) : s->count;
   size_t at = update ? 2 : 1;
   const LoveTexture *t = love_drawable_texture(s->texture);
   int layer = 0;
@@ -3128,11 +3133,11 @@ static ZxValue sprite_store(ZxRuntime *r, const ZxValue *args, size_t n, int upd
     if (t->type != LOVE_TEXTURE_ARRAY) {
       zx_error("SpriteBatch does not use an array texture");
     }
-    layer =
-        (int)checked_index(love_number(args, n, at++, "SpriteBatch layer"), t->slices);
+    layer = (int)checked_index(love_number(r, args, n, at++, "SpriteBatch layer"),
+                               t->slices);
   }
   LoveQuad *q = zx_userdata_data(love_argument(args, n, at), &love_quad_class);
-  ZmSprite item = {love_local_matrix(args, n, at + !!q), s->color,
+  ZmSprite item = {love_local_matrix(r, args, n, at + !!q), s->color,
                    q ? *q : (LoveQuad){0, 0, t->width, t->height, t->width, t->height}};
   if (!update) {
     sprite_reserve(s, i + 1);
@@ -3189,7 +3194,7 @@ LOVE_NATIVE(sprite_size) {
 
 LOVE_NATIVE(sprite_range) {
   SPRITES;
-  s->range = draw_range(args, n);
+  s->range = draw_range(r, args, n);
   return love_nothing(r);
 }
 
@@ -3202,7 +3207,7 @@ LOVE_NATIVE(sprite_set_color) {
   SPRITES;
   s->color = love_is_nil(love_argument(args, n, 1))
                  ? (LoveColor){1, 1, 1, 1}
-                 : color_arguments(args + 1, n - 1, "setColor");
+                 : color_arguments(r, args + 1, n - 1, "setColor");
   return love_nothing(r);
 }
 
@@ -3286,7 +3291,8 @@ LOVE_NATIVE(new_batch) {
     zx_error("Expected a texture");
   }
   size_t capacity =
-      checked_index(love_optional(args, n, 1, 1000, "newSpriteBatch"), INT32_MAX) + 1;
+      checked_index(love_optional(r, args, n, 1, 1000, "newSpriteBatch"), INT32_MAX) +
+      1;
   int hint = love_is_nil(love_argument(args, n, 2))
                  ? 0
                  : option(r, args, n, 2, hints, "newSpriteBatch");
@@ -3416,7 +3422,7 @@ LOVE_NATIVE(draw) {
   LoveQuad *quad =
       texture ? zx_userdata_data(love_argument(args, n, 1), &love_quad_class) : NULL;
   size_t at = quad ? 2 : 1;
-  LoveMatrix m = zm_concat(STATE.transform, love_local_matrix(args, n, at));
+  LoveMatrix m = zm_concat(STATE.transform, love_local_matrix(r, args, n, at));
   if (texture) {
     love_draw_quad(texture, quad, m, STATE.color);
   } else if (!draw_sprites(drawable, m, STATE.color) &&
@@ -3500,10 +3506,11 @@ LOVE_NATIVE(draw_layer) {
   if (!texture || texture->type != LOVE_TEXTURE_ARRAY) {
     zx_error("drawLayer requires an array texture");
   }
-  int layer = (int)checked_index(love_number(args, n, 1, "drawLayer"), texture->slices);
+  int layer =
+      (int)checked_index(love_number(r, args, n, 1, "drawLayer"), texture->slices);
   LoveQuad *quad = zx_userdata_data(love_argument(args, n, 2), &love_quad_class);
   LoveMatrix matrix =
-      zm_concat(STATE.transform, love_local_matrix(args, n, 2 + !!quad));
+      zm_concat(STATE.transform, love_local_matrix(r, args, n, 2 + !!quad));
   draw_texture_layer(texture, quad, matrix, STATE.color, layer);
   return love_nothing(r);
 }
@@ -3629,10 +3636,10 @@ static int canvas_format_supported(size_t index, int readable) {
 LOVE_NATIVE(get_canvas_formats) {
   love_boot(r);
   ZxValue first = love_argument(args, n, 0);
-  int readable = first.type == ZX_BOOLEAN ? zx_lua_truth(first) : -1;
+  int readable = first.type == ZX_BOOLEAN ? zlua_truth(first) : -1;
   ZxValue table = love_argument(args, n, readable >= 0 ? 1 : 0);
-  if (table.type != ZX_TABLE) {
-    table = zx_table(r, 0, LOVE_PIXEL_FORMATS + 2);
+  if (!zlua_is_table(table)) {
+    table = zlua_table(r, 0, LOVE_PIXEL_FORMATS + 2);
   }
   ZxRoots roots = {r->roots, &table, 1};
   r->roots = &roots;
@@ -3641,13 +3648,13 @@ LOVE_NATIVE(get_canvas_formats) {
                             ? canvas_pixel_formats[i].attachment == GL_COLOR_ATTACHMENT0
                             : readable;
     int supported = canvas_format_supported(i, test_readable);
-    zx_table_set(r, table, love_text(r, canvas_pixel_formats[i].name),
-                 zx_boolean(supported));
+    zlua_table_set(r, table, love_text(r, canvas_pixel_formats[i].name),
+                   zx_boolean(supported));
   }
-  zx_table_set(r, table, love_text(r, "normal"),
-               zx_boolean(canvas_format_supported(0, readable != 0)));
-  zx_table_set(r, table, love_text(r, "hdr"),
-               zx_boolean(canvas_format_supported(1, readable != 0)));
+  zlua_table_set(r, table, love_text(r, "normal"),
+                 zx_boolean(canvas_format_supported(0, readable != 0)));
+  zlua_table_set(r, table, love_text(r, "hdr"),
+                 zx_boolean(canvas_format_supported(1, readable != 0)));
   r->roots = roots.parent;
   return table;
 }
@@ -3675,13 +3682,14 @@ static void canvas_finish(LoveCanvas *canvas) {
 const ZxClass love_canvas_class = {.name = "Canvas", .finalize = canvas_finalize};
 
 /* Image and Canvas Lua methods share mip and sampler validation. */
-static LoveTexture *check_texture(const ZxValue *args, size_t n, int check_level) {
+static LoveTexture *check_texture(ZxRuntime *r, const ZxValue *args, size_t n,
+                                  int check_level) {
   LoveTexture *t = love_drawable_texture(love_argument(args, n, 0));
   if (!t) {
     zx_error("Texture expected");
   }
   if (check_level) {
-    double level = love_optional(args, n, 1, 1, "Texture");
+    double level = love_optional(r, args, n, 1, 1, "Texture");
     if (!(level >= 1 && level <= t->levels && level == floor(level))) {
       zx_error("Invalid mipmap index");
     }
@@ -3689,58 +3697,58 @@ static LoveTexture *check_texture(const ZxValue *args, size_t n, int check_level
   return t;
 }
 
-static int mip_dimension(int value, const ZxValue *args, size_t n) {
-  int index = (int)love_optional(args, n, 1, 1, "Texture") - 1;
+static int mip_dimension(ZxRuntime *r, int value, const ZxValue *args, size_t n) {
+  int index = (int)love_optional(r, args, n, 1, 1, "Texture") - 1;
   return (value >> index) ? value >> index : 1;
 }
 
 LOVE_NATIVE(texture_width) {
-  return zx_number(mip_dimension(check_texture(args, n, 1)->width, args, n));
+  return zx_number(mip_dimension(r, check_texture(r, args, n, 1)->width, args, n));
 }
 
 LOVE_NATIVE(texture_height) {
-  return zx_number(mip_dimension(check_texture(args, n, 1)->height, args, n));
+  return zx_number(mip_dimension(r, check_texture(r, args, n, 1)->height, args, n));
 }
 
 LOVE_NATIVE(texture_dimensions) {
-  LoveTexture *t = check_texture(args, n, 1);
-  ZxValue result[] = {zx_number(mip_dimension(t->width, args, n)),
-                      zx_number(mip_dimension(t->height, args, n))};
-  return zx_lua_pack(r, result, 2);
+  LoveTexture *t = check_texture(r, args, n, 1);
+  ZxValue result[] = {zx_number(mip_dimension(r, t->width, args, n)),
+                      zx_number(mip_dimension(r, t->height, args, n))};
+  return zlua_pack(r, result, 2);
 }
 
 LOVE_NATIVE(texture_format) {
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   return love_text(r, t->compressed_format ? t->compressed_format
                       : t->format          ? t->format
                                            : "rgba8");
 }
 
 LOVE_NATIVE(texture_level_count) {
-  return zx_number(check_texture(args, n, 0)->levels);
+  return zx_number(check_texture(r, args, n, 0)->levels);
 }
 
 LOVE_NATIVE(texture_type) {
-  return love_text(r, texture_types[check_texture(args, n, 0)->type]);
+  return love_text(r, texture_types[check_texture(r, args, n, 0)->type]);
 }
 
 LOVE_NATIVE(texture_readable) {
-  return zx_boolean(!check_texture(args, n, 0)->unreadable);
+  return zx_boolean(!check_texture(r, args, n, 0)->unreadable);
 }
 
 LOVE_NATIVE(texture_depth) {
-  LoveTexture *t = check_texture(args, n, 1);
-  return zx_number(t->type == LOVE_TEXTURE_VOLUME ? mip_dimension(t->slices, args, n)
+  LoveTexture *t = check_texture(r, args, n, 1);
+  return zx_number(t->type == LOVE_TEXTURE_VOLUME ? mip_dimension(r, t->slices, args, n)
                                                   : 1);
 }
 
 LOVE_NATIVE(texture_layers) {
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   return zx_number(t->type == LOVE_TEXTURE_ARRAY ? t->slices : 1);
 }
 
 LOVE_NATIVE(texture_dpi) {
-  float dpi = check_texture(args, n, 0)->dpi;
+  float dpi = check_texture(r, args, n, 0)->dpi;
   return zx_number(dpi > 0 ? dpi : 1);
 }
 
@@ -3769,13 +3777,13 @@ void love_filter_arguments(ZxRuntime *r, const ZxValue *args, size_t n, int *min
   *mag = love_is_nil(love_argument(args, n, 2))
              ? *min
              : texture_mode(r, args, n, 2, filters, "setFilter");
-  if (love_optional(args, n, 3, 1, "setFilter") != 1) {
+  if (love_optional(r, args, n, 3, 1, "setFilter") != 1) {
     zx_error("Anisotropic texture filtering is unsupported");
   }
 }
 
 LOVE_NATIVE(texture_set_filter) {
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   int min, mag;
   love_filter_arguments(r, args, n, &min, &mag);
   love_texture_filters(t, min, mag);
@@ -3783,18 +3791,18 @@ LOVE_NATIVE(texture_set_filter) {
 }
 
 LOVE_NATIVE(texture_get_filter) {
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   ZxValue result[] = {love_text(r, filters[t->min_nearest]),
                       love_text(r, filters[t->mag_nearest]), zx_number(1)};
-  return zx_lua_pack(r, result, 3);
+  return zlua_pack(r, result, 3);
 }
 
 LOVE_NATIVE(texture_set_mipmap_filter) {
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   int mode = love_is_nil(love_argument(args, n, 1))
                  ? 0
                  : 1 + texture_mode(r, args, n, 1, filters, "setMipmapFilter");
-  float sharpness = love_optional(args, n, 2, 0, "setMipmapFilter");
+  float sharpness = love_optional(r, args, n, 2, 0, "setMipmapFilter");
   if ((mode && t->levels < 2) || t->unreadable) {
     zx_error("Texture has no mipmap chain");
   }
@@ -3814,15 +3822,15 @@ LOVE_NATIVE(texture_set_mipmap_filter) {
 }
 
 LOVE_NATIVE(texture_get_mipmap_filter) {
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   ZxValue result[] = {t->mip_filter ? love_text(r, filters[t->mip_filter - 1])
                                     : zx_void(),
                       zx_number(t->mip_sharpness)};
-  return zx_lua_pack(r, result, 2);
+  return zlua_pack(r, result, 2);
 }
 
 LOVE_NATIVE(texture_set_depth_sample_mode) {
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   int mode = love_is_nil(love_argument(args, n, 1))
                  ? 0
                  : 1 + texture_mode(r, args, n, 1, comparisons, "setDepthSampleMode");
@@ -3846,13 +3854,13 @@ LOVE_NATIVE(texture_set_depth_sample_mode) {
 }
 
 LOVE_NATIVE(texture_get_depth_sample_mode) {
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   return t->depth_compare ? love_text(r, comparisons[t->depth_compare - 1]) : zx_void();
 }
 
 LOVE_NATIVE(texture_set_wrap) {
   static const GLint mode[] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, 0x812D};
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   int x = texture_mode(r, args, n, 1, wraps, "setWrap");
   int y = love_is_nil(love_argument(args, n, 2))
               ? x
@@ -3880,10 +3888,10 @@ LOVE_NATIVE(texture_set_wrap) {
 }
 
 LOVE_NATIVE(texture_get_wrap) {
-  LoveTexture *t = check_texture(args, n, 0);
+  LoveTexture *t = check_texture(r, args, n, 0);
   ZxValue result[] = {love_text(r, wraps[t->wrap_s]), love_text(r, wraps[t->wrap_t]),
                       love_text(r, wraps[t->wrap_r])};
-  return zx_lua_pack(r, result, 3);
+  return zlua_pack(r, result, 3);
 }
 
 const LoveFunction love_texture_methods[] = {
@@ -3915,13 +3923,13 @@ LOVE_NATIVE(canvas_new_image_data) {
   if (texture_is_target(&canvas->texture)) {
     zx_error("Cannot read pixels from the active Canvas");
   }
-  double level = love_optional(args, n, 2, 1, "newImageData");
+  double level = love_optional(r, args, n, 2, 1, "newImageData");
   if (!(level >= 1 && level <= canvas->texture.levels && level == floor(level))) {
     zx_error("Invalid mipmap index");
   }
   if (canvas->texture.unreadable ||
       canvas->format->attachment != GL_COLOR_ATTACHMENT0 ||
-      love_optional(args, n, 1, 1, "newImageData") != 1) {
+      love_optional(r, args, n, 1, 1, "newImageData") != 1) {
     zx_error("Canvas pixels cannot be read from this slice");
   }
   int mip = (int)level;
@@ -3929,10 +3937,10 @@ LOVE_NATIVE(canvas_new_image_data) {
   int full_height = mip_size(canvas->texture.height, mip - 1);
   int x = 0, y = 0, width = full_width, height = full_height;
   if (!love_is_nil(love_argument(args, n, 3))) {
-    x = love_image_integer(args, n, 3, "newImageData");
-    y = love_image_integer(args, n, 4, "newImageData");
-    width = love_image_integer(args, n, 5, "newImageData");
-    height = love_image_integer(args, n, 6, "newImageData");
+    x = love_image_integer(r, args, n, 3, "newImageData");
+    y = love_image_integer(r, args, n, 4, "newImageData");
+    width = love_image_integer(r, args, n, 5, "newImageData");
+    height = love_image_integer(r, args, n, 6, "newImageData");
   }
   if (x < 0 || y < 0 || width <= 0 || height <= 0 || x > full_width - width ||
       y > full_height - height || (size_t)width > SIZE_MAX / 4 / (size_t)height) {
@@ -4135,12 +4143,12 @@ static void set_target_list(LoveCanvas *const *canvases, size_t count,
 
 static void set_target_table(ZxRuntime *r, ZxValue table) {
   LoveCanvas *canvases[LOVE_TARGETS];
-  size_t count = zx_table_length(table);
+  size_t count = zlua_table_length(table);
   if (count > LOVE_TARGETS) {
     zx_error("Too many Canvas render targets");
   }
   for (size_t i = 0; i < count; i++) {
-    ZxValue item = zx_table_get(table, zx_number(i + 1));
+    ZxValue item = zlua_table_get(table, zx_number(i + 1));
     canvases[i] = love_check(&item, 1, 0, &love_canvas_class, "setCanvas");
   }
   ZxValue depth_value = love_field(r, table, "depthstencil");
@@ -4151,8 +4159,8 @@ static void set_target_table(ZxRuntime *r, ZxValue table) {
   }
   set_target_list(canvases, count, depth_canvas);
   if (!depth_canvas && target_canvas &&
-      (zx_lua_truth(depth_value) || zx_lua_truth(love_field(r, table, "depth")) ||
-       zx_lua_truth(love_field(r, table, "stencil")))) {
+      (zlua_truth(depth_value) || zlua_truth(love_field(r, table, "depth")) ||
+       zlua_truth(love_field(r, table, "stencil")))) {
     attach_tests(target_canvas);
     if (current_framebuffer == targets_framebuffer) {
       glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
@@ -4173,7 +4181,7 @@ LOVE_NATIVE(canvas_render_to) {
   set_target(c);
   love_set_registry(r, "canvas", args[0]);
   int ok = zx_protected_call(r, callback, args + 2, n - 2, &saved[1]);
-  if (saved[0].type == ZX_TABLE) {
+  if (zlua_is_table(saved[0])) {
     set_target_table(r, saved[0]);
   } else {
     set_target(zx_userdata_data(saved[0], &love_canvas_class));
@@ -4199,12 +4207,12 @@ LOVE_NATIVE(new_canvas) {
   love_boot(r);
   int width = love_is_nil(love_argument(args, n, 0))
                   ? window_width
-                  : love_image_integer(args, n, 0, "newCanvas");
+                  : love_image_integer(r, args, n, 0, "newCanvas");
   int height = love_is_nil(love_argument(args, n, 1))
                    ? window_height
-                   : love_image_integer(args, n, 1, "newCanvas");
+                   : love_image_integer(r, args, n, 1, "newCanvas");
   ZxValue settings = love_argument(args, n, 2);
-  if (!love_is_nil(settings) && settings.type != ZX_TABLE &&
+  if (!love_is_nil(settings) && !zlua_is_table(settings) &&
       settings.type != ZX_OBJECT) {
     zx_error("Expected a Canvas settings table");
   }
@@ -4242,14 +4250,14 @@ LOVE_NATIVE(new_canvas) {
   int color = format->attachment == GL_COLOR_ATTACHMENT0;
   int readable = love_boolean(&requested_readable, 1, 0, color);
   float dpi =
-      (float)love_optional(&requested_dpi, 1, 0, dpi_scale, "newCanvas dpiscale");
+      (float)love_optional(r, &requested_dpi, 1, 0, dpi_scale, "newCanvas dpiscale");
   int mipmap =
       love_is_nil(requested_mipmap)
           ? LOVE_MIPMAP_NONE
           : option(r, &requested_mipmap, 1, 0, mipmap_modes, "newCanvas mipmaps");
   int samples = love_is_nil(requested_samples)
                     ? 0
-                    : love_image_integer(&requested_samples, 1, 0, "newCanvas msaa");
+                    : love_image_integer(r, &requested_samples, 1, 0, "newCanvas msaa");
   GLint limit = 0, max_samples = 0;
   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
   glGetIntegerv(GL_MAX_SAMPLES, &max_samples);
@@ -4339,7 +4347,7 @@ LOVE_NATIVE(new_canvas) {
 LOVE_NATIVE(set_canvas) {
   love_boot(r);
   ZxValue value = love_argument(args, n, 0);
-  if (value.type == ZX_TABLE) {
+  if (zlua_is_table(value)) {
     set_target_table(r, value);
   } else if (n > 1) {
     if (n > LOVE_TARGETS) {
@@ -4349,11 +4357,11 @@ LOVE_NATIVE(set_canvas) {
     for (size_t i = 0; i < n; i++) {
       canvases[i] = love_check(args, n, i, &love_canvas_class, "setCanvas");
     }
-    value = zx_table(r, n, 0);
+    value = zlua_table(r, n, 0);
     ZxRoots roots = {r->roots, &value, 1};
     r->roots = &roots;
     for (size_t i = 0; i < n; i++) {
-      zx_table_set(r, value, zx_number(i + 1), args[i]);
+      zlua_table_set(r, value, zx_number(i + 1), args[i]);
     }
     set_target_list(canvases, n, NULL);
     love_set_registry(r, "canvas", value);
@@ -4372,14 +4380,14 @@ LOVE_NATIVE(set_canvas) {
 
 LOVE_NATIVE(get_canvas) {
   ZxValue value = love_registry(r, "canvas");
-  if (value.type != ZX_TABLE || depth_target) {
+  if (!zlua_is_table(value) || depth_target) {
     return value;
   }
   ZxValue canvases[LOVE_TARGETS];
-  size_t count = zx_table_length(value);
+  size_t count = zlua_table_length(value);
   count = count > LOVE_TARGETS ? LOVE_TARGETS : count;
   for (size_t i = 0; i < count; i++) {
-    canvases[i] = zx_table_get(value, zx_number(i + 1));
+    canvases[i] = zlua_table_get(value, zx_number(i + 1));
   }
   return count ? love_values(r, canvases, count) : zx_null();
 }
@@ -4448,8 +4456,8 @@ static int clamp_zero_supported(void) {
 LOVE_NATIVE(get_supported) {
   love_boot(r);
   ZxValue table = love_argument(args, n, 0);
-  if (table.type != ZX_TABLE) {
-    table = zx_table(r, 0, 8);
+  if (!zlua_is_table(table)) {
+    table = zlua_table(r, 0, 8);
   }
   ZxRoots roots = {r->roots, &table, 1};
   r->roots = &roots;
@@ -4457,12 +4465,13 @@ LOVE_NATIVE(get_supported) {
                         "instancing",       "lighten",
                         "pixelshaderhighp", "shaderderivatives"};
   for (size_t i = 0; i < sizeof core / sizeof *core; i++) {
-    zx_table_set(r, table, love_text(r, core[i]), zx_boolean(1));
+    zlua_table_set(r, table, love_text(r, core[i]), zx_boolean(1));
   }
-  zx_table_set(r, table, love_text(r, "clampzero"), zx_boolean(clamp_zero_supported()));
+  zlua_table_set(r, table, love_text(r, "clampzero"),
+                 zx_boolean(clamp_zero_supported()));
   GLint targets = 0;
   glGetIntegerv(GL_MAX_DRAW_BUFFERS, &targets);
-  zx_table_set(r, table, love_text(r, "multicanvasformats"), zx_boolean(targets > 1));
+  zlua_table_set(r, table, love_text(r, "multicanvasformats"), zx_boolean(targets > 1));
   r->roots = roots.parent;
   return table;
 }
@@ -4470,8 +4479,8 @@ LOVE_NATIVE(get_supported) {
 LOVE_NATIVE(get_texture_types) {
   love_boot(r);
   ZxValue table = love_argument(args, n, 0);
-  if (table.type != ZX_TABLE) {
-    table = zx_table(r, 0, 4);
+  if (!zlua_is_table(table)) {
+    table = zlua_table(r, 0, 4);
   }
   ZxRoots roots = {r->roots, &table, 1};
   r->roots = &roots;
@@ -4480,7 +4489,7 @@ LOVE_NATIVE(get_texture_types) {
   for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
     GLint limit = 0;
     glGetIntegerv(keys[i], &limit);
-    zx_table_set(r, table, love_text(r, texture_types[i]), zx_boolean(limit > 0));
+    zlua_table_set(r, table, love_text(r, texture_types[i]), zx_boolean(limit > 0));
   }
   r->roots = roots.parent;
   return table;
@@ -4489,8 +4498,8 @@ LOVE_NATIVE(get_texture_types) {
 LOVE_NATIVE(get_stats) {
   love_boot(r);
   ZxValue table = love_argument(args, n, 0);
-  if (table.type != ZX_TABLE) {
-    table = zx_table(r, 0, 8);
+  if (!zlua_is_table(table)) {
+    table = zlua_table(r, 0, 8);
   }
   ZxRoots roots = {r->roots, &table, 1};
   r->roots = &roots;
@@ -4501,7 +4510,7 @@ LOVE_NATIVE(get_stats) {
       draw_calls,   batched_draws, shader_switches,       canvas_switches,
       canvas_count, image_count,   (double)texture_memory};
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
-    zx_table_set(r, table, love_text(r, names[i]), zx_number(values[i]));
+    zlua_table_set(r, table, love_text(r, names[i]), zx_number(values[i]));
   }
   r->roots = roots.parent;
   return table;
@@ -4528,8 +4537,8 @@ LOVE_NATIVE(discard) {
                                       : GL_COLOR_ATTACHMENT0;
   size_t colors = target_count ? target_count : attachment == GL_COLOR_ATTACHMENT0;
   for (size_t i = 0; i < colors; i++) {
-    int selected = color.type == ZX_TABLE
-                       ? zx_lua_truth(zx_table_get(color, zx_number(i + 1)))
+    int selected = zlua_is_table(color)
+                       ? zlua_truth(zlua_table_get(color, zx_number(i + 1)))
                        : love_boolean(args, n, 0, 1);
     if (selected) {
       attachments[count++] =
@@ -4563,19 +4572,19 @@ LOVE_NATIVE(system_limits) {
                 {"canvasmsaa", GL_MAX_SAMPLES},
                 {"multicanvas", GL_MAX_DRAW_BUFFERS}};
 
-  ZxValue table = zx_table(r, 0, 8);
+  ZxValue table = zlua_table(r, 0, 8);
   ZxRoots roots = {r->roots, &table, 1};
   r->roots = &roots;
   for (size_t i = 0; i < sizeof limits / sizeof limits[0]; i++) {
     GLint value = 0;
     glGetIntegerv(limits[i].key, &value);
-    zx_table_set(r, table, love_text(r, limits[i].name), zx_number(value));
+    zlua_table_set(r, table, love_text(r, limits[i].name), zx_number(value));
   }
   GLfloat points[2] = {0};
   glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, points);
-  zx_table_set(r, table, love_text(r, "pointsize"), zx_number(points[1]));
+  zlua_table_set(r, table, love_text(r, "pointsize"), zx_number(points[1]));
   /* The sampler API currently accepts only isotropic filtering. */
-  zx_table_set(r, table, love_text(r, "anisotropy"), zx_number(1));
+  zlua_table_set(r, table, love_text(r, "anisotropy"), zx_number(1));
   r->roots = roots.parent;
   return table;
 }

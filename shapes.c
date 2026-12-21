@@ -279,12 +279,12 @@ LOVE_NATIVE(rectangle) {
   (void)self;
   love_boot(r);
   int fill = fill_mode(r, args, n, "rectangle");
-  double x = love_number(args, n, 1, "rectangle");
-  double y = love_number(args, n, 2, "rectangle");
-  double w = love_number(args, n, 3, "rectangle");
-  double h = love_number(args, n, 4, "rectangle");
-  double rx = love_optional(args, n, 5, 0, "rectangle");
-  double ry = love_optional(args, n, 6, rx, "rectangle");
+  double x = love_number(r, args, n, 1, "rectangle");
+  double y = love_number(r, args, n, 2, "rectangle");
+  double w = love_number(r, args, n, 3, "rectangle");
+  double h = love_number(r, args, n, 4, "rectangle");
+  double rx = love_optional(r, args, n, 5, 0, "rectangle");
+  double ry = love_optional(r, args, n, 6, rx, "rectangle");
   if (fill && rx <= 0 && ry <= 0) {
     fill_rectangle(x, y, w, h);
     return love_nothing(r);
@@ -346,9 +346,9 @@ LOVE_NATIVE(circle) {
   (void)self;
   love_boot(r);
   int fill = fill_mode(r, args, n, "circle");
-  double radius = love_number(args, n, 3, "circle");
-  ellipse_shape(r, args, n, fill, love_number(args, n, 1, "circle"),
-                love_number(args, n, 2, "circle"), radius, radius,
+  double radius = love_number(r, args, n, 3, "circle");
+  ellipse_shape(r, args, n, fill, love_number(r, args, n, 1, "circle"),
+                love_number(r, args, n, 2, "circle"), radius, radius,
                 love_argument(args, n, 4));
   return love_nothing(r);
 }
@@ -357,9 +357,10 @@ LOVE_NATIVE(ellipse) {
   (void)self;
   love_boot(r);
   int fill = fill_mode(r, args, n, "ellipse");
-  ellipse_shape(r, args, n, fill, love_number(args, n, 1, "ellipse"),
-                love_number(args, n, 2, "ellipse"), love_number(args, n, 3, "ellipse"),
-                love_number(args, n, 4, "ellipse"), love_argument(args, n, 5));
+  ellipse_shape(r, args, n, fill, love_number(r, args, n, 1, "ellipse"),
+                love_number(r, args, n, 2, "ellipse"),
+                love_number(r, args, n, 3, "ellipse"),
+                love_number(r, args, n, 4, "ellipse"), love_argument(args, n, 5));
   return love_nothing(r);
 }
 
@@ -380,10 +381,11 @@ LOVE_NATIVE(arc) {
     }
     at = 2;
   }
-  double x = love_number(args, n, at, "arc"), y = love_number(args, n, at + 1, "arc");
-  double radius = love_number(args, n, at + 2, "arc");
-  double from = love_number(args, n, at + 3, "arc"),
-         to = love_number(args, n, at + 4, "arc");
+  double x = love_number(r, args, n, at, "arc"),
+         y = love_number(r, args, n, at + 1, "arc");
+  double radius = love_number(r, args, n, at + 2, "arc");
+  double from = love_number(r, args, n, at + 3, "arc"),
+         to = love_number(r, args, n, at + 4, "arc");
   int count = segments_for(radius, fabs(to - from), love_argument(args, n, at + 5));
   Points p = {0};
   if (pie) {
@@ -397,12 +399,12 @@ LOVE_NATIVE(arc) {
 static void collect(ZxRuntime *r, const ZxValue *args, size_t n, size_t from, Points *p,
                     const char *function) {
   ZxValue first = love_argument(args, n, from);
-  if (first.type == ZX_TABLE) {
-    size_t length = zx_table_length(first);
+  if (zlua_is_table(first)) {
+    size_t length = zlua_table_length(first);
     for (size_t i = 1; i + 1 <= length; i += 2) {
       double x, y;
-      if (!zx_lua_tonumber(zx_table_get(first, zx_number((double)i)), &x) ||
-          !zx_lua_tonumber(zx_table_get(first, zx_number((double)i + 1)), &y)) {
+      if (!zlua_tonumber(r, zlua_table_get(first, zx_number((double)i)), &x) ||
+          !zlua_tonumber(r, zlua_table_get(first, zx_number((double)i + 1)), &y)) {
         zx_error("bad coordinates given to '%s'", function);
       }
       add(p, (float)x, (float)y);
@@ -411,8 +413,8 @@ static void collect(ZxRuntime *r, const ZxValue *args, size_t n, size_t from, Po
   }
   (void)r;
   for (size_t i = from; i + 1 < n; i += 2) {
-    add(p, (float)love_number(args, n, i, function),
-        (float)love_number(args, n, i + 1, function));
+    add(p, (float)love_number(r, args, n, i, function),
+        (float)love_number(r, args, n, i + 1, function));
   }
 }
 

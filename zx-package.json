@@ -19,6 +19,7 @@
     "ziran/crypto": "c434f24a69c7367d21681fc9241e748db29a639f",
     "ziran/files": "e736ae770856b02ba3acf735623f6c1bd52b7dea",
     "ziran/host": "4b8ff0335328e3eb10b80df78f8194800eaa1f50",
+    "ziran/lua": "e33676756e20c249a716a27f88a482c6c427345c",
     "ziran/math": "4ce3fc9de6811a1048a47fe9abdc57c35a894d69",
     "ziran/raster": "16434bdbaf42ff6888d35caf99029aae0c763bcc",
     "ziran/zip": "0bad7815052ebed3f3f042ed8f1ef65e1bf208c9"

@@ -79,7 +79,7 @@ LOVE_NATIVE(step) {
 
 LOVE_NATIVE(timer_sleep) {
   (void)self;
-  double seconds = love_number(args, n, 0, "sleep");
+  double seconds = love_number(r, args, n, 0, "sleep");
   if (seconds > 0) {
 #ifdef __EMSCRIPTEN__
     emscripten_sleep((unsigned)ceil(seconds * 1000));

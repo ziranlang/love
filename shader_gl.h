@@ -518,17 +518,17 @@ static ZxValue shader_send_values(ZxRuntime *r, const ZxValue *args, size_t n,
         int index = row_major ? row * columns + column : column * rows + row;
         ZxValue item = value;
         if (columns > 1 || rows > 1) {
-          item = zx_table_get(value, zx_number(index + 1));
-          if (columns > 1 && zx_table_get(value, zx_number(1)).type == ZX_TABLE) {
+          item = zlua_table_get(value, zx_number(index + 1));
+          if (columns > 1 && zlua_is_table(zlua_table_get(value, zx_number(1)))) {
             ZxValue group =
-                zx_table_get(value, zx_number((row_major ? row : column) + 1));
-            item = zx_table_get(group, zx_number((row_major ? column : row) + 1));
+                zlua_table_get(value, zx_number((row_major ? row : column) + 1));
+            item = zlua_table_get(group, zx_number((row_major ? column : row) + 1));
           }
         }
         double number;
         if (integer && item.type == ZX_BOOLEAN) {
-          number = zx_lua_truth(item);
-        } else if (!zx_lua_tonumber(item, &number) &&
+          number = zlua_truth(item);
+        } else if (!zlua_tonumber(r, item, &number) &&
                    !(color && row == 3 && love_is_nil(item))) {
           free(floats);
           free(ints);

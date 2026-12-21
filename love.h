@@ -8,6 +8,7 @@
  */
 
 #include "zx/runtime.h"
+#include "../lua/native.h"
 #include "ziran_batch.h"
 
 #include <stddef.h>
@@ -51,9 +52,10 @@ ZxValue love_values(ZxRuntime *, const ZxValue *values, size_t count);
 ZxValue love_nothing(ZxRuntime *);
 ZxValue love_argument(const ZxValue *args, size_t n, size_t index);
 int love_is_nil(ZxValue);
-double love_number(const ZxValue *args, size_t n, size_t index, const char *function);
-double love_optional(const ZxValue *args, size_t n, size_t index, double fallback,
-                     const char *function);
+double love_number(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
+                   const char *function);
+double love_optional(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
+                     double fallback, const char *function);
 int love_boolean(const ZxValue *args, size_t n, size_t index, int fallback);
 char *love_string(ZxRuntime *, const ZxValue *args, size_t n, size_t index,
                   size_t *length, const char *function);
@@ -225,7 +227,7 @@ void love_texture_add_glyph(LoveTexture *, int x, int y, int width, int height,
                             const unsigned char *rgba);
 void love_texture_filters(LoveTexture *, int min_nearest, int mag_nearest);
 void love_filter_arguments(ZxRuntime *, const ZxValue *, size_t, int *min, int *mag);
-LoveMatrix love_local_matrix(const ZxValue *, size_t, size_t);
+LoveMatrix love_local_matrix(ZxRuntime *r, const ZxValue *, size_t, size_t);
 LoveMatrix love_transform_matrix(const ZxValue *, size_t);
 void love_texture_destroy(LoveTexture *);
 int love_default_nearest(void);
@@ -235,7 +237,7 @@ LoveMatrix love_matrix_multiply(LoveMatrix a, LoveMatrix b);
 float love_line_width(void);
 float love_point_size(void);
 extern const LoveFunction love_texture_methods[];
-int love_image_integer(const ZxValue *args, size_t n, size_t index,
+int love_image_integer(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
                        const char *function);
 
 typedef struct {

@@ -50,8 +50,9 @@ static int container(ZxRuntime *r, const ZxValue *args, size_t n) {
   return option(r, args, n, 0, (const char *[]){"string", "data", NULL});
 }
 
-static size_t count_arg(const ZxValue *args, size_t n, size_t index, size_t def) {
-  double x = love_optional(args, n, index, (double)def, "data");
+static size_t count_arg(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
+                        size_t def) {
+  double x = love_optional(r, args, n, index, (double)def, "data");
   if (!(x >= 0 && x <= INT_MAX && x == floor(x))) {
     zx_error("Invalid byte count");
   }
@@ -143,13 +144,14 @@ static uint8_t *copy_range(const uint8_t *p, size_t length) {
 
 LOVE_NATIVE(new_bytes) {
   if (n && args[0].type == ZX_NUMBER) {
-    size_t size = count_arg(args, n, 0, 0);
+    size_t size = count_arg(r, args, n, 0, 0);
     if (!size) {
       zx_error("Expected a positive size");
     }
     return data_result(r, 1, calloc(size, 1), size, -1, zx_void());
   }
-  size_t start = count_arg(args, n, 1, 0), length = count_arg(args, n, 2, 0), size;
+  size_t start = count_arg(r, args, n, 1, 0), length = count_arg(r, args, n, 2, 0),
+         size;
   uint8_t *own;
   const uint8_t *p = input(r, args, n, 0, &size, &own);
   if (start > size || length > size - start) {
@@ -169,7 +171,7 @@ LOVE_NATIVE(new_bytes) {
 LOVE_NATIVE(new_view) {
   size_t size;
   const uint8_t *p = love_data_bytes(love_argument(args, n, 0), &size);
-  size_t start = count_arg(args, n, 1, 0), length = count_arg(args, n, 2, 0);
+  size_t start = count_arg(r, args, n, 1, 0), length = count_arg(r, args, n, 2, 0);
   if (!p || !length || start > size || length > size - start) {
     zx_error("Invalid data view range");
   }
@@ -268,7 +270,7 @@ LOVE_NATIVE(hash) {
 static ZxValue convert(ZxRuntime *r, const ZxValue *args, size_t n, int decode) {
   int object = container(r, args, n),
       hex = option(r, args, n, 1, (const char *[]){"base64", "hex", NULL});
-  size_t line = count_arg(args, n, 3, 0), size, len = 0;
+  size_t line = count_arg(r, args, n, 3, 0), size, len = 0;
   uint8_t *own;
   const uint8_t *p = input(r, args, n, 2, &size, &own);
   uint8_t *out =
@@ -287,7 +289,7 @@ LOVE_NATIVE(decode) {
 
 LOVE_NATIVE(compress_data) {
   int object = container(r, args, n), format = option(r, args, n, 1, formats);
-  double level = love_optional(args, n, 3, -1, "compress");
+  double level = love_optional(r, args, n, 3, -1, "compress");
   if (!(level >= -1 && level <= 9)) {
     zx_error("Invalid compression level");
   }
@@ -388,7 +390,7 @@ static size_t layout(ZxRuntime *r, const char *spec, const ZxValue *args, size_t
       extra = c == 'c' ? 0 : len + (c == 'z');
       word = len;
     } else if (c != 'X' && c != 'x') {
-      double x = love_number(args, n, start++, "pack");
+      double x = love_number(r, args, n, start++, "pack");
       if (!number_bits(x, f, &word)) {
         zx_error("Integer overflow in pack");
       }
@@ -430,7 +432,7 @@ LOVE_NATIVE(packed_size) {
 LOVE_NATIVE(pack) {
   Data *dest = zx_userdata_data(love_argument(args, n, 0), &bytes_class);
   int object = !dest && container(r, args, n);
-  size_t start = dest ? count_arg(args, n, 1, 0) : 0, index = dest ? 2 : 1;
+  size_t start = dest ? count_arg(r, args, n, 1, 0) : 0, index = dest ? 2 : 1;
   char *spec = love_string(r, args, n, index, NULL, "pack");
   size_t size = layout(r, spec, args, n, index + 1, NULL, 0);
   if (dest && (start > dest->size || size > dest->size - start)) {
@@ -448,7 +450,7 @@ LOVE_NATIVE(pack) {
 }
 
 LOVE_NATIVE(unpack) {
-  double position = love_optional(args, n, 2, 1, "unpack");
+  double position = love_optional(r, args, n, 2, 1, "unpack");
   char *spec = love_string(r, args, n, 0, NULL, "unpack");
   size_t size;
   uint8_t *own;

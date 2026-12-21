@@ -1,7 +1,6 @@
 #include "love.h"
 #include "file.h"
 #include "../zip/archive.h"
-#include "zx/lua_ops.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -736,12 +735,12 @@ LOVE_NATIVE(get_info) {
   if (!match) {
     return zx_void();
   }
-  if (info.type != ZX_TABLE) {
-    info = zx_table(r, 0, 4);
+  if (!zlua_is_table(info)) {
+    info = zlua_table(r, 0, 4);
   }
-  zx_table_set(r, info, love_text(r, "type"), love_text(r, type));
-  zx_table_set(r, info, love_text(r, "size"), zx_number((double)status.st_size));
-  zx_table_set(r, info, love_text(r, "modtime"), zx_number((double)status.st_mtime));
+  zlua_table_set(r, info, love_text(r, "type"), love_text(r, type));
+  zlua_table_set(r, info, love_text(r, "size"), zx_number((double)status.st_size));
+  zlua_table_set(r, info, love_text(r, "modtime"), zx_number((double)status.st_mtime));
   return info;
 }
 
@@ -1016,7 +1015,7 @@ static void add_item(void *opaque, const char *name, size_t length) {
 LOVE_NATIVE(get_directory_items) {
   (void)self;
   char *name = love_string(r, args, n, 0, NULL, "getDirectoryItems");
-  ZxValue items = zx_table(r, 16, 0);
+  ZxValue items = zlua_table(r, 16, 0);
   ZxRoots roots = {r->roots, &items, 1};
   r->roots = &roots;
   DirectoryItems list = {0};
@@ -1081,7 +1080,7 @@ LOVE_NATIVE(get_directory_items) {
 #endif
   qsort(list.names, list.count, sizeof *list.names, compare_names);
   for (size_t k = 0; k < list.count; k++) {
-    zx_table_set(r, items, zx_number((double)k + 1), love_text(r, list.names[k]));
+    zlua_table_set(r, items, zx_number((double)k + 1), love_text(r, list.names[k]));
     free(list.names[k]);
   }
   free(list.names);
@@ -1334,7 +1333,7 @@ LOVE_NATIVE(set_links) {
   if (!n || args[0].type != ZX_BOOLEAN) {
     zx_error("Expected boolean");
   }
-  symlinks_enabled = zx_lua_truth(args[0]);
+  symlinks_enabled = zlua_truth(args[0]);
   return love_nothing(r);
 }
 
@@ -1364,15 +1363,15 @@ LOVE_NATIVE(init_filesystem) {
 }
 
 static ZxValue package_path(ZxRuntime *r, const char *field, ZxValue value) {
-  ZxValue package = love_field(r, zx_lua_globals(r), "package");
-  if (package.type != ZX_TABLE) {
+  ZxValue package = love_field(r, zlua_globals(r), "package");
+  if (!zlua_is_table(package)) {
     zx_error("Lua package library unavailable");
   }
   if (value.type != ZX_VOID) {
     if (value.type != ZX_STRING) {
       zx_error("Expected path string");
     }
-    zx_table_set(r, package, love_text(r, field), value);
+    zlua_table_set(r, package, love_text(r, field), value);
     return love_nothing(r);
   }
   return love_field(r, package, field);
@@ -1402,13 +1401,12 @@ LOVE_NATIVE(set_c_require_path) {
 
 ZxValue love_compile_chunk(ZxRuntime *r, const char *data, size_t length,
                            const char *name) {
-  ZxValue loader = love_field(r, zx_lua_globals(r), "loadstring");
+  ZxValue loader = love_field(r, zlua_globals(r), "loadstring");
   if (loader.type != ZX_FUNCTION) {
     zx_error("Lua compiler unavailable");
   }
-  return zx_lua_call(r, ZX_LUA_KEEP, loader,
-                     (ZxValue[]){zx_byte_string(r, data, length), love_text(r, name)},
-                     2);
+  return zlua_call(r, ZLUA_KEEP, loader,
+                   (ZxValue[]){zx_byte_string(r, data, length), love_text(r, name)}, 2);
 }
 
 LOVE_NATIVE(load_chunk) {

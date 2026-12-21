@@ -55,8 +55,8 @@ static void trace(void *data, void (*mark)(ZxValue)) {
 static const ZxClass emitter_class = {
     .name = "ParticleSystem", .trace = trace, .finalize = finalize};
 #define EMITTER() ((Emitter *)love_check(args, n, 0, &emitter_class, __func__))
-#define NUMBER(i) love_number(args, n, i, __func__)
-#define OPTIONAL(i, v) love_optional(args, n, i, v, __func__)
+#define NUMBER(i) love_number(r, args, n, i, __func__)
+#define OPTIONAL(i, v) love_optional(r, args, n, i, v, __func__)
 
 static size_t capacity(double value) {
   if (!(value >= 1 && value <= 16777215)) {
@@ -326,21 +326,21 @@ LOVE_NATIVE(get_sizes) {
 
 LOVE_NATIVE(set_colors) {
   Emitter *e = EMITTER();
-  int tables = n > 1 && args[1].type == ZX_TABLE;
+  int tables = n > 1 && zlua_is_table(args[1]);
   size_t count = tables ? n - 1 : (n - 1) / 4;
   if (!count || count > 8 || (!tables && (n - 1) % 4)) {
     zx_error("Expected 1 to 8 RGBA colors");
   }
   double colors[8][4];
   for (size_t i = 0; i < count; i++) {
-    if (tables && args[i + 1].type != ZX_TABLE) {
+    if (tables && !zlua_is_table(args[i + 1])) {
       zx_error("Expected a color table");
     }
     for (size_t j = 0; j < 4; j++) {
       ZxValue channel =
-          tables ? zx_table_get(args[i + 1], zx_number(j + 1)) : args[1 + 4 * i + j];
-      colors[i][j] = j == 3 ? love_optional(&channel, 1, 0, 1, "setColors")
-                            : love_number(&channel, 1, 0, "setColors");
+          tables ? zlua_table_get(args[i + 1], zx_number(j + 1)) : args[1 + 4 * i + j];
+      colors[i][j] = j == 3 ? love_optional(r, &channel, 1, 0, 1, "setColors")
+                            : love_number(r, &channel, 1, 0, "setColors");
     }
   }
   memcpy(e->colors, colors, count * sizeof colors[0]);
@@ -354,9 +354,9 @@ LOVE_NATIVE(get_colors) {
   ZxRoots roots = {r->roots, result, 8};
   r->roots = &roots;
   for (size_t i = 0; i < e->color_count; i++) {
-    result[i] = zx_table(r, 4, 0);
+    result[i] = zlua_table(r, 4, 0);
     for (size_t j = 0; j < 4; j++) {
-      zx_table_set(r, result[i], zx_number(j + 1), zx_number(e->colors[i][j]));
+      zlua_table_set(r, result[i], zx_number(j + 1), zx_number(e->colors[i][j]));
     }
   }
   ZxValue packed = love_values(r, result, e->color_count);
@@ -366,10 +366,10 @@ LOVE_NATIVE(get_colors) {
 
 LOVE_NATIVE(set_quads) {
   Emitter *e = EMITTER();
-  int table = n > 1 && args[1].type == ZX_TABLE;
-  size_t count = table ? zx_table_length(args[1]) : n - 1;
+  int table = n > 1 && zlua_is_table(args[1]);
+  size_t count = table ? zlua_table_length(args[1]) : n - 1;
   for (size_t i = 0; i < count; i++) {
-    ZxValue q = table ? zx_table_get(args[1], zx_number(i + 1)) : args[i + 1];
+    ZxValue q = table ? zlua_table_get(args[1], zx_number(i + 1)) : args[i + 1];
     love_check(&q, 1, 0, &love_quad_class, "setQuads");
   }
   ZxValue *quads = count ? calloc(count, sizeof *quads) : NULL;
@@ -377,7 +377,7 @@ LOVE_NATIVE(set_quads) {
     zx_error("out of memory");
   }
   for (size_t i = 0; i < count; i++) {
-    quads[i] = table ? zx_table_get(args[1], zx_number(i + 1)) : args[i + 1];
+    quads[i] = table ? zlua_table_get(args[1], zx_number(i + 1)) : args[i + 1];
   }
   free(e->quads);
   e->quads = quads;
@@ -388,9 +388,9 @@ LOVE_NATIVE(set_quads) {
 
 LOVE_NATIVE(get_quads) {
   Emitter *e = EMITTER();
-  ZxValue table = zx_table(r, e->quad_count, 0);
+  ZxValue table = zlua_table(r, e->quad_count, 0);
   for (size_t i = 0; i < e->quad_count; i++) {
-    zx_table_set(r, table, zx_number(i + 1), e->quads[i]);
+    zlua_table_set(r, table, zx_number(i + 1), e->quads[i]);
   }
   return table;
 }

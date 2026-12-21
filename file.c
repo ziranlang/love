@@ -129,7 +129,7 @@ static ZxValue read_result(ZxRuntime *r, int data, char *name, unsigned char *by
 LOVE_NATIVE(read_file) {
   size_t at = love_argument(args, n, 1).type == ZX_STRING ? 1 : 0;
   int data = at && data_container(r, args, n, 0);
-  double limit = love_optional(args, n, at + 1, -1, "read");
+  double limit = love_optional(r, args, n, at + 1, -1, "read");
   if (!(limit >= 0 || limit == -1)) {
     return love_file_error(r, "Invalid read size");
   }
@@ -152,7 +152,7 @@ LOVE_NATIVE(read_file) {
 static const unsigned char *write_bytes(ZxRuntime *r, const ZxValue *args, size_t n,
                                         size_t *length, char **owned,
                                         const char *function) {
-  double limit = love_optional(args, n, 2, -1, function);
+  double limit = love_optional(r, args, n, 2, -1, function);
   const uint8_t *data = love_data_bytes(love_argument(args, n, 1), length);
   *owned = NULL;
   if (!data) {
@@ -179,7 +179,7 @@ static ZxValue write_file(ZxRuntime *r, const ZxValue *args, size_t n, const cha
   free(owned);
   if (!ok) {
     ZxValue values[] = {zx_boolean(0), love_text(r, strerror(errno))};
-    return zx_lua_pack(r, values, 2);
+    return zlua_pack(r, values, 2);
   }
   return zx_boolean(1);
 }
@@ -374,7 +374,7 @@ LOVE_NATIVE(stream_eof) {
 
 LOVE_NATIVE(stream_seek) {
   LoveFile *file = love_check(args, n, 0, &file_class, "seek");
-  double offset = love_number(args, n, 1, "seek");
+  double offset = love_number(r, args, n, 1, "seek");
   return zx_boolean(offset >= 0 && offset < 9007199254740992.0 &&
                     offset <= (double)LONG_MAX && seek_file(file, (long)offset));
 }
@@ -427,7 +427,7 @@ LOVE_NATIVE(stream_read) {
   LoveFile *file = love_check(args, n, 0, &file_class, "read");
   int container = love_argument(args, n, 1).type == ZX_STRING;
   int data = container && data_container(r, args, n, 1);
-  double limit = love_optional(args, n, container ? 2 : 1, -1, "read");
+  double limit = love_optional(r, args, n, container ? 2 : 1, -1, "read");
   if (!(limit >= 0 || limit == -1)) {
     return love_file_error(r, "Invalid read size");
   }
@@ -478,7 +478,7 @@ LOVE_NATIVE(stream_flush) {
 
 LOVE_NATIVE(stream_set_buffer) {
   LoveFile *file = love_check(args, n, 0, &file_class, "setBuffer");
-  double size = love_optional(args, n, 2, 0, "setBuffer");
+  double size = love_optional(r, args, n, 2, 0, "setBuffer");
   char *value = love_string(r, args, n, 1, NULL, "setBuffer");
   const char *mode = !strcmp(value, "none")   ? "none"
                      : !strcmp(value, "line") ? "line"
@@ -552,12 +552,12 @@ LOVE_NATIVE(stream_line_step) {
   long next = position(file);
   int finished = byte == EOF && !count;
   if (next < 0 || (file->stream && ferror(file->stream)) ||
-      (zx_lua_truth(state[2]) && !seek_file(file, saved))) {
+      (zlua_truth(state[2]) && !seek_file(file, saved))) {
     free(line);
     zx_error("Could not read file lines");
   }
   state[1] = zx_number(finished ? -1 : (double)next);
-  if (finished && !zx_lua_truth(state[2])) {
+  if (finished && !zlua_truth(state[2])) {
     close_file(file);
   }
   if (count && line[count - 1] == '\r' && byte == '\n') {

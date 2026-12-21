@@ -10,11 +10,11 @@ static int text_input = 1, repeat = 0;
 static int any_down(ZxRuntime *r, const ZxValue *args, size_t n, int scancodes,
                     const char *function) {
   ZxValue first = love_argument(args, n, 0);
-  int table = first.type == ZX_TABLE;
-  size_t count = table ? zx_table_length(first) : n;
+  int table = zlua_is_table(first);
+  size_t count = table ? zlua_table_length(first) : n;
   int down = 0;
   for (size_t i = 0; i < count; i++) {
-    ZxValue value = table ? zx_table_get(first, zx_number((double)i + 1)) : args[i];
+    ZxValue value = table ? zlua_table_get(first, zx_number((double)i + 1)) : args[i];
     char *name = love_string(r, &value, 1, 0, NULL, function);
     int valid = scancodes ? love_scancode_index(name) >= 0 : love_key_valid(name);
     if (valid) {
@@ -35,7 +35,7 @@ static int check_boolean(const ZxValue *args, size_t n, const char *function) {
   if (value.type != ZX_BOOLEAN) {
     zx_error("%s: boolean expected", function);
   }
-  return zx_lua_truth(value);
+  return zlua_truth(value);
 }
 
 LOVE_NATIVE(is_down) {
@@ -67,7 +67,7 @@ LOVE_NATIVE(set_text_input) {
   int enabled = check_boolean(args, n, "setTextInput");
   if (n > 1) {
     for (size_t i = 1; i < 5; i++) {
-      love_number(args, n, i, "setTextInput");
+      love_number(r, args, n, i, "setTextInput");
     }
   }
   text_input = enabled;

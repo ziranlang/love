@@ -10,11 +10,11 @@ ZxValue love_text(ZxRuntime *r, const char *text) {
 }
 
 ZxValue love_values(ZxRuntime *r, const ZxValue *values, size_t count) {
-  return count == 1 ? values[0] : zx_lua_pack(r, values, count);
+  return count == 1 ? values[0] : zlua_pack(r, values, count);
 }
 
 ZxValue love_nothing(ZxRuntime *r) {
-  return zx_lua_pack(r, NULL, 0);
+  return zlua_pack(r, NULL, 0);
 }
 
 ZxValue love_argument(const ZxValue *args, size_t n, size_t index) {
@@ -25,34 +25,35 @@ int love_is_nil(ZxValue value) {
   return value.type == ZX_VOID || value.type == ZX_NULL;
 }
 
-double love_number(const ZxValue *args, size_t n, size_t index, const char *function) {
+double love_number(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
+                   const char *function) {
   ZxValue value = love_argument(args, n, index);
   double number;
-  if (!zx_lua_tonumber(value, &number)) {
+  if (!zlua_tonumber(r, value, &number)) {
     zx_error("bad argument #%zu to '%s' (number expected, got %s)", index + 1, function,
              love_is_nil(value) ? "no value" : zx_type_name(value));
   }
   return number;
 }
 
-double love_optional(const ZxValue *args, size_t n, size_t index, double fallback,
-                     const char *function) {
+double love_optional(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
+                     double fallback, const char *function) {
   if (love_is_nil(love_argument(args, n, index))) {
     return fallback;
   }
-  return love_number(args, n, index, function);
+  return love_number(r, args, n, index, function);
 }
 
 int love_boolean(const ZxValue *args, size_t n, size_t index, int fallback) {
   ZxValue value = love_argument(args, n, index);
-  return love_is_nil(value) ? fallback : zx_lua_truth(value);
+  return love_is_nil(value) ? fallback : zlua_truth(value);
 }
 
 char *love_string(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
                   size_t *length, const char *function) {
   ZxValue value = love_argument(args, n, index);
   if (value.type == ZX_NUMBER) {
-    value = zx_lua_tostring(r, value);
+    value = zlua_tostring(r, value);
   }
   if (value.type != ZX_STRING) {
     zx_error("bad argument #%zu to '%s' (string expected, got %s)", index + 1, function,
@@ -62,21 +63,13 @@ char *love_string(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
 }
 
 ZxValue love_field(ZxRuntime *r, ZxValue table, const char *key) {
-  if (table.type == ZX_TABLE) {
-    return zx_table_get(table, love_text(r, key));
+  if (zlua_is_table(table)) {
+    return zlua_table_get(table, love_text(r, key));
   }
   if (table.type == ZX_OBJECT) {
     return zx_get(r, table, zx_utf8(r, key));
   }
   return zx_void();
-}
-
-ZxValue love_registry(ZxRuntime *r, const char *key) {
-  return zx_table_get_text(r, zx_lua_registry(r), key);
-}
-
-void love_set_registry(ZxRuntime *r, const char *key, ZxValue value) {
-  zx_table_set(r, zx_lua_registry(r), love_text(r, key), value);
 }
 
 /* Detach the public handle. A retained drawable, joint, or data view still owns
@@ -152,7 +145,7 @@ ZxValue love_call(ZxRuntime *r, const char *callback, const ZxValue *args, size_
   if (fn.type != ZX_FUNCTION) {
     return zx_void();
   }
-  return zx_lua_call(r, 0, fn, args, count);
+  return zlua_call(r, 0, fn, args, count);
 }
 
 LOVE_NATIVE(love_get_version);
@@ -175,16 +168,16 @@ LOVE_NATIVE(version_compatible) {
     minor = b;
     patch = c;
   } else {
-    major = love_number(args, n, 0, "isVersionCompatible");
-    minor = love_number(args, n, 1, "isVersionCompatible");
-    patch = love_optional(args, n, 2, 0, "isVersionCompatible");
+    major = love_number(r, args, n, 0, "isVersionCompatible");
+    minor = love_number(r, args, n, 1, "isVersionCompatible");
+    patch = love_optional(r, args, n, 2, 0, "isVersionCompatible");
   }
   return zx_boolean(major == 11 && minor >= 0 && minor <= 5 && minor == floor(minor) &&
                     patch == 0);
 }
 
 LOVE_NATIVE(deprecations) {
-  return zx_boolean(zx_lua_truth(love_registry(r, "love.deprecations")));
+  return zx_boolean(zlua_truth(love_registry(r, "love.deprecations")));
 }
 
 LOVE_NATIVE(set_deprecations) {
@@ -249,10 +242,10 @@ void love_register_functions(ZxRuntime *r, const LoveFunction *functions) {
 
 static ZxValue module_table(ZxRuntime *r, ZxValue love, const char *module) {
   ZxValue key = love_text(r, module);
-  ZxValue table = zx_table_get(love, key);
-  if (table.type != ZX_TABLE) {
-    table = zx_table(r, 0, 32);
-    zx_table_set(r, love, key, table);
+  ZxValue table = zlua_table_get(love, key);
+  if (!zlua_is_table(table)) {
+    table = zlua_table(r, 0, 32);
+    zlua_table_set(r, love, key, table);
   }
   return table;
 }
@@ -261,48 +254,48 @@ static ZxValue module_table(ZxRuntime *r, ZxValue love, const char *module) {
 LOVE_NATIVE(love_open) {
   (void)self;
   ZxValue love = love_table(r);
-  if (love.type != ZX_TABLE) {
-    love = zx_table(r, 0, 32);
+  if (!zlua_is_table(love)) {
+    love = zlua_table(r, 0, 32);
     love_set_registry(r, "love", love);
     ZxRoots roots = {r->roots, &love, 1};
     r->roots = &roots;
     for (int group = 0; all_functions[group]; group++) {
       for (const LoveFunction *f = all_functions[group]; f->name; f++) {
-        zx_table_set(r, module_table(r, love, f->module), love_text(r, f->name),
-                     zx_native_closure(r, f->function, NULL, 0));
+        zlua_table_set(r, module_table(r, love, f->module), love_text(r, f->name),
+                       zx_native_closure(r, f->function, NULL, 0));
       }
     }
     love_install_callbacks(r, love);
     ZxValue version[] = {zx_number(11), zx_number(5), zx_number(0),
                          love_text(r, "Mysterious Mysteries")};
-    zx_table_set(r, love, love_text(r, "_version"), love_text(r, "11.5"));
-    zx_table_set(r, love, love_text(r, "_version_major"), version[0]);
-    zx_table_set(r, love, love_text(r, "_version_minor"), version[1]);
-    zx_table_set(r, love, love_text(r, "_version_revision"), version[2]);
+    zlua_table_set(r, love, love_text(r, "_version"), love_text(r, "11.5"));
+    zlua_table_set(r, love, love_text(r, "_version_major"), version[0]);
+    zlua_table_set(r, love, love_text(r, "_version_minor"), version[1]);
+    zlua_table_set(r, love, love_text(r, "_version_revision"), version[2]);
 #ifdef __EMSCRIPTEN__
-    zx_table_set(r, love, love_text(r, "_os"), love_text(r, "Web"));
+    zlua_table_set(r, love, love_text(r, "_os"), love_text(r, "Web"));
 #elif defined(__ANDROID__)
-    zx_table_set(r, love, love_text(r, "_os"), love_text(r, "Android"));
+    zlua_table_set(r, love, love_text(r, "_os"), love_text(r, "Android"));
 #else
-    zx_table_set(r, love, love_text(r, "_os"), love_text(r, "Linux"));
+    zlua_table_set(r, love, love_text(r, "_os"), love_text(r, "Linux"));
 #endif
-    zx_table_set(r, love, love_text(r, "_tao"), zx_boolean(1));
+    zlua_table_set(r, love, love_text(r, "_tao"), zx_boolean(1));
     love_set_registry(r, "love.deprecations", zx_boolean(0));
-    zx_table_set(r, love, love_text(r, "isVersionCompatible"),
-                 zx_native_closure(r, version_compatible, NULL, 0));
-    zx_table_set(r, love, love_text(r, "hasDeprecationOutput"),
-                 zx_native_closure(r, deprecations, NULL, 0));
-    zx_table_set(r, love, love_text(r, "setDeprecationOutput"),
-                 zx_native_closure(r, set_deprecations, NULL, 0));
-    zx_table_set(r, love, love_text(r, "getVersion"),
-                 zx_native_closure(r, love_get_version, NULL, 0));
+    zlua_table_set(r, love, love_text(r, "isVersionCompatible"),
+                   zx_native_closure(r, version_compatible, NULL, 0));
+    zlua_table_set(r, love, love_text(r, "hasDeprecationOutput"),
+                   zx_native_closure(r, deprecations, NULL, 0));
+    zlua_table_set(r, love, love_text(r, "setDeprecationOutput"),
+                   zx_native_closure(r, set_deprecations, NULL, 0));
+    zlua_table_set(r, love, love_text(r, "getVersion"),
+                   zx_native_closure(r, love_get_version, NULL, 0));
     r->roots = roots.parent;
   }
   ZxValue globals = love_argument(args, n, 0);
-  if (globals.type != ZX_TABLE) {
-    globals = zx_lua_globals(r);
+  if (!zlua_is_table(globals)) {
+    globals = zlua_globals(r);
   }
-  zx_table_set(r, globals, love_text(r, "love"), love);
+  zlua_table_set(r, globals, love_text(r, "love"), love);
   return love;
 }
 
@@ -350,7 +343,7 @@ static const char *const guest_functions[] = {"graphics.setColor",
                                               NULL};
 
 int love_guest(ZxRuntime *r) {
-  return zx_lua_truth(love_registry(r, "guest"));
+  return zlua_truth(love_registry(r, "guest"));
 }
 
 static int guest_function(const LoveFunction *f) {
@@ -368,8 +361,8 @@ static int guest_function(const LoveFunction *f) {
 LOVE_NATIVE(love_open_guest) {
   (void)self;
   ZxValue love = love_table(r);
-  if (love.type != ZX_TABLE) {
-    love = zx_table(r, 0, 8);
+  if (!zlua_is_table(love)) {
+    love = zlua_table(r, 0, 8);
     love_set_registry(r, "love", love);
     love_set_registry(r, "guest", zx_boolean(1));
     ZxRoots roots = {r->roots, &love, 1};
@@ -377,19 +370,19 @@ LOVE_NATIVE(love_open_guest) {
     for (int group = 0; all_functions[group]; group++) {
       for (const LoveFunction *f = all_functions[group]; f->name; f++) {
         if (guest_function(f)) {
-          zx_table_set(r, module_table(r, love, f->module), love_text(r, f->name),
-                       zx_native_closure(r, f->function, NULL, 0));
+          zlua_table_set(r, module_table(r, love, f->module), love_text(r, f->name),
+                         zx_native_closure(r, f->function, NULL, 0));
         }
       }
     }
-    zx_table_set(r, love, love_text(r, "_tao"), zx_boolean(1));
+    zlua_table_set(r, love, love_text(r, "_tao"), zx_boolean(1));
     r->roots = roots.parent;
   }
   ZxValue globals = love_argument(args, n, 0);
-  if (globals.type != ZX_TABLE) {
-    globals = zx_lua_globals(r);
+  if (!zlua_is_table(globals)) {
+    globals = zlua_globals(r);
   }
-  zx_table_set(r, globals, love_text(r, "love"), love);
+  zlua_table_set(r, globals, love_text(r, "love"), love);
   return love;
 }
 
@@ -402,7 +395,7 @@ LOVE_NATIVE(love_get_version) {
   (void)n;
   ZxValue values[] = {zx_number(11), zx_number(5), zx_number(0),
                       love_text(r, "Mysterious Mysteries")};
-  return zx_lua_pack(r, values, 4);
+  return zlua_pack(r, values, 4);
 }
 
 ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t n);

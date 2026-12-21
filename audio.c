@@ -63,8 +63,8 @@ static double master(ZxRuntime *r) {
 
 static ZxValue voices(ZxRuntime *r) {
   ZxValue v = love_registry(r, "audio.voices");
-  if (v.type != ZX_TABLE) {
-    v = zx_table(r, 0, 8);
+  if (!zlua_is_table(v)) {
+    v = zlua_table(r, 0, 8);
     love_set_registry(r, "audio.voices", v);
   }
   return v;
@@ -153,7 +153,7 @@ static void move_to(ZxRuntime *r, LoveSource *s, double t) {
 static void stop(ZxRuntime *r, LoveSource *s) {
   if (s->voice) {
     control(r, s, "stop");
-    zx_table_set(r, voices(r), zx_number(s->voice), zx_void());
+    zlua_table_set(r, voices(r), zx_number(s->voice), zx_void());
   }
   s->voice = 0;
   s->paused = 0;
@@ -215,11 +215,11 @@ static void parts(ZxRuntime *r, ZxValue q, const Buffer *buffers, size_t count) 
 /* The registry keeps playing sources alive for group controls. Periodically
    replace its sparse ID table so completed one-shots can be collected. */
 static void collect_voices(ZxRuntime *r) {
-  ZxValue active = voices(r), key = zx_void(), v, live = zx_table(r, 0, 8);
-  while (zx_table_next(active, &key, &v)) {
+  ZxValue active = voices(r), key = zx_void(), v, live = zlua_table(r, 0, 8);
+  while (zlua_table_next(active, &key, &v)) {
     LoveSource *s = zx_userdata_data(v, &source_class);
     if (s && (s->paused || playing(r, s))) {
-      zx_table_set(r, live, key, v);
+      zlua_table_set(r, live, key, v);
     }
   }
   love_set_registry(r, "audio.voices", live);
@@ -258,7 +258,7 @@ static int play(ZxRuntime *r, ZxValue value) {
   if (!((uint64_t)s->voice % 32)) {
     collect_voices(r);
   }
-  zx_table_set(r, voices(r), zx_number(s->voice), value);
+  zlua_table_set(r, voices(r), zx_number(s->voice), value);
   if (s->offset > 0) {
     move_to(r, s, s->offset);
     s->offset = 0;
@@ -297,7 +297,7 @@ static void adjust_volume(ZxRuntime *r, LoveSource *s) {
 
 LOVE_NATIVE(source_set_volume) {
   LoveSource *s = SOURCE;
-  s->volume = love_number(args, n, 1, "setVolume");
+  s->volume = love_number(r, args, n, 1, "setVolume");
   adjust_volume(r, s);
   return love_nothing(r);
 }
@@ -350,7 +350,7 @@ static int samples(ZxRuntime *r, const ZxValue *args, size_t n, size_t i) {
 
 LOVE_NATIVE(source_seek) {
   LoveSource *s = SOURCE;
-  double t = love_number(args, n, 1, "seek");
+  double t = love_number(r, args, n, 1, "seek");
   if (samples(r, args, n, 2)) {
     if (!s->pcm.rate) {
       zx_error("Sample rate unavailable");
@@ -387,8 +387,8 @@ static ZxValue parameter(ZxRuntime *r, const ZxValue *args, size_t n, size_t key
       continue;
     }
     double x = key == CONE && count >= 2
-                   ? love_optional(args, n, count + 1, count == 3, "setCone")
-                   : love_number(args, n, count + 1, parameters[key][count]);
+                   ? love_optional(r, args, n, count + 1, count == 3, "setCone")
+                   : love_number(r, args, n, count + 1, parameters[key][count]);
     if (!isfinite(x) || (key == PITCH && x <= 0) || (key == AIR && (x < 0 || x > 10)) ||
         ((key == ROLLOFF || key == DISTANCES || key == LIMITS || key == CONE) &&
          x < 0)) {
@@ -471,16 +471,16 @@ static ZxValue write_filter(ZxRuntime *r, Filter f, ZxValue out) {
   if (!f.kind) {
     return zx_void();
   }
-  if (out.type != ZX_TABLE) {
-    out = zx_table(r, 0, 4);
+  if (!zlua_is_table(out)) {
+    out = zlua_table(r, 0, 4);
   }
-  zx_table_set(r, out, love_text(r, "type"), love_text(r, filters[f.kind]));
-  zx_table_set(r, out, love_text(r, "volume"), zx_number(f.volume));
+  zlua_table_set(r, out, love_text(r, "type"), love_text(r, filters[f.kind]));
+  zlua_table_set(r, out, love_text(r, "volume"), zx_number(f.volume));
   if (f.kind != 1) {
-    zx_table_set(r, out, love_text(r, "lowgain"), zx_number(f.low));
+    zlua_table_set(r, out, love_text(r, "lowgain"), zx_number(f.low));
   }
   if (f.kind != 2) {
-    zx_table_set(r, out, love_text(r, "highgain"), zx_number(f.high));
+    zlua_table_set(r, out, love_text(r, "highgain"), zx_number(f.high));
   }
   return out;
 }
@@ -537,9 +537,9 @@ LOVE_NATIVE(get_effect) {
 
 LOVE_NATIVE(active_effects) {
   LoveSource *s = SOURCE;
-  ZxValue list = zx_table(r, 1, 0);
+  ZxValue list = zlua_table(r, 1, 0);
   if (*s->send && known_effect(r, s, s->send)) {
-    zx_table_set(r, list, zx_number(1), love_text(r, s->send));
+    zlua_table_set(r, list, zx_number(1), love_text(r, s->send));
   }
   return list;
 }
@@ -600,8 +600,8 @@ LOVE_NATIVE(queue_buffer) {
     zx_error("Queued audio format does not match Source");
   }
   size_t stride = pcm.channels * pcm.bits / 8;
-  double start = love_optional(args, n, 2, 0, "queue"),
-         length = love_optional(args, n, 3, pcm.frames * stride - start, "queue");
+  double start = love_optional(r, args, n, 2, 0, "queue"),
+         length = love_optional(r, args, n, 3, pcm.frames * stride - start, "queue");
   if (!(start >= 0 && length > 0 && start + length <= pcm.frames * stride &&
         fmod(start, stride) == 0 && fmod(length, stride) == 0)) {
     free(bytes);
@@ -766,10 +766,10 @@ static ZxValue make_source(ZxRuntime *r, ZxRuntime *mixer, uint32_t resource) {
 }
 
 LOVE_NATIVE(new_queue) {
-  double rate = love_number(args, n, 0, "newQueueableSource"),
-         bits = love_number(args, n, 1, "newQueueableSource"),
-         channels = love_number(args, n, 2, "newQueueableSource"),
-         capacity = love_optional(args, n, 3, 8, "newQueueableSource");
+  double rate = love_number(r, args, n, 0, "newQueueableSource"),
+         bits = love_number(r, args, n, 1, "newQueueableSource"),
+         channels = love_number(r, args, n, 2, "newQueueableSource"),
+         capacity = love_optional(r, args, n, 3, 8, "newQueueableSource");
   if (!(rate >= 1 && rate <= 384000 && (bits == 8 || bits == 16) &&
         (channels == 1 || channels == 2) && capacity >= 1 && capacity <= 64 &&
         floor(capacity) == capacity)) {
@@ -957,11 +957,11 @@ LOVE_NATIVE(new_source) {
 
 static ZxValue group(ZxRuntime *r, const ZxValue *args, size_t n, int op) {
   ZxValue list = love_argument(args, n, 0);
-  int table = list.type == ZX_TABLE, array = list.type == ZX_ARRAY;
-  size_t total = table ? zx_table_length(list) : array ? list.heap->length : n;
+  int table = zlua_is_table(list), array = list.type == ZX_ARRAY;
+  size_t total = table ? zlua_table_length(list) : array ? list.heap->length : n;
   int ok = 1;
   for (size_t i = 0; i < total; i++) {
-    ZxValue v = table   ? zx_table_get(list, zx_number(i + 1))
+    ZxValue v = table   ? zlua_table_get(list, zx_number(i + 1))
                 : array ? list.heap->items[i]
                         : args[i];
     LoveSource *s = love_check(&v, 1, 0, &source_class, "audio");
@@ -984,13 +984,13 @@ LOVE_NATIVE(audio_pause) {
   if (n) {
     return group(r, args, n, 1);
   }
-  ZxValue active = voices(r), paused = zx_table(r, 0, 0), key = zx_void(), v;
+  ZxValue active = voices(r), paused = zlua_table(r, 0, 0), key = zx_void(), v;
   size_t count = 0;
-  while (zx_table_next(active, &key, &v)) {
+  while (zlua_table_next(active, &key, &v)) {
     LoveSource *s = zx_userdata_data(v, &source_class);
     if (s && playing(r, s)) {
       pause_voice(r, s);
-      zx_table_set(r, paused, zx_number(++count), v);
+      zlua_table_set(r, paused, zx_number(++count), v);
     }
   }
   return paused;
@@ -1001,7 +1001,7 @@ LOVE_NATIVE(audio_stop) {
     return group(r, args, n, 2);
   }
   ZxValue active = voices(r), key = zx_void(), v;
-  while (zx_table_next(active, &key, &v)) {
+  while (zlua_table_next(active, &key, &v)) {
     LoveSource *s = zx_userdata_data(v, &source_class);
     if (s) {
       s->voice = 0;
@@ -1023,10 +1023,10 @@ LOVE_NATIVE(active_count) {
 }
 
 LOVE_NATIVE(audio_set_volume) {
-  double volume = love_number(args, n, 0, "setVolume");
+  double volume = love_number(r, args, n, 0, "setVolume");
   love_set_registry(r, "audio.volume", zx_number(volume));
   ZxValue active = voices(r), key = zx_void(), v;
-  while (zx_table_next(active, &key, &v)) {
+  while (zlua_table_next(active, &key, &v)) {
     LoveSource *s = zx_userdata_data(v, &source_class);
     if (s) {
       adjust_volume(r, s);

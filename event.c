@@ -71,7 +71,7 @@ static void enqueue(ZxRuntime *r, EventQueue *queue, const ZxValue *args, size_t
   if (pack.type == ZX_ARRAY && pack.heap->length == n) {
     memcpy(pack.heap->items, args, n * sizeof *args);
   } else {
-    pack = zx_lua_pack(r, args, n);
+    pack = zlua_pack(r, args, n);
   }
   queue->items[(queue->head + queue->count++) & (queue->capacity - 1)] = pack;
 }
@@ -114,7 +114,7 @@ void love_event_clear(ZxRuntime *r) {
 
 LOVE_NATIVE(event_push) {
   if (n && args[0].type == ZX_STRING) {
-    ZxValue name = zx_lua_bytes(r, args[0]);
+    ZxValue name = zlua_bytes(r, args[0]);
     size_t i = 0;
     while (i < name.heap->length && name.heap->text[i]) {
       i++;
@@ -135,7 +135,7 @@ static int push_events(const ZxNumberBatch *batch) {
     return 0;
   }
   ZxRuntime *r = batch->runtime;
-  ZxValue name = zx_lua_bytes(r, batch->receiver);
+  ZxValue name = zlua_bytes(r, batch->receiver);
   if (name.heap != batch->receiver.heap) {
     return 0;
   }

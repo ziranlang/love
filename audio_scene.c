@@ -38,7 +38,7 @@ static ZxValue checked_text(ZxRuntime *r, ZxValue v) {
   if (v.type != ZX_STRING) {
     zx_error("Expected audio parameter name");
   }
-  return zx_lua_text(r, v);
+  return zlua_text(r, v);
 }
 
 static int success(ZxRuntime *r, ZxValue reply) {
@@ -50,7 +50,7 @@ static ZxValue listener(ZxRuntime *r, const ZxValue *args, size_t n,
   ZxValue q = message(r, write ? "listener" : "listenerState"), values[6];
   if (write) {
     for (size_t i = 0; i < count; i++) {
-      double v = love_number(args, n, i, "listener");
+      double v = love_number(r, args, n, i, "listener");
       if (!isfinite(v) || (count == 1 && v < 0)) {
         zx_error("Invalid listener parameter");
       }
@@ -84,7 +84,7 @@ LISTENER(Orientation, "fx", "fy", "fz", "ux", "uy", "uz")
 LISTENER(DopplerScale, "doppler")
 
 LOVE_NATIVE(get_model) {
-  return zx_lua_bytes(r, query(r, "listenerState", "model"));
+  return zlua_bytes(r, query(r, "listenerState", "model"));
 }
 
 LOVE_NATIVE(set_model) {
@@ -126,7 +126,7 @@ static void setting(ZxRuntime *r, ZxValue q, ZxValue settings, ZxValue key,
                     ZxValue value) {
   key = checked_text(r, key);
   if (value.type == ZX_STRING) {
-    value = zx_lua_text(r, value);
+    value = zlua_text(r, value);
   } else if (value.type != ZX_NUMBER && value.type != ZX_BOOLEAN) {
     zx_error("Invalid effect parameter");
   }
@@ -146,9 +146,9 @@ LOVE_NATIVE(set_effect) {
   }
   ZxValue q = effect_query(r, "effectDefine", name),
           settings = zx_object(r, NULL, NULL, 0);
-  if (v.type == ZX_TABLE) {
+  if (zlua_is_table(v)) {
     ZxValue key = zx_void(), value;
-    while (zx_table_next(v, &key, &value)) {
+    while (zlua_table_next(v, &key, &value)) {
       setting(r, q, settings, key, value);
     }
   } else if (v.type == ZX_OBJECT) {
@@ -170,13 +170,13 @@ LOVE_NATIVE(get_effect) {
     return zx_void();
   }
   ZxValue out = love_argument(args, n, 1);
-  if (out.type != ZX_TABLE) {
-    out = zx_table(r, 0, reply.heap->length);
+  if (!zlua_is_table(out)) {
+    out = zlua_table(r, 0, reply.heap->length);
   }
   for (size_t i = 0; i < reply.heap->length; i++) {
     ZxValue value = reply.heap->items[i];
-    zx_table_set(r, out, zx_lua_bytes(r, reply.heap->keys[i]),
-                 value.type == ZX_STRING ? zx_lua_bytes(r, value) : value);
+    zlua_table_set(r, out, zlua_bytes(r, reply.heap->keys[i]),
+                   value.type == ZX_STRING ? zlua_bytes(r, value) : value);
   }
   return out;
 }
@@ -186,9 +186,9 @@ LOVE_NATIVE(active_effects) {
   if (a.type != ZX_ARRAY) {
     zx_error("Cannot enumerate effects");
   }
-  ZxValue out = zx_table(r, a.heap->length, 0);
+  ZxValue out = zlua_table(r, a.heap->length, 0);
   for (size_t i = 0; i < a.heap->length; i++) {
-    zx_table_set(r, out, zx_number(i + 1), zx_lua_bytes(r, a.heap->items[i]));
+    zlua_table_set(r, out, zx_number(i + 1), zlua_bytes(r, a.heap->items[i]));
   }
   return out;
 }
@@ -236,10 +236,10 @@ LOVE_NATIVE(device_start) {
   Device *d = DEVICE;
   LovePcm f = d->format;
   if (n > 1) {
-    double frames = love_number(args, n, 1, "start"),
-           rate = love_optional(args, n, 2, 8000, "start"),
-           bits = love_optional(args, n, 3, 16, "start"),
-           channels = love_optional(args, n, 4, 1, "start");
+    double frames = love_number(r, args, n, 1, "start"),
+           rate = love_optional(r, args, n, 2, 8000, "start"),
+           bits = love_optional(r, args, n, 3, 16, "start"),
+           channels = love_optional(r, args, n, 4, 1, "start");
     if (!(frames >= 1 && frames <= 16777216 && rate >= 8000 && rate <= 192000 &&
           (bits == 8 || bits == 16) && (channels == 1 || channels == 2))) {
       zx_error("Invalid recording format");
@@ -327,16 +327,16 @@ LOVE_NATIVE(devices) {
   if (a.type != ZX_ARRAY) {
     zx_error("Cannot enumerate audio inputs");
   }
-  ZxValue out = zx_table(r, a.heap->length, 0);
+  ZxValue out = zlua_table(r, a.heap->length, 0);
   for (size_t i = 0; i < a.heap->length; i++) {
     char *name = zx_to_utf8(r, a.heap->items[i]);
     ZxValue key = love_text(r, name);
     ZxValue cache = love_registry(r, "love.recorders");
-    if (cache.type != ZX_TABLE) {
-      cache = zx_table(r, 0, 1);
+    if (!zlua_is_table(cache)) {
+      cache = zlua_table(r, 0, 1);
       love_set_registry(r, "love.recorders", cache);
     }
-    ZxValue object = zx_table_get(cache, key);
+    ZxValue object = zlua_table_get(cache, key);
     if (!zx_userdata_data(object, &device_class)) {
       Device *d = calloc(1, sizeof *d + strlen(name) + 1);
       if (!d) {
@@ -346,10 +346,10 @@ LOVE_NATIVE(devices) {
       strcpy(d->name, name);
       d->format = (LovePcm){8192, 8000, 16, 1};
       object = love_object(r, &device_class, d, "RecordingDevice", recording_methods);
-      zx_table_set(r, cache, key, object);
+      zlua_table_set(r, cache, key, object);
     }
     free(name);
-    zx_table_set(r, out, zx_number(i + 1), object);
+    zlua_table_set(r, out, zx_number(i + 1), object);
   }
   return out;
 }

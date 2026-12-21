@@ -1078,7 +1078,7 @@ LOVE_NATIVE(window_get_dimensions) {
   int width, height;
   love_graphics_size(&width, &height);
   ZxValue values[] = {zx_number(width), zx_number(height)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(window_get_width) {
@@ -1120,16 +1120,16 @@ LOVE_NATIVE(window_get_mode) {
   (void)args;
   (void)n;
   love_boot(r);
-  ZxValue flags = zx_table(r, 0, 8);
-  zx_table_set(r, flags, love_text(r, "resizable"),
-               zx_boolean(love_settings.resizable));
-  zx_table_set(r, flags, love_text(r, "fullscreen"), zx_boolean(1));
-  zx_table_set(r, flags, love_text(r, "vsync"), zx_number(love_settings.vsync));
-  zx_table_set(r, flags, love_text(r, "msaa"), zx_number(love_settings.msaa));
+  ZxValue flags = zlua_table(r, 0, 8);
+  zlua_table_set(r, flags, love_text(r, "resizable"),
+                 zx_boolean(love_settings.resizable));
+  zlua_table_set(r, flags, love_text(r, "fullscreen"), zx_boolean(1));
+  zlua_table_set(r, flags, love_text(r, "vsync"), zx_number(love_settings.vsync));
+  zlua_table_set(r, flags, love_text(r, "msaa"), zx_number(love_settings.msaa));
   int width, height;
   love_graphics_size(&width, &height);
   ZxValue values[] = {zx_number(width), zx_number(height), flags};
-  return zx_lua_pack(r, values, 3);
+  return zlua_pack(r, values, 3);
 }
 
 LOVE_NATIVE(window_set_fullscreen) {
@@ -1144,7 +1144,7 @@ LOVE_NATIVE(window_get_fullscreen) {
   (void)args;
   (void)n;
   ZxValue values[] = {zx_boolean(1), love_text(r, "desktop")};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(window_get_desktop_dimensions) {
@@ -1155,7 +1155,7 @@ LOVE_NATIVE(window_get_desktop_dimensions) {
   int width, height;
   love_graphics_size(&width, &height);
   ZxValue values[] = {zx_number(width), zx_number(height)};
-  return zx_lua_pack(r, values, 2);
+  return zlua_pack(r, values, 2);
 }
 
 LOVE_NATIVE(window_has_focus) {
@@ -1194,7 +1194,7 @@ LOVE_NATIVE(window_get_safe_area) {
   ZxValue values[] = {zx_number(floor(left)), zx_number(floor(top)),
                       zx_number(right > left ? floor(right - left) : 0),
                       zx_number(bottom > top ? floor(bottom - top) : 0)};
-  return zx_lua_pack(r, values, 4);
+  return zlua_pack(r, values, 4);
 }
 
 LOVE_NATIVE(window_get_dpi_scale) {
