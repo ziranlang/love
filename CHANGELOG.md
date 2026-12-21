@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Pin `audio ff9eb366`, `crypto 116a47f5`, `files a339c98d`, `host 14319703`, `lua 26408316`, `math 4039659b`, `zip c6beebd7`.
+
 - Use `ziran/lua` module tables, result packs and exported language operations
   from native Love APIs. Keep registry values in traced Love native captures,
   independently for each runtime and guest.
