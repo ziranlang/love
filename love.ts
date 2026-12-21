@@ -1,5 +1,6 @@
 import { native } from "ziran";
 import type { Resource } from "ziran";
+import { open as openCallbacks, run as runCallbacks } from "./callbacks.c";
 
 /*
  * Typed TypeScript access to the love module. Lua programs use the global
@@ -158,8 +159,8 @@ export interface Love {
   quit?: () => boolean;
 }
 
-export const open: () => Love = native("love.open");
-export const run: () => void = native("love.run");
+export const open: () => Love = openCallbacks;
+export const run: () => void = runCallbacks;
 
 export interface GlyphData {
   getGlyph: () => number;
