@@ -1407,7 +1407,7 @@ ZxValue love_compile_chunk(ZxRuntime *r, const char *data, size_t length,
     zx_error("Lua compiler unavailable");
   }
   return zx_lua_call(r, ZX_LUA_KEEP, loader,
-                     (ZxValue[]){zx_lua_string(r, data, length), love_text(r, name)},
+                     (ZxValue[]){zx_byte_string(r, data, length), love_text(r, name)},
                      2);
 }
 

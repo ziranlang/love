@@ -173,7 +173,7 @@ LOVE_NATIVE(save_mappings) {
       zx_error("Cannot save mappings");
     }
   }
-  ZxValue result = zx_lua_string(r, out, used);
+  ZxValue result = zx_byte_string(r, out, used);
   free(out);
   return result;
 }

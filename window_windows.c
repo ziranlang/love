@@ -182,7 +182,7 @@ static void text_event(ZxRuntime *r, WCHAR character) {
   high_surrogate = 0;
   char *utf8 = zx_windows_utf8(text);
   if (utf8) {
-    ZxValue typed = zx_lua_string(r, utf8, strlen(utf8));
+    ZxValue typed = zx_byte_string(r, utf8, strlen(utf8));
     love_event_push(r, "textinput", &typed, 1);
     free(utf8);
   }

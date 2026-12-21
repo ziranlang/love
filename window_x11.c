@@ -601,7 +601,7 @@ static void key_event(ZxRuntime *r, XKeyEvent *event, int down, int repeat) {
                    : XLookupString(event, text, sizeof text - 1, &ignored, NULL);
   if (length > 0 && (unsigned char)text[0] >= 32 && text[0] != 127 &&
       !(event->state & (ControlMask | Mod1Mask))) {
-    ZxValue typed = zx_lua_string(r, text, (size_t)length);
+    ZxValue typed = zx_byte_string(r, text, (size_t)length);
     love_event_push(r, "textinput", &typed, 1);
   }
 }

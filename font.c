@@ -1232,7 +1232,7 @@ LOVE_NATIVE(font_get_wrap) {
     Line *line = &lines.items[i];
     widest = line->width > widest ? line->width : widest;
     zx_table_set(r, table, zx_number((double)i + 1),
-                 zx_lua_string(r, text + line->start, line->length));
+                 zx_byte_string(r, text + line->start, line->length));
   }
   r->roots = roots.parent;
   free(lines.items);
@@ -1532,7 +1532,7 @@ LOVE_NATIVE(bitmap_code) {
 LOVE_NATIVE(bitmap_char) {
   char text[4];
   size_t length = zr_utf8(BITMAP->code, text);
-  return zx_lua_string(r, text, length);
+  return zx_byte_string(r, text, length);
 }
 
 LOVE_NATIVE(bitmap_size) {
@@ -1554,7 +1554,7 @@ const unsigned char *love_glyph_bytes(ZxValue value, size_t *size) {
 
 LOVE_NATIVE(bitmap_bytes) {
   ZrGlyph *g = BITMAP;
-  return zx_lua_string(r, (const char *)g->pixels, g->length);
+  return zx_byte_string(r, (const char *)g->pixels, g->length);
 }
 
 LOVE_NATIVE(bitmap_metrics) {

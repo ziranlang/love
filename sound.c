@@ -262,7 +262,7 @@ LOVE_NATIVE(size) {
 
 LOVE_NATIVE(bytes) {
   Sound *s = DATA();
-  return zx_lua_string(r, (const char *)s->samples, byte_count(s->format));
+  return zx_byte_string(r, (const char *)s->samples, byte_count(s->format));
 }
 
 LOVE_NATIVE(copy_decoder) {

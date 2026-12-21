@@ -115,7 +115,7 @@ static ZxValue data_result(ZxRuntime *r, int object, uint8_t *bytes, size_t leng
     zx_error("Invalid data or allocation failed");
   }
   if (!object) {
-    ZxValue result = zx_lua_string(r, (const char *)bytes, length);
+    ZxValue result = zx_byte_string(r, (const char *)bytes, length);
     free(bytes);
     return result;
   }
@@ -190,7 +190,7 @@ LOVE_NATIVE(data_size) {
 
 LOVE_NATIVE(data_string) {
   Data *d = check_data(args, n);
-  return zx_lua_string(r, (char *)d->bytes, d->size);
+  return zx_byte_string(r, (char *)d->bytes, d->size);
 }
 
 LOVE_NATIVE(data_clone) {
@@ -494,7 +494,7 @@ LOVE_NATIVE(unpack) {
         len = zero - item;
         off += len + 1;
       }
-      values[count++] = zx_lua_string(r, (const char *)item, len);
+      values[count++] = zx_byte_string(r, (const char *)item, len);
     } else {
       values[count++] = zx_number(bits_number(zb_load(item, f.size, fmt.big), f));
     }

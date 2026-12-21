@@ -47,7 +47,7 @@ LOVE_NATIVE(data_extension) {
 
 LOVE_NATIVE(data_string) {
   FileData *data = love_check(args, n, 0, &file_data_class, "getString");
-  return zx_lua_string(r, (const char *)data->bytes, data->size);
+  return zx_byte_string(r, (const char *)data->bytes, data->size);
 }
 
 LOVE_NATIVE(data_size) {
@@ -118,7 +118,7 @@ static ZxValue read_result(ZxRuntime *r, int data, char *name, unsigned char *by
   if (data) {
     value = love_file_data(r, name, bytes, length);
   } else {
-    value = zx_lua_string(r, (const char *)bytes, length);
+    value = zx_byte_string(r, (const char *)bytes, length);
     free(name);
     free(bytes);
   }
@@ -349,7 +349,7 @@ LOVE_NATIVE(stream_filename) {
 
 LOVE_NATIVE(stream_mode) {
   LoveFile *file = love_check(args, n, 0, &file_class, "getMode");
-  return zx_lua_string(r, &file->mode, 1);
+  return zx_byte_string(r, &file->mode, 1);
 }
 
 LOVE_NATIVE(stream_get_size) {
@@ -563,7 +563,7 @@ LOVE_NATIVE(stream_line_step) {
   if (count && line[count - 1] == '\r' && byte == '\n') {
     count--;
   }
-  ZxValue value = finished ? zx_void() : zx_lua_string(r, line, count);
+  ZxValue value = finished ? zx_void() : zx_byte_string(r, line, count);
   free(line);
   return value;
 }

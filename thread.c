@@ -247,7 +247,7 @@ LOVE_NATIVE(new_thread) {
   ZxValue code = love_argument(args, n, 0);
   const unsigned char *data = love_data_bytes(code, &length);
   if (data) {
-    code = zx_lua_string(r, (const char *)data, length);
+    code = zx_byte_string(r, (const char *)data, length);
   } else {
     char *name = love_string(r, args, n, 0, &length, "newThread");
     if (length < 1024 && !strchr(name, '\n') && !strchr(name, '\r')) {
@@ -256,7 +256,7 @@ LOVE_NATIVE(new_thread) {
         free(name);
         zx_error("Thread file not found");
       }
-      code = zx_lua_string(r, (const char *)file, length);
+      code = zx_byte_string(r, (const char *)file, length);
       free(file);
     }
     free(name);

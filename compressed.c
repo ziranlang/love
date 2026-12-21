@@ -171,7 +171,7 @@ LOVE_NATIVE(get_size) {
 
 LOVE_NATIVE(get_string) {
   LoveCompressedImage *data = check_data(args, n);
-  return zx_lua_string(r, (const char *)data->bytes, data->size);
+  return zx_byte_string(r, (const char *)data->bytes, data->size);
 }
 
 LOVE_NATIVE(get_type) {

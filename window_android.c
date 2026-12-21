@@ -288,7 +288,7 @@ static void deliver_incoming_url(ZxRuntime *r) {
   if (!url) {
     return;
   }
-  ZxValue value = zx_lua_string(r, url, length);
+  ZxValue value = zx_byte_string(r, url, length);
   free(url);
   love_event_push(r, "urlopened", &value, 1);
 }
@@ -321,7 +321,7 @@ static void deliver_typed(ZxRuntime *r) {
   typed_count = 0;
   pthread_mutex_unlock(&typed_lock);
   for (int i = 0; i < count; i++) {
-    ZxValue text = zx_lua_string(r, pending[i], strlen(pending[i]));
+    ZxValue text = zx_byte_string(r, pending[i], strlen(pending[i]));
     love_event_push(r, "textinput", &text, 1);
     free(pending[i]);
   }
@@ -917,7 +917,7 @@ static void key_text(ZxRuntime *r, int32_t code, int32_t meta) {
     utf8[length++] = (char)(0x80 | ((code_point >> 6) & 0x3f));
     utf8[length++] = (char)(0x80 | (code_point & 0x3f));
   }
-  ZxValue text = zx_lua_string(r, utf8, length);
+  ZxValue text = zx_byte_string(r, utf8, length);
   love_event_push(r, "textinput", &text, 1);
 }
 

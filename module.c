@@ -6,7 +6,7 @@
 #include <string.h>
 
 ZxValue love_text(ZxRuntime *r, const char *text) {
-  return zx_lua_string(r, text, strlen(text));
+  return zx_byte_string(r, text, strlen(text));
 }
 
 ZxValue love_values(ZxRuntime *r, const ZxValue *values, size_t count) {

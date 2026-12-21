@@ -333,7 +333,7 @@ LOVE_NATIVE(get_clipboard_text) {
   (void)n;
   love_boot(r);
   char *text = love_clipboard_read();
-  ZxValue value = zx_lua_string(r, text ? text : "", text ? strlen(text) : 0);
+  ZxValue value = zx_byte_string(r, text ? text : "", text ? strlen(text) : 0);
   free(text);
   return value;
 }

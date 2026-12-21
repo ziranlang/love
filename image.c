@@ -574,7 +574,7 @@ LOVE_NATIVE(image_data_get_size) {
 LOVE_NATIVE(image_data_get_string) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getString");
-  return zx_lua_string(r, (const char *)data->pixels,
+  return zx_byte_string(r, (const char *)data->pixels,
                        (size_t)data->width * (size_t)data->height * 4);
 }
 
