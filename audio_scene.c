@@ -1,7 +1,7 @@
 /* LÖVE naming, tables and units. The reusable audio service owns the listener,
    effect buses, capture device and PCM buffers on both hosts. */
 #include "sound.h"
-#include "zx/json.h"
+#include "../json/host.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,12 +21,20 @@ static ZxValue message(ZxRuntime *r, const char *op) {
 
 static ZxValue send_message(ZxRuntime *r, ZxValue object) {
   ZxValue service = zx_service(r, zx_utf8(r, "audio"));
-  ZxValue input = zx_json_stringify(r, object);
+  ZiranJsonHostResult encoded = ziran_json_host_write(r, object);
+  if (encoded.error) {
+    zx_error("Cannot encode audio scene command: %s", encoded.error);
+  }
+  ZxValue input = encoded.value;
   ZxValue reply = zx_call(r, service, &input, 1);
   if (reply.type != ZX_STRING) {
     zx_error("Audio service unavailable");
   }
-  return zx_json_parse(r, reply, 0);
+  ZiranJsonHostResult decoded = ziran_json_host_read(r, reply);
+  if (decoded.error) {
+    zx_error("Invalid audio scene reply at %zu: %s", decoded.offset, decoded.error);
+  }
+  return decoded.value;
 }
 
 static ZxValue query(ZxRuntime *r, const char *op, const char *field) {

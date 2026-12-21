@@ -2,7 +2,7 @@
 #include "sound.h"
 
 #include "zx/heap.h"
-#include "zx/json.h"
+#include "../json/host.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -87,7 +87,11 @@ static ZxValue request(ZxRuntime *r, ZxRuntime *mixer, const char *text) {
   if (reply.type != ZX_STRING) {
     return zx_void();
   }
-  ZxValue parsed = zx_json_parse(r, reply, 0);
+  ZiranJsonHostResult decoded = ziran_json_host_read(r, reply);
+  if (decoded.error) {
+    zx_error("Invalid audio service reply at %zu: %s", decoded.offset, decoded.error);
+  }
+  ZxValue parsed = decoded.value;
   if (parsed.type != ZX_OBJECT ||
       zx_get(r, parsed, zx_utf8(r, "error")).type != ZX_VOID) {
     return zx_void();
@@ -105,7 +109,11 @@ static double reply_number(ZxRuntime *r, ZxValue reply, const char *key,
 }
 
 static ZxValue command(ZxRuntime *r, LoveSource *s, ZxValue q) {
-  char *text = zx_to_utf8(r, zx_json_stringify(r, q));
+  ZiranJsonHostResult encoded = ziran_json_host_write(r, q);
+  if (encoded.error) {
+    zx_error("Cannot encode audio command: %s", encoded.error);
+  }
+  char *text = zx_to_utf8(r, encoded.value);
   ZxValue result = request(r, s->mixer, text);
   free(text);
   return result;
