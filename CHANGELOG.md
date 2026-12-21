@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Execute bundled Android portable images without requiring AOT native binding.
+
 - Link the portable table operations when opening LÖVE from C, TypeScript or
   JavaScript. Callback assignments update the table read by the game loop.
 

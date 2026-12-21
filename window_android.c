@@ -1346,7 +1346,9 @@ void android_main(struct android_app *app) {
   static ZxRuntime machine;
   zx_load(&machine, bytes, length);
   free(bytes);
+#ifndef ZIRAN_ANDROID_RUNNER
   zx_native_bind(&machine);
+#endif
   zx_host_prepare(&machine);
 #ifdef ZIRAN_PREPARE_SERVICES
   ZxAndroidContext services = {attached_env(), host_activity, activity_window()};
