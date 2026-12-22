@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "ziran/json": "e56febd41e5243fa43a86ed0062d282b5ea600f3",
-    "ziran/audio": "14230938933d3433dd928b18996cb2ec063cd0a6",
+    "ziran/audio": "55ea5d71069284a172e18f2100fe20df52146b34",
     "ziran/bytes": "088119b7cfea01cd8d94c22e28276c6c62181f70",
     "ziran/crypto": "116a47f5c40fccab383102b158623a94950d6673",
     "ziran/files": "40bed53d5f5e6b6fe580aa53b38c3fef481c3dd3",
