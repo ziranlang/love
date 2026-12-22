@@ -1,6 +1,5 @@
 #include "love.h"
 #include "love_ui.h"
-#include "runtime/threading.h"
 #include "zx/ui/internal.h"
 
 #include <math.h>
@@ -93,7 +92,11 @@ void platform_redraw(const App *a) {
 /* The game draws every frame itself, so no view moves on without it. */
 double platform_hold(int owner) {
   (void)owner;
-  return zx_executor_clock();
+  return zx_frame_clock();
+}
+
+double platform_event_time(void) {
+  return zx_frame_clock();
 }
 #endif
 

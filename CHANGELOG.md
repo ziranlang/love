@@ -4,6 +4,7 @@
 
 - Android sends all batches of a picture through one buffer, so phones no longer stutter in their graphics driver.
 - Games that show Ziran views link again on Android, Linux and Windows.
+- Ziran views inside a game draw their CSS borders, single sides, dashes and gradients, and keep to the game's window on Linux.
 - `love.filesystem.load` and `love.thread.newThread` run the project's own Lua files again.
 - `Channel:performAtomic` returns every result of its function again.
 - `love.ts` declares the whole official 11.5 API: 139 functions and the object methods it lacked.
