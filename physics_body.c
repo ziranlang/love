@@ -669,7 +669,7 @@ LOVE_NATIVE(f_user_get) {
   return FIXTURE()->h.user;
 }
 
-LOVE_NATIVE(f_user_set) {
+LOVE_NATIVE_VALUES(f_user_set) {
   FIXTURE()->h.user = love_argument(args, n, 1);
   return love_nothing(r);
 }

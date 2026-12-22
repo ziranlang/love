@@ -112,7 +112,7 @@ void love_event_clear(ZxRuntime *r) {
   queue->head = queue->count = 0;
 }
 
-LOVE_NATIVE(event_push) {
+LOVE_NATIVE_VALUES(event_push) {
   if (n && args[0].type == ZX_STRING) {
     ZxValue name = zlua_bytes(r, args[0]);
     size_t i = 0;

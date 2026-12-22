@@ -58,11 +58,11 @@ static void resume_thread(ZxRuntime *r, ZxValue value, const ZxValue *args, size
   ZxValue result = coroutine(r, "resume", call, n + 1);
   free(call);
   love_set_registry(r, "thread.active", previous);
-  const ZxValue *items = NULL;
-  size_t count = zlua_unpack(result, &items);
-  int failed = !count || !zlua_truth(items[0]);
+  /* A lone result arrives as itself, not as a list. */
+  int failed = !zlua_truth(zlua_first(result));
   if (failed) {
-    t->error = count > 1 ? items[1] : love_text(r, "Thread failed");
+    t->error =
+        zlua_is_pack(result) ? zlua_select(result, 1) : love_text(r, "Thread failed");
   }
   ZxValue status = zlua_first(coroutine(r, "status", &t->coroutine, 1));
   char *name = zx_to_utf8_bytes(r, status, NULL);
@@ -187,7 +187,7 @@ static uint64_t enqueue(ZxRuntime *r, ZxChannel *c, const ZxValue *args, size_t 
   return id;
 }
 
-LOVE_NATIVE(push) {
+LOVE_NATIVE_VALUES(push) {
   return zx_number(enqueue(r, CHANNEL, args, n));
 }
 
@@ -203,7 +203,7 @@ LOVE_NATIVE(demand) {
   return zx_channel_receive(c, 1);
 }
 
-LOVE_NATIVE(supply) {
+LOVE_NATIVE_VALUES(supply) {
   ZxChannel *c = CHANNEL;
   double end = deadline(r, args, n, 2);
   uint64_t id = enqueue(r, c, args, n);
@@ -231,7 +231,7 @@ LOVE_NATIVE(atomic) {
   }
   ZxValue previous = love_registry(r, "thread.atomic"), result;
   love_set_registry(r, "thread.atomic", zx_boolean(1));
-  int ok = zx_protected_call(r, args[1], call, n - 1, &result);
+  int ok = zlua_protected_call(r, ZLUA_KEEP, args[1], call, n - 1, &result);
   love_set_registry(r, "thread.atomic", previous);
   free(call);
   if (!ok) {
@@ -268,30 +268,24 @@ LOVE_NATIVE(new_thread) {
   return love_object(r, &thread_class, t, "Thread", thread_methods);
 }
 
-LOVE_NATIVE(start) {
+LOVE_NATIVE_VALUES(start) {
   Thread *t = THREAD;
   if (t->running) {
     return zx_boolean(0);
   }
   t->error = zx_void();
-  size_t size;
-  char *text = zx_to_utf8_bytes(r, t->code, &size);
-  ZxValue loaded = love_compile_chunk(r, text, size, "thread");
-  free(text);
-  ZxValue fn = zlua_first(loaded);
-  if (fn.type != ZX_FUNCTION) {
-    const ZxValue *items;
-    size_t count = zlua_unpack(loaded, &items);
-    t->error = count > 1 ? items[1] : love_text(r, "Thread compilation failed");
-    love_event_push(r, "threaderror", (ZxValue[]){args[0], t->error}, 2);
-    return zx_boolean(1);
-  }
   ZxValue globals = zlua_globals(r), env = zlua_table(r, 0, 64), key = zx_void(), item;
+  ZxRoots roots = {r->roots, &env, 1};
+  r->roots = &roots;
   while (zlua_table_next(globals, &key, &item)) {
     zlua_table_set(r, env, key, item);
   }
   zlua_table_set(r, env, love_text(r, "_G"), env);
-  zlua_call(r, 0, love_field(r, globals, "setfenv"), (ZxValue[]){fn, env}, 2);
+  size_t size;
+  char *text = zx_to_utf8_bytes(r, t->code, &size);
+  ZxValue fn = love_compile_chunk(r, text, size, "thread code", env);
+  free(text);
+  r->roots = roots.parent;
   t->coroutine = zlua_first(coroutine(r, "create", &fn, 1));
   t->running = 1;
   resume_thread(r, args[0], args + 1, n - 1);

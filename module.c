@@ -13,6 +13,52 @@ ZxValue love_values(ZxRuntime *r, const ZxValue *values, size_t count) {
   return count == 1 ? values[0] : zlua_pack(r, values, count);
 }
 
+enum { PLAIN_DEPTH = 8 };
+
+static ZxValue plain_table(ZxRuntime *r, ZxValue value, int depth) {
+  if (!love_is_plain(value)) {
+    return value;
+  }
+  if (depth == PLAIN_DEPTH) {
+    zx_error("a value passed to love is nested too deeply");
+  }
+  int list = value.type == ZX_ARRAY;
+  size_t length = list ? zlua_array_length(value) : value.heap->length;
+  ZxValue values[] = {value, zx_void(), zx_void(), zx_void()};
+  ZxRoots roots = {r->roots, values, 4};
+  r->roots = &roots;
+  values[1] = zlua_table(r, list ? length : 0, list ? 0 : length);
+  for (size_t i = 0; i < length && (list || i < value.heap->length); i++) {
+    values[2] = list ? zx_number((double)i + 1) : zlua_bytes(r, value.heap->keys[i]);
+    values[3] = plain_table(
+        r, list ? zlua_array_item(value, i) : zx_get(r, value, value.heap->keys[i]),
+        depth + 1);
+    if (!zlua_nil(values[3])) {
+      zlua_table_set(r, values[1], values[2], values[3]);
+    }
+  }
+  r->roots = roots.parent;
+  return values[1];
+}
+
+ZxValue love_call_with_tables(ZxRuntime *r, ZxNative function, ZxValue self,
+                              const ZxValue *args, size_t n) {
+  ZxValue *values = malloc(n * sizeof *values);
+  if (!values) {
+    zx_error("out of memory");
+  }
+  memcpy(values, args, n * sizeof *values);
+  ZxRoots roots = {r->roots, values, n};
+  r->roots = &roots;
+  for (size_t i = 0; i < n; i++) {
+    values[i] = plain_table(r, values[i], 0);
+  }
+  ZxValue result = function(r, self, values, n);
+  r->roots = roots.parent;
+  free(values);
+  return result;
+}
+
 ZxValue love_nothing(ZxRuntime *r) {
   return zlua_pack(r, NULL, 0);
 }
@@ -148,7 +194,7 @@ ZxValue love_call(ZxRuntime *r, const char *callback, const ZxValue *args, size_
   return zlua_call(r, 0, fn, args, count);
 }
 
-LOVE_NATIVE(love_get_version);
+LOVE_NATIVE_VALUES(love_get_version);
 
 LOVE_NATIVE(version_compatible) {
   double major, minor, patch;

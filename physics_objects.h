@@ -116,7 +116,7 @@ double nonnegative(double);
   LOVE_NATIVE(get_user) {                                                              \
     return (receiver)->h.user;                                                         \
   }                                                                                    \
-  LOVE_NATIVE(set_user) {                                                              \
+  LOVE_NATIVE_VALUES(set_user) {                                                       \
     (receiver)->h.user = love_argument(args, n, 1);                                    \
     return love_nothing(r);                                                            \
   }

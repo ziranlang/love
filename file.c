@@ -68,7 +68,7 @@ LOVE_NATIVE(file_type_of) {
   return zx_boolean(match);
 }
 
-LOVE_NATIVE(data_clone);
+LOVE_NATIVE_VALUES(data_clone);
 static const LoveFunction data_methods[] = {
     {"FileData", "getFilename", data_filename},
     {"FileData", "getExtension", data_extension},

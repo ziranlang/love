@@ -4169,7 +4169,7 @@ static void set_target_table(ZxRuntime *r, ZxValue table) {
   }
 }
 
-LOVE_NATIVE(canvas_render_to) {
+LOVE_NATIVE_VALUES(canvas_render_to) {
   LoveCanvas *c = love_check(args, n, 0, &love_canvas_class, "renderTo");
   ZxValue callback = love_argument(args, n, 1);
   if (callback.type != ZX_FUNCTION) {

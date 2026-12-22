@@ -22,9 +22,50 @@ typedef struct {
 } LoveFunction;
 
 #define LOVE_UNUSED __attribute__((unused))
-#define LOVE_NATIVE(name)                                                              \
+
+/* Whether an argument is a list or a record of another language: an ordinary
+ * array or object. A compiled resource is an object too, but keeps its form. */
+static inline int love_is_plain(ZxValue value) {
+  if (value.type == ZX_ARRAY) {
+    return !zlua_is_table(value) && !zlua_is_pack(value);
+  }
+  if (value.type != ZX_OBJECT) {
+    return 0;
+  }
+  for (size_t i = 0; i < value.heap->length; i++) {
+    if (zlua_named(value.heap->keys[i], "__ziranResource")) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* Calls FUNCTION with such values as the tables this module reads. */
+ZxValue love_call_with_tables(ZxRuntime *, ZxNative function, ZxValue self,
+                              const ZxValue *args, size_t n);
+
+/* A native that sees every argument as it is, for values it keeps or hands on. */
+#define LOVE_NATIVE_VALUES(name)                                                       \
   static ZxValue name(ZxRuntime *r LOVE_UNUSED, ZxValue self LOVE_UNUSED,              \
                       const ZxValue *args LOVE_UNUSED, size_t n LOVE_UNUSED)
+
+/* An ordinary native. Optional arguments a caller left out may arrive as
+ * trailing nothings; they do not count. */
+#define LOVE_NATIVE(name)                                                              \
+  static ZxValue name##_native(ZxRuntime *, ZxValue, const ZxValue *, size_t);         \
+  static ZxValue name(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t n) {     \
+    while (n && args[n - 1].type == ZX_VOID) {                                         \
+      n--;                                                                             \
+    }                                                                                  \
+    for (size_t i = 0; i < n; i++) {                                                   \
+      if (love_is_plain(args[i])) {                                                    \
+        return love_call_with_tables(r, name##_native, self, args, n);                 \
+      }                                                                                \
+    }                                                                                  \
+    return name##_native(r, self, args, n);                                            \
+  }                                                                                    \
+  static ZxValue name##_native(ZxRuntime *r LOVE_UNUSED, ZxValue self LOVE_UNUSED,     \
+                               const ZxValue *args LOVE_UNUSED, size_t n LOVE_UNUSED)
 
 void love_register_graphics_batches(ZxRuntime *);
 void love_register_shape_batches(ZxRuntime *);

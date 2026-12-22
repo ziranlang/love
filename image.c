@@ -576,7 +576,7 @@ LOVE_NATIVE(image_data_get_string) {
                         (size_t)data->width * (size_t)data->height * 4);
 }
 
-LOVE_NATIVE(image_data_clone);
+LOVE_NATIVE_VALUES(image_data_clone);
 
 LOVE_NATIVE(image_data_map_pixel) {
   (void)self;

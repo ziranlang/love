@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- `love.filesystem.load` and `love.thread.newThread` run the project's own Lua files again.
+- `Channel:performAtomic` returns every result of its function again.
+- `love.ts` declares the whole official 11.5 API: 139 functions and the object methods it lacked.
+- Every function takes ordinary lists and records, so games in TypeScript, JavaScript, Python, C and Java pass them as they are.
+- Optional arguments a caller leaves out no longer count, so `math.random(6)` works outside Lua.
+
 - Execute bundled Android portable images without requiring AOT native binding.
 
 - Link the portable table operations when opening LÖVE from C, TypeScript or

@@ -50,7 +50,7 @@ static void require_open(const char *function) {
 
 static void close_view(void);
 
-LOVE_NATIVE(ui_open) {
+LOVE_NATIVE_VALUES(ui_open) {
   (void)self;
   ZxValue view = love_argument(args, n, 0);
   if (love_is_nil(view)) {

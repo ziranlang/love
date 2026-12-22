@@ -7,8 +7,9 @@
     "run": "love.run",
     "requires": {
       "base": ["globals", "rawset", "tostring", "tonumber"],
-      "lua": ["concat", "index"]
-    }
+      "lua": ["concat", "index", "chunk_new"]
+    },
+    "loaders": ["filesystem.load", "newThread"]
   },
   "native": {
     "sources": [

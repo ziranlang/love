@@ -30,8 +30,11 @@ end
 ./ziran build game/main.lua --target native -o build/game
 ```
 
-TypeScript programs import `love.ts`, assign callbacks on `open()` and call
-`run()`.
+TypeScript, JavaScript, Python, C and Java programs import `love.ts`, assign
+callbacks on `open()` and call `run()`. It declares the official 11.5 API except
+`Data:clone` and `Data:getFFIPointer`. Pass ordinary lists and records where Lua
+passes tables. `tests/coverage/love/languages/` holds the same game in all six
+languages.
 
 ## Browser host
 
@@ -112,6 +115,12 @@ which formats the renderer accepts on the current device. The renderer uses
 linear OpenGL formats with gamma correction disabled.
 
 Images decode with stb_image (PNG, JPEG, BMP, TGA, GIF) and libwebp (WebP).
+
+`love.filesystem.load` and `love.thread.newThread` run Lua files of the project
+and code written as text in the source. The compiler builds them into the
+program: the named file, or every Lua file of the project when the name is not
+known. Text that is made or changed while the program runs cannot be loaded.
+
 `love.graphics.newImage` also accepts an image resource imported by a Ziran
 module. `love.graphics.newFont(resource, size)` reads an imported TrueType or
 OpenType font, including the first face of a font collection. A guest can load

@@ -1399,14 +1399,31 @@ LOVE_NATIVE(set_c_require_path) {
   return package_path(r, "cpath", args[0]);
 }
 
-ZxValue love_compile_chunk(ZxRuntime *r, const char *data, size_t length,
-                           const char *name) {
-  ZxValue loader = love_field(r, zlua_globals(r), "loadstring");
-  if (loader.type != ZX_FUNCTION) {
-    zx_error("Lua compiler unavailable");
+/* The compiler identifies each Lua file of the project by its contents. */
+static ZxValue chunk_key(ZxRuntime *r, const char *data, size_t length) {
+  uint32_t a = 2166136261u, b = 0;
+  for (size_t i = 0; i < length; i++) {
+    unsigned char c = (unsigned char)data[i];
+    a = (a ^ c) * 16777619u;
+    b = (b ^ c) * 0x5bd1e995u;
+    b ^= b >> 15;
   }
-  return zlua_call(r, ZLUA_KEEP, loader,
-                   (ZxValue[]){zx_byte_string(r, data, length), love_text(r, name)}, 2);
+  char key[48];
+  snprintf(key, sizeof key, "%zu:%08x%08x", length, a, b);
+  return love_text(r, key);
+}
+
+/* A new main chunk of a project file, given its text. */
+ZxValue love_compile_chunk(ZxRuntime *r, const char *data, size_t length,
+                           const char *name, ZxValue environment) {
+  ZxValue chunk = zlua_entry(r, "lua", "chunk_new",
+                             (ZxValue[]){chunk_key(r, data, length), environment}, 2);
+  if (chunk.type != ZX_FUNCTION) {
+    zx_error("cannot load %s: Lua files are compiled when the program is built, and "
+             "this text was not one of them",
+             name);
+  }
+  return chunk;
 }
 
 LOVE_NATIVE(load_chunk) {
@@ -1417,7 +1434,7 @@ LOVE_NATIVE(load_chunk) {
     free(name);
     return love_file_error(r, "Unable to read Lua file");
   }
-  ZxValue result = love_compile_chunk(r, (char *)data, size, name);
+  ZxValue result = love_compile_chunk(r, (char *)data, size, name, zlua_globals(r));
   free(data);
   free(name);
   return result;

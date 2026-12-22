@@ -187,7 +187,7 @@ LOVE_NATIVE(type_of) {
   return zx_boolean(match);
 }
 
-LOVE_NATIVE(clone_data);
+LOVE_NATIVE_VALUES(clone_data);
 static const LoveFunction methods[] = {
     {"CompressedImageData", "getWidth", get_width},
     {"CompressedImageData", "getHeight", get_height},
