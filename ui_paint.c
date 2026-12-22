@@ -21,6 +21,7 @@ enum {
   BOXES = 48,
   IMAGES = 64,
   SVG_IMAGES = 12,
+  LAYERS = 16,
   MASK_BYTES = 24 * 1024 * 1024,
   BOX_BYTES = 24 * 1024 * 1024
 };
@@ -918,17 +919,20 @@ void love_ui_paint(const App *a, int x, int y, int width, int height) {
   int had_clip = love_graphics_clip(NULL, saved);
   AppClip whole = {0, 0, width, height};
   clip_to(whole, width, height);
+  float opacity[LAYERS];
   int layers = 0;
   for (int at = 0; at < a->npaint; at++) {
     AppPaint command = a->paint[at];
     if (command.kind == PaintOpacityBegin) {
+      if (layers == LAYERS) {
+        zx_error("love.ui: too many translucent boxes inside each other");
+      }
       love_graphics_layer_begin();
-      layers++;
+      opacity[layers++] = (float)command.index / 65535.0f;
       continue;
     }
     if (command.kind == PaintOpacityEnd) {
-      love_graphics_layer_end((float)command.index / 65535.0f);
-      layers--;
+      love_graphics_layer_end(opacity[--layers]);
       continue;
     }
     AppClip area = command.clipped ? app_clip_intersect(whole, command.clip) : whole;
@@ -998,8 +1002,8 @@ void love_ui_paint(const App *a, int x, int y, int width, int height) {
       image(&a->image[i]);
     }
   }
-  while (layers-- > 0) {
-    love_graphics_layer_end(1);
+  while (layers > 0) {
+    love_graphics_layer_end(opacity[--layers]);
   }
   if (a->editor.visible) {
     editor(&a->editor, width, height);
