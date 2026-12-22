@@ -1004,6 +1004,39 @@ LOVE_NATIVE(audio_pause) {
   return paused;
 }
 
+/* A frame may run between two waits, so later sounds join the same list. */
+void love_audio_suspend(ZxRuntime *r) {
+  ZxValue list = love_registry(r, "audio.suspended");
+  if (!zlua_is_table(list)) {
+    list = zlua_table(r, 0, 0);
+    love_set_registry(r, "audio.suspended", list);
+  }
+  ZxValue active = voices(r), key = zx_void(), v;
+  while (zlua_table_next(active, &key, &v)) {
+    LoveSource *s = zx_userdata_data(v, &source_class);
+    if (s && playing(r, s)) {
+      pause_voice(r, s);
+      zlua_table_set(r, list, zx_number((double)zlua_table_length(list) + 1), v);
+    }
+  }
+}
+
+void love_audio_resume(ZxRuntime *r) {
+  ZxValue list = love_registry(r, "audio.suspended");
+  if (!zlua_is_table(list)) {
+    return;
+  }
+  for (size_t i = 1; i <= zlua_table_length(list); i++) {
+    ZxValue v = zlua_table_get(list, zx_number((double)i));
+    LoveSource *s = zx_userdata_data(v, &source_class);
+    /* The game may have stopped it meanwhile. */
+    if (s && s->paused) {
+      play(r, v);
+    }
+  }
+  love_set_registry(r, "audio.suspended", zx_void());
+}
+
 LOVE_NATIVE(audio_stop) {
   if (n) {
     return group(r, args, n, 2);

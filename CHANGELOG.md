@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- An Android game in the background waits without using the processor; its sound pauses and `love.visible` tells the game.
 - Android sends all batches of a picture through one buffer, so phones no longer stutter in their graphics driver.
 - Games that show Ziran views link again on Android, Linux and Windows.
 - Ziran views inside a game draw their CSS borders, single sides, dashes and gradients, and keep to the game's window on Linux.

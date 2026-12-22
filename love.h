@@ -166,6 +166,10 @@ void love_thread_step(ZxRuntime *);
 void love_event_push(ZxRuntime *, const char *name, const ZxValue *args, size_t count);
 int love_event_take(ZxRuntime *, ZxValue *pack);
 void love_event_clear(ZxRuntime *);
+int love_event_pending(ZxRuntime *);
+/* Pause what plays while the game waits in the background, and go on with it. */
+void love_audio_suspend(ZxRuntime *);
+void love_audio_resume(ZxRuntime *);
 
 /* Input state */
 

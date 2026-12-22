@@ -112,6 +112,10 @@ void love_event_clear(ZxRuntime *r) {
   queue->head = queue->count = 0;
 }
 
+int love_event_pending(ZxRuntime *r) {
+  return event_queue(r)->count != 0;
+}
+
 LOVE_NATIVE_VALUES(event_push) {
   if (n && args[0].type == ZX_STRING) {
     ZxValue name = zlua_bytes(r, args[0]);

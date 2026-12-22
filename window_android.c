@@ -249,6 +249,14 @@ int love_android_open_url(const char *url) {
 
 enum { TYPED_SLOTS = 64 };
 
+/* A game in the background sleeps in its looper; see wait_for_return. */
+static void wake_game(void) {
+  if (host && host->looper) {
+    ALooper_wake(host->looper);
+  }
+}
+
+static int hidden;
 static pthread_mutex_t typed_lock = PTHREAD_MUTEX_INITIALIZER;
 static char *typed[TYPED_SLOTS];
 static int typed_count;
@@ -277,6 +285,7 @@ JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeIncomingUrl(
   incoming_url = url;
   incoming_url_length = (size_t)length;
   pthread_mutex_unlock(&incoming_url_lock);
+  wake_game();
 }
 
 static void deliver_incoming_url(ZxRuntime *r) {
@@ -311,6 +320,7 @@ JNIEXPORT void JNICALL Java_com_ziran_app_LoveActivity_nativeText(JNIEnv *env,
   }
   pthread_mutex_unlock(&typed_lock);
   free(text);
+  wake_game();
 }
 
 static void deliver_typed(ZxRuntime *r) {
@@ -952,19 +962,63 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
   return key != NULL;
 }
 
+/* Waits up to `timeout` ms (-1: without end) for the first event. */
+static int process_events(ZxRuntime *r, int timeout) {
+  struct android_poll_source *source = NULL;
+  int count, id = ALooper_pollOnce(timeout, NULL, &count, (void **)&source);
+  int failed = id == ALOOPER_POLL_ERROR;
+  while (id >= 0 && source) {
+    source->process(host, source);
+    source = NULL;
+    id = ALooper_pollOnce(0, NULL, &count, (void **)&source);
+  }
+  apply_insets(r);
+  deliver_typed(r);
+  deliver_incoming_url(r);
+  return !failed;
+}
+
+/* Another app covers the game, or the screen is off. */
+static int in_background(void) {
+  return open && (!host->window || host->activityState == APP_CMD_STOP);
+}
+
+static void set_hidden(ZxRuntime *r, int value) {
+  hidden = value;
+  ZxValue visible = zx_boolean(!value);
+  love_event_push(r, "visible", &visible, 1);
+  if (!value) {
+    love_audio_resume(r);
+  }
+}
+
+/* As in LÖVE on Android, a game in the background stops until it returns or
+   an event arrives for it. Its clock leaves the pause out of the next dt. */
+static void wait_for_return(ZxRuntime *r) {
+  love_audio_suspend(r);
+  while (in_background() && !love_event_pending(r) && !host->destroyRequested) {
+    if (!process_events(r, -1)) {
+      break;
+    }
+  }
+  if (!in_background()) {
+    set_hidden(r, 0);
+  }
+  love_timer_step();
+}
+
 void love_window_pump(ZxRuntime *r) {
   if (!host) {
     return;
   }
   events = r;
-  struct android_poll_source *source = NULL;
-  int count;
-  while (ALooper_pollOnce(0, NULL, &count, (void **)&source) >= 0 && source) {
-    source->process(host, source);
+  process_events(r, 0);
+  if (in_background() != hidden) {
+    /* The game gets one more frame to save before it waits. */
+    set_hidden(r, !hidden);
+  } else if (hidden) {
+    wait_for_return(r);
   }
-  apply_insets(r);
-  deliver_typed(r);
-  deliver_incoming_url(r);
   if (host->destroyRequested) {
     if (!quit_pushed) {
       quit_pushed = 1;
