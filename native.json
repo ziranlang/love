@@ -195,6 +195,8 @@
       "audio_scene.c"
     ],
     "packages": ["freetype", "theoradec", "libjpeg"],
+    "features": ["webgl2", "host-suspension"],
+    "engine": ["love.open", "love.ui.open"],
     "load": {
       "when": ["love.ui.open"],
       "ui": true,
