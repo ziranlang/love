@@ -4,7 +4,11 @@
   "lua": {
     "global": "love",
     "open": "love.open",
-    "run": "love.run"
+    "run": "love.run",
+    "requires": {
+      "base": ["globals", "rawset", "tostring", "tonumber"],
+      "lua": ["concat", "index"]
+    }
   },
   "native": {
     "sources": [
