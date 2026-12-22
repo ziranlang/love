@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Android sends all batches of a picture through one buffer, so phones no longer stutter in their graphics driver.
 - Games that show Ziran views link again on Android, Linux and Windows.
 - `love.filesystem.load` and `love.thread.newThread` run the project's own Lua files again.
 - `Channel:performAtomic` returns every result of its function again.

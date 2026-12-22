@@ -1118,6 +1118,49 @@ static size_t join_tile_rows(size_t used, int textured) {
   return out;
 }
 
+#ifdef __ANDROID__
+/* Android drivers allocate and release memory for every buffer they are given. Put
+ * the batches one after another in a single buffer and ask for a new one only when it
+ * is full, so nothing still being drawn is overwritten. */
+enum { STREAM_VERTICES = 65536 };
+
+static size_t stream_used = STREAM_VERTICES;
+
+static GLint upload_batch(const Vertex *data, size_t count) {
+  const GLsizeiptr size = (GLsizeiptr)(count * sizeof(Vertex));
+  if (count > STREAM_VERTICES) {
+    stream_used = STREAM_VERTICES;
+    glBufferData(GL_ARRAY_BUFFER, size, data, GL_STREAM_DRAW);
+    return 0;
+  }
+  if (stream_used + count > STREAM_VERTICES) {
+    glBufferData(GL_ARRAY_BUFFER, STREAM_VERTICES * sizeof(Vertex), NULL,
+                 GL_STREAM_DRAW);
+    stream_used = 0;
+  }
+  void *to = glMapBufferRange(
+      GL_ARRAY_BUFFER, (GLintptr)(stream_used * sizeof(Vertex)), size,
+      GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+  if (to) {
+    memcpy(to, data, (size_t)size);
+  }
+  if (!to || !glUnmapBuffer(GL_ARRAY_BUFFER)) {
+    stream_used = STREAM_VERTICES;
+    glBufferData(GL_ARRAY_BUFFER, size, data, GL_STREAM_DRAW);
+    return 0;
+  }
+  GLint first = (GLint)stream_used;
+  stream_used += count;
+  return first;
+}
+#else
+static GLint upload_batch(const Vertex *data, size_t count) {
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * sizeof(Vertex)), data,
+               GL_STREAM_DRAW);
+  return 0;
+}
+#endif
+
 static int draw_tile_runs(const Vertex *input, size_t count, int width, int height,
                           int opaque) {
   if (count < 12 || count % 6 || active_shader || STATE.wireframe || !target_canvas ||
@@ -1170,9 +1213,8 @@ static int draw_tile_runs(const Vertex *input, size_t count, int width, int heig
   }
   glBindVertexArray(vertex_array);
   glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer);
-  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(used * sizeof(Vertex)), tile_vertices,
-               GL_STREAM_DRAW);
-  glDrawArrays(GL_TRIANGLES, 0, (GLsizei)used);
+  GLint first = upload_batch(tile_vertices, used);
+  glDrawArrays(GL_TRIANGLES, first, (GLsizei)used);
   if (replace) {
     glEnable(GL_BLEND);
   }
@@ -1204,15 +1246,14 @@ void love_graphics_flush(void) {
                      batch_opaque)) {
     return;
   }
-  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * sizeof(Vertex)), vertices,
-               GL_STREAM_DRAW);
+  GLint first = upload_batch(vertices, count);
   if (STATE.wireframe) {
     for (size_t i = 0; i + 2 < count; i += 3) {
-      glDrawArrays(GL_LINE_LOOP, (GLint)i, 3);
+      glDrawArrays(GL_LINE_LOOP, first + (GLint)i, 3);
       draw_calls++;
     }
   } else {
-    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)count);
+    glDrawArrays(GL_TRIANGLES, first, (GLsizei)count);
     draw_calls++;
     /* llvmpipe queues triangles until submission. Start its raster workers
        once on busy frames while the game prepares the remaining batches.
@@ -1389,6 +1430,9 @@ void love_graphics_stop(void) {
   vertex_capacity = 0;
   batch_texture = current_framebuffer = 0;
   vertex_buffer = vertex_array = program = 0;
+#ifdef __ANDROID__
+  stream_used = STREAM_VERTICES;
+#endif
   target_canvas = depth_target = NULL;
   target_count = 0;
   canvas_texture = NULL;
