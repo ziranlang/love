@@ -1495,7 +1495,7 @@ void love_graphics_layer_end(float alpha) {
   apply_scissor();
   float w = layer->units_w, h = layer->units_h;
   float xy[] = {0, 0, w, 0, w, h, 0, 0, w, h, 0, h};
-  float uv[] = {0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0};
+  float uv[] = {0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1};
   int previous_premultiplied = STATE.premultiplied;
   STATE.premultiplied = 1;
   apply_blend(BLEND_ALPHA);
