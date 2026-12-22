@@ -411,7 +411,7 @@ static void appearance(AppAppearance look, int x, int y, int w, int h,
   case AppNativeSelect:
     round_rect(x, y, w, h, 4, 0, surface);
     round_rect(x, y, w, h, 4, focused ? 2 : 1,
-               focused ? accent : (LoveColor){0, 0, 0, disabled ? 0.12f : 0.38f});
+               focused ? accent : (LoveColor){0, 0, 0, disabled ? 0.12f : 0.54f});
     if (look.kind == AppNativeSelect) {
       float cx = (float)(origin_x + x + w - 16), cy = (float)(origin_y + y + h / 2);
       float xy[] = {cx - 5, cy - 2, cx + 5, cy - 2, cx, cy + 3};
