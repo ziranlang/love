@@ -1,4 +1,6 @@
 #include "love_ui.h"
+#include "ui/css/border.h"
+#include "ui/css/gradient.h"
 #include "ui/masks.h"
 #include "ui/svg.h"
 #include "vendor/stb_truetype.h"
@@ -14,7 +16,14 @@
    shadows are coverage masks rendered once per size, as the X11 host does,
    so their edges are antialiased without multisampling. */
 
-enum { MASKS = 96, IMAGES = 64, SVG_IMAGES = 12, MASK_BYTES = 24 * 1024 * 1024 };
+enum {
+  MASKS = 96,
+  BOXES = 48,
+  IMAGES = 64,
+  SVG_IMAGES = 12,
+  MASK_BYTES = 24 * 1024 * 1024,
+  BOX_BYTES = 24 * 1024 * 1024
+};
 
 typedef struct {
   int kind, width, height, radius, line, blur, spread, dx, dy, pad;
@@ -37,7 +46,25 @@ typedef struct {
   uint64_t key, used;
 } SvgPicture;
 
+/* A box whose edges differ or that has a gradient, in its own colors. */
+typedef struct {
+  int width, height, gradient_set;
+  float scale;
+  unsigned long color;
+  CssBorderPaint paint;
+  CssGradient gradient;
+} BoxKey;
+
+typedef struct {
+  BoxKey key;
+  LoveTexture texture;
+  uint64_t used;
+  size_t bytes;
+} BoxPicture;
+
 static Mask masks[MASKS];
+static BoxPicture boxes[BOXES];
+static size_t box_bytes;
 static SvgPicture svg_pictures[SVG_IMAGES];
 static Picture pictures[IMAGES];
 static size_t mask_bytes;
@@ -223,16 +250,127 @@ static void shadows(const BoxShadows *list, int x, int y, int w, int h, int radi
   }
 }
 
-static void box(int x, int y, int w, int h, unsigned long color, int radius, int border,
-                unsigned long border_color, const BoxShadows *list) {
-  if (list) {
-    shadows(list, x, y, w, h, radius);
+static void drop_box(BoxPicture *box) {
+  love_texture_destroy(&box->texture);
+  box_bytes -= box->bytes;
+  *box = (BoxPicture){0};
+}
+
+static const LoveTexture *box_picture(const AppRect *r) {
+  BoxKey key;
+  memset(&key, 0, sizeof key);
+  key.width = r->w;
+  key.height = r->h;
+  key.scale = love_graphics_dpi();
+  key.color = r->color;
+  memcpy(&key.paint, &r->css_box, sizeof key.paint);
+  if (r->background_gradient) {
+    key.gradient_set = 1;
+    memcpy(&key.gradient, r->background_gradient, sizeof key.gradient);
   }
-  if (color != STYLE_TRANSPARENT) {
-    round_rect(x, y, w, h, radius, 0, rgb(color));
+  for (int i = 0; i < BOXES; i++) {
+    if (boxes[i].texture.id && !memcmp(&boxes[i].key, &key, sizeof key)) {
+      boxes[i].used = ++clock_value;
+      return &boxes[i].texture;
+    }
   }
-  if (border && border_color != STYLE_TRANSPARENT) {
-    round_rect(x, y, w, h, radius, border, rgb(border_color));
+  int w = (int)lroundf((float)r->w * key.scale);
+  int h = (int)lroundf((float)r->h * key.scale);
+  if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+    zx_error("love.ui: a box exceeds 4096 by 4096 pixels");
+  }
+  AppRect local = {.w = w, .h = h, .color = r->color, .css_box = key.paint};
+  CssGradient gradient = key.gradient;
+  css_border_scale(&local.css_box, &gradient, key.scale);
+  local.background_gradient = key.gradient_set ? &gradient : NULL;
+  size_t count = (size_t)w * (size_t)h, bytes = count * 4;
+  uint32_t *words = malloc(bytes);
+  if (!words) {
+    zx_error("out of memory");
+  }
+  if (!css_border_raster(&local, 0, 0, (unsigned)w, (unsigned)h, words, (unsigned)w,
+                         0)) {
+    free(words);
+    zx_error("love.ui: cannot draw a box");
+  }
+  unsigned char *rgba = (unsigned char *)words;
+  for (size_t i = 0; i < count; i++) {
+    uint32_t p = words[i];
+    rgba[i * 4] = (unsigned char)(p >> 16);
+    rgba[i * 4 + 1] = (unsigned char)(p >> 8);
+    rgba[i * 4 + 2] = (unsigned char)p;
+    rgba[i * 4 + 3] = (unsigned char)(p >> 24);
+  }
+  BoxPicture *slot;
+  do {
+    slot = NULL;
+    BoxPicture *oldest = NULL;
+    for (int i = 0; i < BOXES; i++) {
+      if (!boxes[i].texture.id) {
+        slot = &boxes[i];
+      } else if (!oldest || boxes[i].used < oldest->used) {
+        oldest = &boxes[i];
+      }
+    }
+    if (oldest && (!slot || box_bytes + bytes > BOX_BYTES)) {
+      drop_box(oldest);
+      slot = NULL;
+    }
+  } while (!slot);
+  slot->key = key;
+  slot->texture = love_texture_create(w, h, rgba, 1);
+  slot->bytes = bytes;
+  slot->used = ++clock_value;
+  box_bytes += bytes;
+  free(words);
+  return &slot->texture;
+}
+
+/* Whether one mask in one color draws the whole edge. */
+static int even_edge(const AppRect *r) {
+  const CssBorderPaint *p = &r->css_box;
+  if (r->background_gradient || p->radius[0] != floorf(p->radius[0]) ||
+      p->width[0] != floorf(p->width[0]) || p->color[0] >> 24 != 255) {
+    return 0;
+  }
+  for (int i = 0; i < 4; i++) {
+    if (p->radius[2 * i] != p->radius[0] || p->radius[2 * i + 1] != p->radius[0] ||
+        p->shape[i] != 1 || p->width[i] != p->width[0] || p->color[i] != p->color[0] ||
+        (p->width[i] > 0 && p->style[i] != CSS_BORDER_SOLID) ||
+        p->background.clip[i] != 0) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static void box(const AppRect *r) {
+  int radius = r->radius, border = r->border;
+  unsigned long edge = r->border_color;
+  shadows(&r->shadows, r->x, r->y, r->w, r->h, radius);
+  if (r->w <= 0 || r->h <= 0) {
+    return;
+  }
+  if (r->css_box.active) {
+    int even = even_edge(r);
+    if (!even && (r->css_box.width[0] > 0 || r->css_box.width[1] > 0 ||
+                  r->css_box.width[2] > 0 || r->css_box.width[3] > 0 ||
+                  r->color != STYLE_TRANSPARENT || r->background_gradient)) {
+      quad(box_picture(r), (float)(origin_x + r->x), (float)(origin_y + r->y),
+           (float)r->w, (float)r->h, 0, 0, 1, 1, (LoveColor){1, 1, 1, 1});
+    }
+    if (!even) {
+      return;
+    }
+    radius = (int)r->css_box.radius[0];
+    border = (int)r->css_box.width[0];
+    edge = r->css_box.color[0] & 0xffffff;
+  }
+  if (r->color != STYLE_TRANSPARENT) {
+    round_rect(r->x, r->y, r->w, r->h, radius, 0, rgb(r->color));
+  }
+  if (border && edge != STYLE_TRANSPARENT) {
+    round_rect(r->x, r->y, r->w, r->h, radius, border, rgb(edge));
   }
 }
 
@@ -424,13 +562,17 @@ typedef struct {
   float scale;
 } SvgOutline;
 
-typedef struct { float x, y; } SvgPosition;
+typedef struct {
+  float x, y;
+} SvgPosition;
 
 static void svg_vertex(SvgOutline *outline, float x, float y, int type) {
   if (outline->size == outline->capacity) {
     size_t capacity = outline->capacity ? outline->capacity * 2 : 64;
     stbtt_vertex *vertices = realloc(outline->vertices, capacity * sizeof *vertices);
-    if (!vertices) zx_error("out of memory");
+    if (!vertices) {
+      zx_error("out of memory");
+    }
     outline->vertices = vertices;
     outline->capacity = capacity;
   }
@@ -452,11 +594,13 @@ static void svg_polygon(SvgOutline *outline, const SvgPosition *points, size_t c
   }
 }
 
-static void svg_ellipse(SvgOutline *outline, float x, float y, float rx, float ry, int inner) {
+static void svg_ellipse(SvgOutline *outline, float x, float y, float rx, float ry,
+                        int inner) {
   int steps = (int)fminf(256, fmaxf(16, ceilf(14 * sqrtf(fmaxf(rx, ry)))));
   for (int i = 0; i < steps; i++) {
     float angle = (inner ? -1 : 1) * i * 6.28318530718f / steps;
-    svg_vertex(outline, x + rx * cosf(angle), y + ry * sinf(angle), i ? STBTT_vline : STBTT_vmove);
+    svg_vertex(outline, x + rx * cosf(angle), y + ry * sinf(angle),
+               i ? STBTT_vline : STBTT_vmove);
   }
 }
 
@@ -480,7 +624,9 @@ static SvgPosition svg_direction(SvgPoint a, SvgPoint b) {
 static void svg_join(SvgOutline *outline, SvgPoint point, SvgPosition before,
                      SvgPosition after, float radius, int join) {
   float cross = before.x * after.y - before.y * after.x;
-  if (fabsf(cross) < 1e-6f) return;
+  if (fabsf(cross) < 1e-6f) {
+    return;
+  }
   if (join == 1) {
     svg_ellipse(outline, point.x, point.y, radius, radius, 0);
     return;
@@ -505,23 +651,35 @@ static void svg_subpath(SvgOutline *outline, const SvgPath *path, size_t first,
   const SvgPoint *points = path->points + first;
   size_t count = end - first;
   int closed = path->closed;
-  if (count > 1 && points[0].x == points[count - 1].x && points[0].y == points[count - 1].y) {
+  if (count > 1 && points[0].x == points[count - 1].x &&
+      points[0].y == points[count - 1].y) {
     closed = 1;
     count--;
   }
-  if (count < 2) return;
+  if (count < 2) {
+    return;
+  }
   size_t segments = closed ? count : count - 1;
   for (size_t i = 0; i < segments; i++) {
     SvgPoint a = points[i], b = points[(i + 1) % count];
     SvgPosition dir = svg_direction(a, b);
-    if (i || closed) svg_join(outline, a, svg_direction(points[(i + count - 1) % count], a), dir, radius, path->join);
+    if (i || closed) {
+      svg_join(outline, a, svg_direction(points[(i + count - 1) % count], a), dir,
+               radius, path->join);
+    }
     if (!closed && path->cap == 2) {
-      if (!i) { a.x -= radius * dir.x; a.y -= radius * dir.y; }
-      if (i + 1 == segments) { b.x += radius * dir.x; b.y += radius * dir.y; }
+      if (!i) {
+        a.x -= radius * dir.x;
+        a.y -= radius * dir.y;
+      }
+      if (i + 1 == segments) {
+        b.x += radius * dir.x;
+        b.y += radius * dir.y;
+      }
     }
     float x = radius * dir.y, y = -radius * dir.x;
-    const SvgPosition box[] = {{a.x + x, a.y + y}, {b.x + x, b.y + y},
-                               {b.x - x, b.y - y}, {a.x - x, a.y - y}};
+    const SvgPosition box[] = {
+        {a.x + x, a.y + y}, {b.x + x, b.y + y}, {b.x - x, b.y - y}, {a.x - x, a.y - y}};
     svg_polygon(outline, box, 4);
   }
   if (!closed && path->cap == 1) {
@@ -551,7 +709,9 @@ static void svg_stroke(SvgOutline *outline, const SvgPath *path) {
 
 static void svg_paint_outline(SvgOutline *outline, stbtt__bitmap *coverage,
                               unsigned char *rgba, uint32_t color) {
-  if (!outline->size) return;
+  if (!outline->size) {
+    return;
+  }
   size_t pixels = (size_t)coverage->w * coverage->h;
   memset(coverage->pixels, 0, pixels);
   float scale = 1 / outline->scale;
@@ -559,13 +719,16 @@ static void svg_paint_outline(SvgOutline *outline, stbtt__bitmap *coverage,
                   0, 0, 0, 0, 0, NULL);
   for (size_t i = 0; i < pixels; i++) {
     unsigned src = coverage->pixels[i] * (color >> 24);
-    if (!src) continue;
+    if (!src) {
+      continue;
+    }
     unsigned char *dst = rgba + i * 4;
     unsigned back = (dst[3] * (65025 - src) + 127) / 255;
     unsigned alpha = src + back;
     for (int channel = 0; channel < 3; channel++) {
       unsigned paint = (color >> (16 - channel * 8)) & 255;
-      dst[channel] = (unsigned char)((paint * src + dst[channel] * back + alpha / 2) / alpha);
+      dst[channel] =
+          (unsigned char)((paint * src + dst[channel] * back + alpha / 2) / alpha);
     }
     dst[3] = (unsigned char)((alpha + 127) / 255);
   }
@@ -574,13 +737,16 @@ static void svg_paint_outline(SvgOutline *outline, stbtt__bitmap *coverage,
 
 static uint64_t svg_hash(uint64_t hash, const void *bytes, size_t size) {
   const unsigned char *data = bytes;
-  for (size_t i = 0; i < size; i++) hash = (hash ^ data[i]) * UINT64_C(1099511628211);
+  for (size_t i = 0; i < size; i++) {
+    hash = (hash ^ data[i]) * UINT64_C(1099511628211);
+  }
   return hash;
 }
 
 static const LoveTexture *svg_texture(const AppImage *source) {
   int dimensions[] = {source->w, source->h};
-  uint64_t key = svg_hash(UINT64_C(14695981039346656037), dimensions, sizeof dimensions);
+  uint64_t key =
+      svg_hash(UINT64_C(14695981039346656037), dimensions, sizeof dimensions);
   for (size_t i = 0; i < source->svg->count; i++) {
     const SvgPath *p = &source->svg->paths[i];
     unsigned paint[] = {p->fill, p->stroke, p->cap, p->join, p->ellipse, p->closed};
@@ -596,12 +762,18 @@ static const LoveTexture *svg_texture(const AppImage *source) {
       p->used = ++clock_value;
       return &p->texture;
     }
-    if (p->used < slot->used) slot = p;
+    if (p->used < slot->used) {
+      slot = p;
+    }
   }
   size_t pixels = (size_t)source->w * source->h;
-  if (pixels > 4 * 1024 * 1024) zx_error("love.ui: SVG surface is too large");
+  if (pixels > 4 * 1024 * 1024) {
+    zx_error("love.ui: SVG surface is too large");
+  }
   unsigned char *rgba = calloc(pixels, 4), *mask = malloc(pixels);
-  if (!rgba || !mask) zx_error("out of memory");
+  if (!rgba || !mask) {
+    zx_error("out of memory");
+  }
   stbtt__bitmap coverage = {source->w, source->h, source->w, mask};
   SvgOutline outline = {.scale = fminf(32, 30000.0f / fmaxf(source->w, source->h))};
   for (size_t i = 0; i < source->svg->count; i++) {
@@ -616,7 +788,8 @@ static const LoveTexture *svg_texture(const AppImage *source) {
     }
   }
   love_texture_destroy(&slot->texture);
-  *slot = (SvgPicture){love_texture_create(source->w, source->h, rgba, 1), key, ++clock_value};
+  *slot = (SvgPicture){love_texture_create(source->w, source->h, rgba, 1), key,
+                       ++clock_value};
   free(outline.vertices);
   free(mask);
   free(rgba);
@@ -627,10 +800,13 @@ static void image(const AppImage *source) {
   if (source->scene3d) {
     zx_error("love.ui: 3D scenes are not supported in love games");
   }
-  if (source->w <= 0 || source->h <= 0) return;
+  if (source->w <= 0 || source->h <= 0) {
+    return;
+  }
   if (source->svg) {
-    quad(svg_texture(source), (float)(origin_x + source->x), (float)(origin_y + source->y),
-         (float)source->w, (float)source->h, 0, 0, 1, 1, (LoveColor){1, 1, 1, 1});
+    quad(svg_texture(source), (float)(origin_x + source->x),
+         (float)(origin_y + source->y), (float)source->w, (float)source->h, 0, 0, 1, 1,
+         (LoveColor){1, 1, 1, 1});
     return;
   }
   Picture *p = picture(source);
@@ -774,8 +950,7 @@ void love_ui_paint(const App *a, int x, int y, int width, int height) {
         appearance(r->appearance, r->x, r->y, r->w, r->h, r->color, r->border_color,
                    NULL);
       } else {
-        box(r->x, r->y, r->w, r->h, r->color, r->radius, r->border, r->border_color,
-            &r->shadows);
+        box(r);
       }
     } else if (command.kind == PaintText) {
       const AppText *line = &a->text[i];
@@ -796,8 +971,17 @@ void love_ui_paint(const App *a, int x, int y, int width, int height) {
         appearance(b->appearance, b->x, b->y, b->w, b->h, b->color, b->border_color,
                    &foreground);
       } else {
-        box(b->x, b->y, b->w, b->h, b->color, b->radius, b->border, b->border_color,
-            &b->shadows);
+        box(&(AppRect){.x = b->x,
+                       .y = b->y,
+                       .w = b->w,
+                       .h = b->h,
+                       .color = b->color,
+                       .radius = b->radius,
+                       .border = b->border,
+                       .border_color = b->border_color,
+                       .shadows = b->shadows,
+                       .background_gradient = b->background_gradient,
+                       .css_box = b->css_box});
       }
       if (b->label) {
         LoveFont *font = love_ui_font(b->font, b->size, b->weight, b->italic);
@@ -826,6 +1010,11 @@ void love_ui_paint(const App *a, int x, int y, int width, int height) {
 }
 
 void love_ui_paint_dispose(void) {
+  for (int i = 0; i < BOXES; i++) {
+    if (boxes[i].texture.id) {
+      drop_box(&boxes[i]);
+    }
+  }
   for (int i = 0; i < MASKS; i++) {
     love_texture_destroy(&masks[i].texture);
     masks[i] = (Mask){0};
