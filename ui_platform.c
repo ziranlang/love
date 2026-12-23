@@ -24,7 +24,7 @@ enum { WAKE_SLOTS = 8 };
 
 static int wake_descriptors[WAKE_SLOTS], wake_count;
 
-LoveFont *love_ui_font(int stack, int size, int weight, int italic) {
+LoveFont *love_ui_font(int stack, float size, int weight, int italic) {
   char families[BUNDLE_MAX_FONTFAM * (BUNDLE_FONTNAME + 1) + 1] = "";
   Bundle *bundle = zx_ui.bundle;
   if (bundle && stack > 0 && stack < bundle->nfontstacks) {
@@ -48,13 +48,13 @@ void platform_use_fonts(const App *scene) {
   (void)scene;
 }
 
-int platform_text_width(int font, int size, int weight, int italic, float spacing,
+int platform_text_width(int font, float size, int weight, int italic, float spacing,
                         const char *s) {
   LoveFont *face = love_ui_font(font, size, weight, italic);
   return (int)ceilf(love_font_width(face, s, strlen(s), spacing));
 }
 
-int platform_text_height(int font, int size, int weight, int italic) {
+int platform_text_height(int font, float size, int weight, int italic) {
   int ascent, descent;
   love_font_metrics(love_ui_font(font, size, weight, italic), &ascent, &descent);
   return ascent + descent;

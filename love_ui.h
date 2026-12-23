@@ -8,7 +8,7 @@
 #include "app.h"
 #include "love.h"
 
-LoveFont *love_ui_font(int stack, int size, int weight, int italic);
+LoveFont *love_ui_font(int stack, float size, int weight, int italic);
 /* The text produced by the key event being dispatched. */
 void love_ui_typed(const char *text);
 /* Paints the scene with its origin at X, Y, clipped to WIDTH by HEIGHT. */

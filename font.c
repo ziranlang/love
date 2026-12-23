@@ -41,7 +41,8 @@ struct LoveFont {
   stbtt_fontinfo face;
   float scale;
   unsigned char *file;
-  int size, ascent, descent, height, nearest, mag_nearest;
+  float size;
+  int ascent, descent, height, nearest, mag_nearest;
   float line_height;
   LoveTexture *pages;
   int page_count, pen_x, pen_y, row_height;
@@ -166,7 +167,7 @@ static unsigned char *read_system_file(const char *path, size_t *length) {
 /* Sizes are em sizes in drawing units, as with FreeType's FT_Set_Pixel_Sizes
    at one pixel per unit. */
 static LoveFont *font_create_index(unsigned char *file, size_t length, int index,
-                                   int size, int shared) {
+                                   float size, int shared) {
   LoveFont *font = calloc(1, sizeof *font);
   if (!font) {
     zx_error("out of memory");
@@ -183,9 +184,9 @@ static LoveFont *font_create_index(unsigned char *file, size_t length, int index
     free(font);
     zx_error("love: TrueType font could not be loaded");
   }
-  font->pixels = (int)lroundf((float)size * love_graphics_dpi());
+  font->pixels = (int)lroundf(size * love_graphics_dpi());
   font->pixels = font->pixels > 0 ? font->pixels : 1;
-  font->unit = (float)size / (float)font->pixels;
+  font->unit = size / (float)font->pixels;
   font->scale = stbtt_ScaleForMappingEmToPixels(&font->face, (float)font->pixels);
   int ascent, descent, gap;
   stbtt_GetFontVMetrics(&font->face, &ascent, &descent, &gap);
@@ -327,7 +328,7 @@ static SystemFile *system_file(const char *path, int index) {
   return file->bytes ? file : NULL;
 }
 
-static LoveFont *system_font_from(SystemFile *file, int size) {
+static LoveFont *system_font_from(SystemFile *file, float size) {
   LoveFont *font = font_create_index(file->bytes, file->length, file->index, size, 1);
   font->system = 1;
   return font;
@@ -823,7 +824,8 @@ void love_font_printf(LoveFont *font, const char *text, size_t length, double li
 
 typedef struct {
   char *families;
-  int size, weight, italic;
+  float size;
+  int weight, italic;
   LoveFont *font;
 } SystemFont;
 
@@ -883,7 +885,7 @@ static const char *generic_family(const char *name) {
   return name;
 }
 
-static LoveFont *open_system_font(const char *families, int size, int weight,
+static LoveFont *open_system_font(const char *families, float size, int weight,
                                   int italic) {
   if (!FcInit()) {
     zx_error("love: fontconfig is unavailable");
@@ -933,7 +935,7 @@ static LoveFont *open_system_font(const char *families, int size, int weight,
   return font;
 }
 #elif defined(__ANDROID__)
-static LoveFont *open_system_font(const char *families, int size, int weight,
+static LoveFont *open_system_font(const char *families, float size, int weight,
                                   int italic) {
   (void)families;
   int bold = weight >= 600;
@@ -958,7 +960,7 @@ static LoveFont *open_system_font(const char *families, int size, int weight,
   return font;
 }
 #else
-static LoveFont *open_system_font(const char *families, int size, int weight,
+static LoveFont *open_system_font(const char *families, float size, int weight,
                                   int italic) {
   /* Browsers do not expose system font bytes to the C rasterizer. */
   const char *path = !families || !*families ? "/ziran/love/Vera.ttf" : NULL;
@@ -1002,7 +1004,7 @@ static LoveFont *open_system_font(const char *families, int size, int weight,
 }
 #endif
 
-LoveFont *love_font_system(const char *families, int size, int weight, int italic) {
+LoveFont *love_font_system(const char *families, float size, int weight, int italic) {
   if (ui_face) {
     families = "";
   }

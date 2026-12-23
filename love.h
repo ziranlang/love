@@ -327,7 +327,7 @@ LoveFont *love_font_current(ZxRuntime *);
 void love_font_set_ui_face(unsigned char *bytes, size_t length);
 /* System fonts by CSS family list, weight (100 to 900) and style, with
    missing glyphs drawn from other system fonts. */
-LoveFont *love_font_system(const char *families, int size, int weight, int italic);
+LoveFont *love_font_system(const char *families, float size, int weight, int italic);
 float love_font_width(LoveFont *, const char *text, size_t length, float spacing);
 /* Draws one line in target pixels with its top edge at TOP. */
 void love_font_draw(LoveFont *, const char *text, size_t length, float x, float top,
