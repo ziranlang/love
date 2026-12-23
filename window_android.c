@@ -30,7 +30,9 @@
 
 static struct android_app *host;
 static jobject host_activity;
-static jmethodID start_activity, show_text_input, clipboard_text, set_clipboard_text;
+static jmethodID start_activity, show_text_input, clipboard_text, set_clipboard_text,
+    first_picture;
+static int pictured;
 static AAssetManager *assets;
 
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
@@ -1089,6 +1091,15 @@ int love_window_has_focus(void) {
 void love_window_present(void) {
   if (open && surface_ready) {
     eglSwapBuffers(egl_display, egl_surface);
+    if (!pictured) {
+      /* Android's start picture stays until the activity hears of this frame. */
+      pictured = 1;
+      JNIEnv *env = attached_env();
+      (*env)->CallVoidMethod(env, host_activity, first_picture);
+      if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+      }
+    }
   }
 }
 
@@ -1360,7 +1371,9 @@ void android_main(struct android_app *app) {
   clipboard_text = (*env)->GetMethodID(env, activity_class, "clipboardText", "()[B");
   set_clipboard_text =
       (*env)->GetMethodID(env, activity_class, "setClipboardText", "([B)V");
-  if (!show_text_input || !clipboard_text || !set_clipboard_text) {
+  first_picture = (*env)->GetMethodID(env, activity_class, "firstPicture", "()V");
+  pictured = 0;
+  if (!show_text_input || !clipboard_text || !set_clipboard_text || !first_picture) {
     log_fail("love: LoveActivity lacks text input or clipboard methods");
     exit(1);
   }

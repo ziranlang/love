@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Android keeps its start picture until a game shows its first one, instead of a black window.
 - Games run in browsers from every language, also without promises of their own.
 - An Android game in the background waits without using the processor; its sound pauses and `love.visible` tells the game.
 - Android sends all batches of a picture through one buffer, so phones no longer stutter in their graphics driver.
