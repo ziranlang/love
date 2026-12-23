@@ -59,6 +59,11 @@ void platform_window_options(const PlatformWindowOptions *options) {
   (void)options;
 }
 
+/* The game scales its views itself. */
+double platform_display_scale(void) {
+  return 1;
+}
+
 int platform_monitor_bounds(int *x, int *y, int *width, int *height) {
   (void)x;
   (void)y;
