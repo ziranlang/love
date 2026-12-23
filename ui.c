@@ -262,7 +262,12 @@ LOVE_NATIVE(ui_wheelmoved) {
   double dx = love_number(r, args, n, 0, "wheelmoved");
   double dy = love_number(r, args, n, 1, "wheelmoved");
   if (!zx_ui.pointer.valid) {
-    return zx_boolean(0);
+    /* The view may have opened under a mouse that rests. */
+    double x = love_mouse_x(), y = love_mouse_y();
+    if (!inside(x, y)) {
+      return zx_boolean(0);
+    }
+    zx_ui_pointer_move(local_x(x), local_y(y));
   }
   zx_ui_scroll_delta((int)lround(-dx * 48), (int)lround(-dy * 48));
   return zx_boolean(1);

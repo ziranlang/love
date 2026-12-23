@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The wheel scrolls a Ziran view in a game at once, also when the mouse hasn't moved since the view opened.
 - Ziran views in a game show `inset` box shadows; this needs the next Ziran.
 - Ziran views in a game keep fractional font sizes; this needs the next Ziran.
 - Large games start faster on Android: a function is checked and unpacked when it is first called. Shovey takes 2.5 s instead of 3.0 s on a Moto e6 play.
