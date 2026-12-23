@@ -28,6 +28,7 @@ enum {
 
 typedef struct {
   int kind, width, height, radius, line, blur, spread, dx, dy, pad;
+  UiMaskBox box; /* that has the shadow */
   LoveTexture texture;
   uint64_t used;
   size_t bytes;
@@ -153,7 +154,7 @@ static Mask *find_mask(const Mask *key) {
     if (m->texture.id && m->kind == key->kind && m->width == key->width &&
         m->height == key->height && m->radius == key->radius && m->line == key->line &&
         m->blur == key->blur && m->spread == key->spread && m->dx == key->dx &&
-        m->dy == key->dy) {
+        m->dy == key->dy && !memcmp(&m->box, &key->box, sizeof m->box)) {
       m->used = ++clock_value;
       return m;
     }
@@ -175,8 +176,7 @@ static Mask *shape_mask(int w, int h, int radius, int line) {
   if (pw <= 0 || ph <= 0 || (size_t)pw * (size_t)ph > 4096u * 4096u) {
     zx_error("love.ui: a rounded shape exceeds 4096 by 4096 pixels");
   }
-  unsigned char *alpha =
-      ui_mask_shape_scaled(w, h, radius, line, dpi, UI_MASK_SAMPLES_16);
+  unsigned char *alpha = ui_mask_shape(w, h, radius, line, dpi);
   if (!alpha) {
     zx_error("out of memory");
   }
@@ -206,13 +206,10 @@ static void round_rect(int x, int y, int w, int h, int radius, int line,
        0, 1, 1, color);
 }
 
-/* Outer box shadows: a blurred mask with the element's own shape removed,
-   three box passes approximating CSS's Gaussian blur of two sigma. */
-static Mask *shadow_mask(int w, int h, int radius, const BoxShadow *s) {
+/* Outer box shadows: a blurred mask, without the part behind a see-through element. */
+static Mask *shadow_mask(const UiMaskBox *box, const BoxShadow *s) {
   Mask key = {.kind = 3,
-              .width = w,
-              .height = h,
-              .radius = radius,
+              .box = *box,
               .blur = s->blur,
               .spread = s->spread,
               .dx = s->x,
@@ -222,9 +219,8 @@ static Mask *shadow_mask(int w, int h, int radius, const BoxShadow *s) {
     return found;
   }
   float dpi = love_graphics_dpi();
-  int pw = (int)lroundf((float)w * dpi), mw, mh;
-  unsigned char *alpha =
-      ui_mask_shadow_scaled(w, h, radius, s, dpi, UI_MASK_SAMPLES_16, &mw, &mh);
+  int pw = (int)lroundf((float)box->w * dpi), mw, mh;
+  unsigned char *alpha = ui_mask_shadow(box, s, dpi, &mw, &mh);
   if (mw <= 0 || mh <= 0 || (size_t)mw * (size_t)mh > 8u * 1024u * 1024u) {
     zx_error("love.ui: a shadow mask exceeds 8 MiB");
   }
@@ -237,16 +233,17 @@ static Mask *shadow_mask(int w, int h, int radius, const BoxShadow *s) {
   return made;
 }
 
-static void shadows(const BoxShadows *list, int x, int y, int w, int h, int radius) {
-  for (int i = list->count - 1; i >= 0; i--) {
-    const BoxShadow *s = &list->layers[i];
-    if (!(s->color >> 24) || w <= 0 || h <= 0) {
+static void shadows(const AppRect *r) {
+  UiMaskBox box = ui_mask_box(r);
+  for (int i = r->shadows.count - 1; i >= 0; i--) {
+    const BoxShadow *s = &r->shadows.layers[i];
+    if (!(s->color >> 24) || r->w <= 0 || r->h <= 0) {
       continue;
     }
-    Mask *m = shadow_mask(w, h, radius, s);
+    Mask *m = shadow_mask(&box, s);
     float dpi = love_graphics_dpi(), pad = (float)m->pad / dpi;
-    quad(&m->texture, (float)(origin_x + x + s->x) - pad,
-         (float)(origin_y + y + s->y) - pad, (float)m->texture.width / dpi,
+    quad(&m->texture, (float)(origin_x + r->x + s->x) - pad,
+         (float)(origin_y + r->y + s->y) - pad, (float)m->texture.width / dpi,
          (float)m->texture.height / dpi, 0, 0, 1, 1, argb(s->color));
   }
 }
@@ -349,7 +346,7 @@ static int even_edge(const AppRect *r) {
 static void box(const AppRect *r) {
   int radius = r->radius, border = r->border;
   unsigned long edge = r->border_color;
-  shadows(&r->shadows, r->x, r->y, r->w, r->h, radius);
+  shadows(r);
   if (r->w <= 0 || r->h <= 0) {
     return;
   }
