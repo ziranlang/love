@@ -330,8 +330,9 @@ static const LoveTexture *box_picture(const AppRect *r) {
 /* Whether one mask in one color draws the whole edge. */
 static int even_edge(const AppRect *r) {
   const CssBorderPaint *p = &r->css_box;
-  if (r->background_gradient || p->radius[0] != floorf(p->radius[0]) ||
-      p->width[0] != floorf(p->width[0]) || p->color[0] >> 24 != 255) {
+  if (r->background_gradient || p->inset.count ||
+      p->radius[0] != floorf(p->radius[0]) || p->width[0] != floorf(p->width[0]) ||
+      p->color[0] >> 24 != 255) {
     return 0;
   }
   for (int i = 0; i < 4; i++) {
@@ -354,9 +355,10 @@ static void box(const AppRect *r) {
   }
   if (r->css_box.active) {
     int even = even_edge(r);
-    if (!even && (r->css_box.width[0] > 0 || r->css_box.width[1] > 0 ||
-                  r->css_box.width[2] > 0 || r->css_box.width[3] > 0 ||
-                  r->color != STYLE_TRANSPARENT || r->background_gradient)) {
+    if (!even &&
+        (r->css_box.width[0] > 0 || r->css_box.width[1] > 0 ||
+         r->css_box.width[2] > 0 || r->css_box.width[3] > 0 || r->css_box.inset.count ||
+         r->color != STYLE_TRANSPARENT || r->background_gradient)) {
       quad(box_picture(r), (float)(origin_x + r->x), (float)(origin_y + r->y),
            (float)r->w, (float)r->h, 0, 0, 1, 1, (LoveColor){1, 1, 1, 1});
     }
