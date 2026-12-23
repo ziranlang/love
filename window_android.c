@@ -340,12 +340,12 @@ static void deliver_typed(ZxRuntime *r) {
   }
 }
 
-void love_window_text_input(int enabled) {
+void love_window_text_input(int keyboard) {
   if (!host_activity) {
     return;
   }
   JNIEnv *env = attached_env();
-  (*env)->CallVoidMethod(env, host_activity, show_text_input, (jboolean)(enabled != 0));
+  (*env)->CallVoidMethod(env, host_activity, show_text_input, (jint)keyboard);
   if ((*env)->ExceptionCheck(env)) {
     (*env)->ExceptionClear(env);
   }
@@ -1377,7 +1377,7 @@ void android_main(struct android_app *app) {
   jclass activity_class = (*env)->GetObjectClass(env, app->activity->clazz);
   start_activity = (*env)->GetMethodID(env, activity_class, "startActivity",
                                        "(Landroid/content/Intent;)V");
-  show_text_input = (*env)->GetMethodID(env, activity_class, "showTextInput", "(Z)V");
+  show_text_input = (*env)->GetMethodID(env, activity_class, "showTextInput", "(I)V");
   clipboard_text = (*env)->GetMethodID(env, activity_class, "clipboardText", "()[B");
   set_clipboard_text =
       (*env)->GetMethodID(env, activity_class, "setClipboardText", "([B)V");

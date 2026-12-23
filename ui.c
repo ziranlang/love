@@ -124,6 +124,34 @@ static void fling(double now) {
   velocity *= pow(0.05, elapsed);
 }
 
+/* The keyboard that the focused field asks for with inputmode or its type. */
+static int field_keyboard(void) {
+  static const struct {
+    const char *name;
+    int keyboard;
+  } kinds[] = {
+      {"none", LOVE_KEYBOARD_NONE},       {"numeric", LOVE_KEYBOARD_DIGITS},
+      {"decimal", LOVE_KEYBOARD_DECIMAL}, {"tel", LOVE_KEYBOARD_PHONE},
+      {"email", LOVE_KEYBOARD_EMAIL},     {"url", LOVE_KEYBOARD_URL},
+      {"number", LOVE_KEYBOARD_DECIMAL},
+  };
+
+  const Node *field = zx_ui.focused_input ? zx_ui_input_node() : NULL;
+  if (!field) {
+    return LOVE_KEYBOARD_NONE;
+  }
+  const int keys[] = {SEM_INPUTMODE, SEM_TYPE};
+  for (size_t i = 0; i < 2; i++) {
+    const char *asked = zx_ui_node_string(field, keys[i]);
+    for (size_t j = 0; j < sizeof kinds / sizeof *kinds; j++) {
+      if (!strcmp(asked, kinds[j].name)) {
+        return kinds[j].keyboard;
+      }
+    }
+  }
+  return LOVE_KEYBOARD_TEXT;
+}
+
 /* Draws the view in a rectangle of the window, after advancing its
    animations and frame callbacks. */
 LOVE_NATIVE(ui_draw) {
@@ -152,10 +180,10 @@ LOVE_NATIVE(ui_draw) {
   if (!shown) {
     return zx_boolean(0);
   }
-  int wants_keyboard = zx_ui.focused_input != NULL;
-  if (wants_keyboard != keyboard_shown) {
-    keyboard_shown = wants_keyboard;
-    love_window_text_input(wants_keyboard);
+  int keyboard = field_keyboard();
+  if (keyboard != keyboard_shown) {
+    keyboard_shown = keyboard;
+    love_window_text_input(keyboard);
   }
   love_ui_paint(&zx_ui.bundle->scene, x, y, w, h);
   return zx_boolean(zx_ui.bundle->scene.cursor == CURSOR_POINTER);

@@ -179,8 +179,19 @@ void love_key_clear(void);
 #ifndef __ANDROID__
 void love_window_cursor_visible(int visible);
 #endif
+/* The on-screen keyboard of a field. LoveActivity.java has the same numbers. */
+enum {
+  LOVE_KEYBOARD_NONE,
+  LOVE_KEYBOARD_TEXT,
+  LOVE_KEYBOARD_DIGITS,
+  LOVE_KEYBOARD_DECIMAL,
+  LOVE_KEYBOARD_PHONE,
+  LOVE_KEYBOARD_EMAIL,
+  LOVE_KEYBOARD_URL,
+};
+
 /* Shows or hides the on-screen keyboard where the platform has one. */
-void love_window_text_input(int enabled);
+void love_window_text_input(int keyboard);
 /* Clipboard text as allocated UTF-8 or NULL; writing takes ownership. */
 char *love_clipboard_read(void);
 void love_clipboard_write(char *text);

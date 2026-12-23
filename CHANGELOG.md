@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Shadows of round boxes in a game's views have no gap to their box and follow all four corners; this needs the next Ziran.
+- A field in a game's view gets the phone keyboard it asks for, such as digits for a PIN; this needs the next Ziran.
 - The wheel scrolls a Ziran view in a game at once, also when the mouse hasn't moved since the view opened.
 - Ziran views in a game show `inset` box shadows; this needs the next Ziran.
 - Ziran views in a game keep fractional font sizes; this needs the next Ziran.
