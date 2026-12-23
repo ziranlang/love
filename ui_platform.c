@@ -43,6 +43,11 @@ void love_ui_typed(const char *text) {
   typed = text ? text : "";
 }
 
+/* love_ui_font reads the page's own lists. */
+void platform_use_fonts(const App *scene) {
+  (void)scene;
+}
+
 int platform_text_width(int font, int size, int weight, int italic, float spacing,
                         const char *s) {
   LoveFont *face = love_ui_font(font, size, weight, italic);
