@@ -9,6 +9,9 @@
 #include "love.h"
 
 LoveFont *love_ui_font(int stack, float size, int weight, int italic);
+/* The letters of a scene's text in the order in which love draws them, one after the
+   other from the left. The marks for the direction are not among them. Free it. */
+char *love_ui_letters(const char *text);
 /* The text produced by the key event being dispatched. */
 void love_ui_typed(const char *text);
 /* Paints the scene with its origin at X, Y, clipped to WIDTH by HEIGHT. */

@@ -5,7 +5,7 @@
 #include "ui/svg.h"
 #include "vendor/stb_truetype.h"
 #include "ui/text_input.h"
-#include "ui/text_layout.h"
+#include "ui/text_field.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -452,8 +452,11 @@ static void appearance(AppAppearance look, int x, int y, int w, int h,
 
 static void text_at(LoveFont *font, const char *text, float x, float top, float spacing,
                     unsigned long color) {
+  char *letters = strstr(text, "\xe2\x80") ? love_ui_letters(text) : NULL;
+  text = letters ? letters : text;
   love_font_draw(font, text, strlen(text), (float)origin_x + x, (float)origin_y + top,
                  spacing, rgb(color));
+  free(letters);
 }
 
 /* Images decode once per byte source and tint; tinted icons keep their alpha
@@ -841,74 +844,35 @@ static void clip_to(AppClip area, int width, int height) {
   love_graphics_clip(rect, saved);
 }
 
+static int field_fill(void *context, int x, int y, int w, int h, unsigned long color) {
+  (void)context;
+  fill(x, y, w, h, rgb(color));
+  return 1;
+}
+
+static int field_letters(void *context, const AppText *text, int width) {
+  (void)context;
+  (void)width;
+  text_at(love_ui_font(text->font, text->size, text->weight, text->italic), text->text,
+          (float)text->x, (float)text->y, text->letter_spacing, text->color);
+  return 1;
+}
+
 static void editor(const AppEditor *e, int width, int height) {
-  LoveFont *font = love_ui_font(e->font, e->size, e->weight, e->italic);
-  int ascent, descent;
-  love_font_metrics(font, &ascent, &descent);
-  int font_height = ascent + descent;
-  int inner_w = e->w - e->padding_left - e->padding_right;
-  int inner_h = e->h - e->padding_top - e->padding_bottom;
-  inner_w = inner_w < 1 ? 1 : inner_w;
-  inner_h = inner_h < 1 ? 1 : inner_h;
-  int line_height = e->line_height > 0 ? e->line_height : font_height;
-  int x = e->x + e->padding_left - e->scroll;
-  int y = e->y + e->padding_top;
-  y += e->multiline ? -e->scroll_y : (inner_h - font_height) / 2;
-  AppClip area = {e->x + e->padding_left, e->y + e->padding_top, inner_w, inner_h};
-  if (e->clipped) {
-    area = app_clip_intersect(area, e->clip);
-  }
-  if (area.w <= 0 || area.h <= 0) {
+  AppClip area;
+  if (!text_field_area(e, &area)) {
     return;
   }
   clip_to(area, width, height);
-  if (*e->text && style_background_alpha(e->bg) == 255) {
-    fill(area.x, area.y, area.w, area.h, rgb(e->bg));
-  }
-  TextLayout layout;
-  text_layout_init(
-      &layout, e->text, inner_w, e->multiline,
-      (TextFont){e->font, e->size, e->weight, e->italic, e->letter_spacing});
-  size_t low = e->cursor < e->anchor ? e->cursor : e->anchor;
-  size_t high = e->cursor > e->anchor ? e->cursor : e->anchor;
-  for (size_t i = 0; i < layout.count; i++) {
-    TextLine line = layout.lines[i];
-    int top =
-        y + (int)i * line_height + (e->multiline ? (line_height - font_height) / 2 : 0);
-    if (top + font_height <= area.y || top >= area.y + area.h) {
-      continue;
-    }
-    size_t a = low > line.start ? low : line.start;
-    size_t b = high < line.end ? high : line.end;
-    int selected = high > line.start && low < line.next;
-    if (selected) {
-      a = a > line.end ? line.end : a;
-      b = b < a ? a : b;
-      int left = text_layout_width(&layout, line.start, a);
-      int right = text_layout_width(&layout, line.start, b);
-      if (high > line.end && line.next > line.end) {
-        right += 3;
-      }
-      if (e->selection_bg != STYLE_TRANSPARENT) {
-        fill(x + left, top, right - left, font_height, rgb(e->selection_bg));
-      }
-    }
-    love_font_draw(font, e->text + line.start, line.end - line.start,
-                   (float)(origin_x + x), (float)(origin_y + top), e->letter_spacing,
-                   rgb(e->color));
-    if (selected && b > a) {
-      int left = text_layout_width(&layout, line.start, a);
-      love_font_draw(font, e->text + a, b - a, (float)(origin_x + x + left),
-                     (float)(origin_y + top), e->letter_spacing,
-                     rgb(e->selection_color));
-    }
-  }
-  size_t row = text_layout_row(&layout, e->cursor, e->upstream);
-  int caret = text_layout_width(&layout, layout.lines[row].start, e->cursor);
-  int top =
-      y + (int)row * line_height + (e->multiline ? (line_height - font_height) / 2 : 0);
-  fill(x + caret, top, 1, font_height, rgb(e->color));
-  text_layout_dispose(&layout);
+  int ascent, descent;
+  love_font_metrics(love_ui_font(e->font, e->size, e->weight, e->italic), &ascent,
+                    &descent);
+  const TextFieldPainter painter = {.font_height = ascent + descent,
+                                    .underline = ascent + 1,
+                                    .fill = field_fill,
+                                    .line = field_fill,
+                                    .text = field_letters};
+  text_field_paint(e, &painter, NULL);
 }
 
 void love_ui_paint(const App *a, int x, int y, int width, int height) {

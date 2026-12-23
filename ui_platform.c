@@ -1,5 +1,7 @@
 #include "love.h"
 #include "love_ui.h"
+#include "ui/bidi.h"
+#include "ui/text_input.h"
 #include "zx/ui/internal.h"
 
 #include <math.h>
@@ -48,10 +50,73 @@ void platform_use_fonts(const App *scene) {
   (void)scene;
 }
 
+static size_t letter_end(const char *text, size_t at) {
+  do {
+    at++;
+  } while (((unsigned char)text[at] & 0xc0) == 0x80);
+  return at;
+}
+
+/* Mirrored characters take as many bytes as those they stand for. */
+static void put_letter(char *out, size_t length, uint32_t point) {
+  for (size_t i = length; i-- > 1; point >>= 6) {
+    out[i] = (char)(0x80 | (point & 0x3f));
+  }
+  out[0] = (char)(point | (length > 1 ? 0xf00 >> length : 0));
+}
+
+char *love_ui_letters(const char *text) {
+  const size_t length = strlen(text);
+  char *letters = malloc(length + 1);
+  if (!letters) {
+    zx_error("love.ui: cannot allocate text");
+  }
+  size_t used = 0;
+  int turned = 0;
+  for (size_t at = 0; at < length;) {
+    const size_t next = letter_end(text, at);
+    const uint32_t point = text_point(text, at);
+    if (point < 0x200d || point > 0x202e || (point > 0x200f && point < 0x202a)) {
+      memcpy(letters + used, text + at, next - at);
+      used += next - at;
+    }
+    turned |= point == 0x200f || point == 0x202e;
+    at = next;
+  }
+  letters[used] = 0;
+  if (!turned) {
+    return letters;
+  }
+  char *order = malloc(used + 1);
+  if (!order) {
+    zx_error("love.ui: cannot allocate text");
+  }
+  for (size_t at = 0, left = used; at < used;) {
+    size_t next = letter_end(letters, at);
+    const uint32_t point = text_point(letters, at), other = bidi_mirrored(point);
+    while (next < used && bidi_type(text_point(letters, next)) == BIDI_NSM) {
+      next = letter_end(letters, next); /* Accents stay behind their letter. */
+    }
+    left -= next - at;
+    memcpy(order + left, letters + at, next - at);
+    if (other != point) {
+      put_letter(order + left, letter_end(letters, at) - at, other);
+    }
+    at = next;
+  }
+  order[used] = 0;
+  free(letters);
+  return order;
+}
+
 int platform_text_width(int font, float size, int weight, int italic, float spacing,
                         const char *s) {
   LoveFont *face = love_ui_font(font, size, weight, italic);
-  return (int)ceilf(love_font_width(face, s, strlen(s), spacing));
+  char *letters = strstr(s, "\xe2\x80") ? love_ui_letters(s) : NULL;
+  s = letters ? letters : s;
+  const int width = (int)ceilf(love_font_width(face, s, strlen(s), spacing));
+  free(letters);
+  return width;
 }
 
 int platform_text_height(int font, float size, int weight, int italic) {

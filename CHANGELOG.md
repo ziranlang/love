@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Texts and fields of a Ziran view in a game order Arabic and Hebrew beside Latin words and numbers; this needs the next Ziran.
 - Ziran views tell the layout how far a font goes above and below its line; this needs the next Ziran.
 - Shadows of round boxes in a game's views have no gap to their box and follow all four corners; this needs the next Ziran.
 - A field in a game's view gets the phone keyboard it asks for, such as digits for a PIN; this needs the next Ziran.
