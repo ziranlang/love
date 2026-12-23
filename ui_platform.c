@@ -60,6 +60,13 @@ int platform_text_height(int font, float size, int weight, int italic) {
   return ascent + descent;
 }
 
+PlatformFontMetrics platform_font_metrics(int font, float size, int weight,
+                                          int italic) {
+  int ascent, descent;
+  love_font_metrics(love_ui_font(font, size, weight, italic), &ascent, &descent);
+  return (PlatformFontMetrics){ascent, ascent, descent, 0};
+}
+
 void platform_window_options(const PlatformWindowOptions *options) {
   (void)options;
 }
