@@ -1,4 +1,5 @@
 #include "love.h"
+#include "zx/image.h"
 
 #include "android.h"
 #include "android_native_app_glue.h"
@@ -1338,21 +1339,30 @@ void zx_data_prepare(ZxRuntime *);
 void zx_host_prepare(ZxRuntime *);
 void zx_native_bind(ZxRuntime *);
 
-static unsigned char *load_program(size_t *length) {
-  AAsset *asset = AAssetManager_open(assets, "app.zx", AASSET_MODE_BUFFER);
-  if (!asset) {
-    return NULL;
+/* The program is read in place from its asset until the runtime closes. */
+static AAsset *program_asset;
+
+static void release_program(const unsigned char *bytes, size_t size) {
+  (void)bytes;
+  (void)size;
+  AAsset_close(program_asset);
+  program_asset = NULL;
+}
+
+/* Each function is checked and decoded before its first call. A large game does not
+   wait for all of them to start. */
+static int load_program(ZxRuntime *r) {
+  program_asset = AAssetManager_open(assets, "app.zx", AASSET_MODE_BUFFER);
+  const unsigned char *bytes = program_asset ? AAsset_getBuffer(program_asset) : NULL;
+  if (!bytes) {
+    return 0;
   }
-  size_t size = (size_t)AAsset_getLength(asset);
-  unsigned char *bytes = malloc(size);
-  if (!bytes || AAsset_read(asset, bytes, size) != (ssize_t)size) {
-    free(bytes);
-    AAsset_close(asset);
-    return NULL;
-  }
-  AAsset_close(asset);
-  *length = size;
-  return bytes;
+  size_t size = (size_t)AAsset_getLength(program_asset);
+  r->program.mapped = bytes;
+  r->program.mapped_size = size;
+  r->program.release_image = release_program;
+  zx_load_resident(r, bytes, size, NULL);
+  return 1;
 }
 
 void android_main(struct android_app *app) {
@@ -1404,15 +1414,11 @@ void android_main(struct android_app *app) {
     return;
   }
 
-  size_t length = 0;
-  unsigned char *bytes = load_program(&length);
-  if (!bytes) {
+  static ZxRuntime machine;
+  if (!load_program(&machine)) {
     log_fail("love: the app.zx asset is missing");
     exit(1);
   }
-  static ZxRuntime machine;
-  zx_load(&machine, bytes, length);
-  free(bytes);
 #ifndef ZIRAN_ANDROID_RUNNER
   zx_native_bind(&machine);
 #endif

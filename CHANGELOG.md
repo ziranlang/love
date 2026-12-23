@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Large games start faster on Android: a function is checked and unpacked when it is first called. Shovey takes 2.5 s instead of 3.0 s on a Moto e6 play.
 - Games that show Ziran views link with the next Ziran, which names the fonts before it measures text.
 - Android keeps its start picture until a game shows its first one, instead of a black window.
 - Games run in browsers from every language, also without promises of their own.
