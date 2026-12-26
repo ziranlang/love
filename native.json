@@ -51,6 +51,8 @@
     ],
     "packages": [
       "x11",
+      "cairo",
+      "glib-2.0",
       "xcursor",
       "xrandr",
       "xi",

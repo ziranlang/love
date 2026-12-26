@@ -3,14 +3,17 @@
 #include "controller.h"
 
 #include <fontconfig/fontconfig.h>
+#include <glib.h>
+#include <stdint.h>
+#include <X11/Xutil.h>
+#include <X11/Xatom.h>
+#include "platform/x11/icon.h"
 #include <pthread.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <X11/XKBlib.h>
-#include <X11/Xatom.h>
 #include <X11/Xlib.h>
-#include <X11/Xutil.h>
 #include <X11/Xcursor/Xcursor.h>
 #include <X11/cursorfont.h>
 #include <X11/extensions/XInput2.h>
@@ -295,6 +298,7 @@ int love_window_open(const LoveSettings *s) {
       XCreateWindow(display, RootWindow(display, screen), x, y, (unsigned)window_width,
                     (unsigned)window_height, 0, CopyFromParent, InputOutput,
                     CopyFromParent, CWEventMask | CWBackPixel, &attributes);
+  window_identity(display, window, NULL);
   int event, error;
   if (XQueryExtension(display, "XInputExtension", &touch_opcode, &event, &error)) {
     int major = 2, minor = 2;
