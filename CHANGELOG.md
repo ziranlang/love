@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Android keyboard events now report single letters and digits correctly.
 - Linux game windows show their packaged icon and identify their launcher.
 - Texts and fields of a Ziran view in a game order Arabic and Hebrew beside Latin words and numbers; this needs the next Ziran.
 - Ziran views tell the layout how far a font goes above and below its line; this needs the next Ziran.

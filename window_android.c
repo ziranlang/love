@@ -728,12 +728,14 @@ static const char *key_name(int32_t code) {
     return "`";
   default:
     if (code >= AKEYCODE_A && code <= AKEYCODE_Z) {
-      static const char letters[] = "abcdefghijklmnopqrstuvwxyz";
-      return &letters[code - AKEYCODE_A];
+      static const char letters[][2] = {
+          "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+          "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"};
+      return letters[code - AKEYCODE_A];
     }
     if (code >= AKEYCODE_0 && code <= AKEYCODE_9) {
-      static const char digits[] = "0123456789";
-      return &digits[code - AKEYCODE_0];
+      static const char digits[][2] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
+      return digits[code - AKEYCODE_0];
     }
     return NULL;
   }
