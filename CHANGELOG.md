@@ -5,7 +5,7 @@
 - Linux keeps compatible sprite batches in partial redraws. Reading a canvas preserves the current draw target.
 
 - Image pastes share whole images until edited and expand complete tile grids one band at a time.
-- Physics checks separated paths once per fixed-step loop, preserves stationary sensor contacts and creates shape handles on demand.
+- Physics batches position and velocity checks, skips separated paths and preserves stationary sensor contacts.
 - Lua games pass binary strings directly to data, image and file operations and avoid extra copies for data options and hash results.
 - The next Lua compiler can batch table operations, record loops, scrolling sprites, sample and pixel loops, transforms, color callbacks, drawing, event pushes, polls and packet checks.
 - Android keyboard events now report single letters and digits correctly.

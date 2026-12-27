@@ -1290,7 +1290,31 @@ static int advance_world_range(const ZxNumberBatch *batch) {
   return 1;
 }
 
+static int body_vectors(const ZxNumberBatch *batch, int velocity) {
+  Body *body = zx_userdata_data(batch->receiver, &body_class);
+  if (!body || body->h.dead || batch->argc || batch->reader || batch->width != 2) {
+    return 0;
+  }
+  ZpVec vector = velocity ? body->state.velocity : body->state.pose.p;
+  double scale = love_meter(batch->runtime);
+  for (uint32_t i = 0; i < batch->count; i++) {
+    batch->results[i][0] = vector.x * scale;
+    batch->results[i][1] = vector.y * scale;
+  }
+  return 1;
+}
+
+static int read_positions(const ZxNumberBatch *batch) {
+  return body_vectors(batch, 0);
+}
+
+static int read_velocities(const ZxNumberBatch *batch) {
+  return body_vectors(batch, 1);
+}
+
 void love_register_physics_batches(ZxRuntime *r) {
+  zx_register_batch_method(r, position_get, read_positions, 0);
+  zx_register_batch_method(r, velocity_get, read_velocities, 0);
   zx_register_batch_method(r, update, advance_world_range, 1);
 }
 

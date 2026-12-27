@@ -173,6 +173,41 @@ function love.load()
         assert(x == a and dy == b and vx == c and hits == d)
         assert((y == 0 and x < 0) or (y == 5 and x > 0))
     end
+    -- Check the first mismatch, short circuiting, method overrides and
+    -- replacements of math.abs using the same compiled loop.
+    local function deviations(items)
+        for i = 1, #items do
+            local x, y = items[i]:getPosition()
+            if math.abs(x - 12) > 0.01 or math.abs(y - 7 * i) > 0.02 then return i end
+        end
+        return 0
+    end
+    local vectors = p.newWorld(0, 0, false)
+    local items = {}
+    for i = 1, 8 do
+        items[i] = p.newBody(vectors, 12, 7 * i, 'dynamic')
+        items[i]:setLinearVelocity(i * 4, 9)
+    end
+    assert(deviations(items) == 0)
+    for i = 1, #items do
+        local x, y = items[i]:getLinearVelocity()
+        if math.abs(x - i * 4) > 0.01 or math.abs(y - 9) > 0.01 then error(i) end
+    end
+    items[4]:setY(29)
+    assert(deviations(items) == 4)
+    local calls, absolute = 0, math.abs
+    math.abs = function(x) calls = calls + 1; return absolute(x) end
+    assert(deviations(items) == 4 and calls == 8)
+    math.abs = absolute
+    local last = items[4]
+    items[4] = {getPosition = function() calls = calls + 1; return 12, 28 end}
+    assert(deviations(items) == 0 and calls == 9)
+    items[4] = last
+    items[6]:destroy()
+    assert(deviations(items) == 4)
+    last:setY(28)
+    assert(not pcall(deviations, items))
+    vectors:destroy()
     print('LÖVE physics sweep passed')
     love.event.quit(0)
 end

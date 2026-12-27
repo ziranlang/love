@@ -139,7 +139,51 @@ LOVE_NATIVE_VALUES(love_channel_map) {
 
 /* A numeric tolerance check can only consume pure reads. Failures return
  * control to the full loop so the first mismatch observes its exact index. */
+static int check_pairs(ZxRuntime *r, const ZxValue *args) {
+  if (!range_uint(args[2]) || !range_uint(args[3]) || args[2].number < 1 ||
+      args[3].number < args[2].number || args[4].type != ZX_NUMBER ||
+      args[5].type != ZX_NUMBER) {
+    return 0;
+  }
+  uint32_t first = args[2].number, last = args[3].number;
+  ZxHeap *dense = zlua_dense_items(args[0]);
+  ZxSeries x, y;
+  if (!dense || last > dense->length || !range_series(&x, args + 6, first, last) ||
+      !range_series(&y, args + 10, first, last)) {
+    return 0;
+  }
+  double result[1][2];
+  ZxNumberBatch batch = {.runtime = r, .width = 2, .count = 1, .results = result};
+  const ZxNativeEntry *method = NULL;
+  ZxHeap *methods = NULL;
+  for (uint32_t i = first; i <= last; i++) {
+    ZxValue value = dense->items[i - 1];
+    if (value.type != ZX_USERDATA || value.heap->builtin ||
+        value.heap->items[0].type != ZX_OBJECT) {
+      return 0;
+    }
+    /* The method table cannot change during a sequence of pure reads. */
+    if (methods != value.heap->items[0].heap) {
+      method = range_method(r, value, args[1]);
+      if (!method || method->writes || !method->batch) {
+        return 0;
+      }
+      methods = value.heap->items[0].heap;
+    }
+    batch.receiver = value;
+    if (!method->batch(&batch) ||
+        fabs(result[0][0] - zx_series_at(x, i - first)) > args[4].number ||
+        fabs(result[0][1] - zx_series_at(y, i - first)) > args[5].number) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 LOVE_NATIVE_VALUES(love_check_range) {
+  if (n == 14) {
+    return zx_boolean(check_pairs(r, args));
+  }
   if (n < 13 || n > 41 || (n - 9) % 4 || !range_uint(args[2]) || !range_uint(args[3]) ||
       args[3].number < args[2].number ||
       args[3].number - args[2].number >= UINT32_MAX || args[4].type != ZX_NUMBER) {
