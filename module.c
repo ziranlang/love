@@ -495,6 +495,7 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   love_register_data_batches(r);
   love_register_event_batches(r);
   love_register_shape_batches(r);
+  love_register_physics_batches(r);
   love_register_graphics_batches(r);
   love_register_math_batches(r);
   love_register_image_batches(r);

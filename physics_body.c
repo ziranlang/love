@@ -1,4 +1,5 @@
 #include "physics_objects.h"
+#include "zx/series.h"
 
 double finite_arg(ZxRuntime *r, const ZxValue *args, size_t n, size_t i) {
   double x = love_number(r, args, n, i, "physics");
@@ -1148,10 +1149,7 @@ static void step(ZxRuntime *r, World *w, double dt) {
   w->stable_sensors = ctx.sensors_only;
 }
 
-LOVE_NATIVE(update) {
-  World *w = WORLD();
-  unlocked(w);
-  double dt = nonnegative(NUM(1));
+static void advance_world(ZxRuntime *r, World *w, double dt) {
   int steps = 1;
   for (size_t i = 0; i < w->bodies.count; i++) {
     Body *b = (Body *)w->bodies.items[i];
@@ -1176,7 +1174,41 @@ LOVE_NATIVE(update) {
     b->force = (ZpVec){0};
     b->torque = 0;
   }
+}
+
+LOVE_NATIVE(update) {
+  World *w = WORLD();
+  unlocked(w);
+  advance_world(r, w, nonnegative(NUM(1)));
   return love_nothing(r);
+}
+
+/* The scalar method has no result. A bounded, fixed-step span can skip
+ * dispatch and empty return packs when no user code can observe the loop.
+ * Keep the same substeps, contact transitions and force reset on every tick. */
+static int advance_world_range(const ZxNumberBatch *batch) {
+  if (batch->argc != 1 || batch->reader || batch->width || batch->count > 256 ||
+      batch->args[0].operation != ZX_SERIES_CONSTANT) {
+    return 0;
+  }
+  World *w = zx_userdata_data(batch->receiver, &world_class);
+  double dt = batch->args[0].operand;
+  if (!w || w->h.dead || w->locked || !isfinite(dt) || dt < 0) {
+    return 0;
+  }
+  for (size_t i = 0; i < 5; i++) {
+    if (w->callback[i].type == ZX_FUNCTION) {
+      return 0;
+    }
+  }
+  for (uint32_t i = 0; i < batch->count; i++) {
+    advance_world(batch->runtime, w, dt);
+  }
+  return 1;
+}
+
+void love_register_physics_batches(ZxRuntime *r) {
+  zx_register_batch_method(r, update, advance_world_range, 1);
 }
 
 LOVE_NATIVE(callbacks_set) {

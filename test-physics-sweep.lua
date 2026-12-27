@@ -117,6 +117,32 @@ function love.load()
     assert(first:isDestroyed() and second:isDestroyed() and edge:isDestroyed())
     assert(joint:isDestroyed() and not contact:isTouching())
     assert(math.abs(retained:getRadius() - 5) < 0.0001)
+    -- Each tick clears forces, updates velocities and moves the bodies. Check
+    -- the same interval with a counted call and individual scalar updates.
+    local function moving()
+        local world = p.newWorld(0, 10, false)
+        local b = p.newBody(world, 0, 1, 'dynamic')
+        p.newFixture(b, p.newCircleShape(2))
+        b:setLinearVelocity(9, 4)
+        b:applyForce(1, -3)
+        return world, b
+    end
+    local a, left = moving()
+    local b, right = moving()
+    for i = 1, 37 do a:update(1 / 60) end
+    local n = 37
+    while n > 0 do
+        b:update(1 / 60)
+        n = n - 1
+    end
+    assert(left:getX() == right:getX() and left:getY() == right:getY())
+    local vx, vy = left:getLinearVelocity()
+    local rx, ry = right:getLinearVelocity()
+    assert(vx == rx and vy == ry)
+    a:destroy()
+    b:destroy()
+    local ok = pcall(function() for i = 1, 3 do a:update(1 / 60) end end)
+    assert(not ok)
     print('LÖVE physics sweep passed')
     love.event.quit(0)
 end

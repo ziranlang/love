@@ -70,6 +70,7 @@ ZxValue love_call_with_tables(ZxRuntime *, ZxNative function, ZxValue self,
 void love_register_graphics_batches(ZxRuntime *);
 int love_draw_positions(ZxNative, ZxNumberBatch *, ZxValue *, double);
 void love_register_shape_batches(ZxRuntime *);
+void love_register_physics_batches(ZxRuntime *);
 void love_register_data_batches(ZxRuntime *);
 void love_register_event_batches(ZxRuntime *);
 void love_register_math_batches(ZxRuntime *);
