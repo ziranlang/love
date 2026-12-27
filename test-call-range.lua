@@ -51,7 +51,36 @@ local function events(k)
     for i = 1, 19 do love.event.push('turn', k, i) end
 end
 
+local function update(records, passes)
+    for tick = 1, passes do
+        for i = 1, #records do
+            local item = records[i]
+            item.a = item.a + item.b
+            item.b = item.b + item.a
+        end
+    end
+end
+
+local function checkRecords()
+    local item = {a = 1, b = 2}
+    update({item, item}, 2)
+    assert(item.a == 55 and item.b == 89)
+    local calls = 0
+    local other = setmetatable({a = 3}, {__index = function(_, key)
+        assert(key == 'b' and item.a == 144 and item.b == 233)
+        calls = calls + 1
+        return 4
+    end})
+    update({item, other}, 1)
+    assert(calls == 2 and other.a == 7 and other.b == 11)
+    local ok = pcall(update, {item, {a = 2, b = false}}, 2)
+    assert(not ok and item.a == 377 and item.b == 610)
+    update({item}, 0)
+    assert(item.a == 377 and item.b == 610)
+end
+
 function love.load()
+    checkRecords()
     assert(packets() == 0 and narrowed() == 0 and inexact() == 256)
     local unpack = data.unpack
     local calls = 0
