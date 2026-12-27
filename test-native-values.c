@@ -1,6 +1,12 @@
 /* Portable module bodies exercised by test-native-bridge.c. */
 #include <zx.h>
+/* Imports in the Lua headers are relative to their package. The C frontend
+ * resolves them from this translation unit in the LÖVE package. */
+#undef zx_import
+#define zx_import(path, name) zxv_import("../lua/" path, name)
 #include "../lua/value.h"
+#undef zx_import
+#define zx_import zxv_import
 
 static zx_value echo(zx_value value) {
   return value;

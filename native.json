@@ -10,6 +10,7 @@
     "checkRange": "love.checkRange",
     "callRange": "love.callRange",
     "checkRows": "love.checkRows",
+    "recordRange": "love.recordRange",
     "requires": {
       "base": ["globals", "rawset", "tostring", "tonumber"],
       "lua": ["concat", "index", "chunk_new"]

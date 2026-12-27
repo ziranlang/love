@@ -1,6 +1,6 @@
 #include "love.h"
 
-LOVE_NATIVE(registry_state) {
+LOVE_NATIVE_VALUES(registry_state) {
   return self.heap->items[0];
 }
 
@@ -8,8 +8,15 @@ LOVE_NATIVE(registry_state) {
  * with it. Guests get independent state on first use, with no process-global
  * runtime map or source-language fields in ZxRuntime. */
 static ZxValue registry(ZxRuntime *r) {
+  /* Keep only an index hint. Verify it in this runtime on every access, so
+   * switching guests or growing the native array cannot retain a pointer. */
+  static _Thread_local size_t hint;
+  if (hint < r->native_count && r->natives[hint].function == registry_state) {
+    return r->natives[hint].value.heap->items[0];
+  }
   for (size_t i = 0; i < r->native_count; i++) {
     if (r->natives[i].function == registry_state) {
+      hint = i;
       return r->natives[i].value.heap->items[0];
     }
   }
@@ -17,6 +24,7 @@ static ZxValue registry(ZxRuntime *r) {
   ZxRoots roots = {r->roots, &state, 1};
   r->roots = &roots;
   zx_register_native_with_captures(r, "love._state", registry_state, &state, 1);
+  hint = r->native_count - 1;
   r->roots = roots.parent;
   return state;
 }

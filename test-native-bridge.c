@@ -1,5 +1,6 @@
 /* Link with real ZX core and a compiled test-native-values.c image. */
 #include "registry.c"
+#include "../lua/records.h"
 #include <assert.h>
 
 static ZxValue fixture(ZxRuntime *r, const char *name) {
@@ -92,10 +93,34 @@ int main(int argc, char **argv) {
   assert(love_registry(&other, "retained").type == ZX_VOID);
   love_set_registry(&other, "retained", zx_number(88));
   assert(love_registry(&other, "retained").number == 88);
+  live[0] = zlua_table(r, 2, 0);
+  live[1] = zlua_table(r, 0, 2);
+  live[2] = zx_byte_string(r, "a", 1);
+  live[3] = zx_byte_string(r, "b", 1);
+  zlua_table_set(r, live[1], live[2], zx_number(1));
+  zlua_table_set(r, live[1], live[3], zx_number(2));
+  zlua_table_set(r, live[0], zx_number(1), live[1]);
+  zlua_table_set(r, live[0], zx_number(2), live[1]);
+  ZxValue fields[] = {live[2], live[3], live[3], live[2]};
+  assert(zlua_add_fields(live[0], fields, 4, 2));
+  assert(zlua_table_get(live[1], live[2]).number == 55);
+  assert(zlua_table_get(live[1], live[3]).number == 89);
+  live[4] = zlua_table(r, 0, 0);
+  zlua_table_set(r, live[0], zx_number(2), live[4]);
+  assert(!zlua_add_fields(live[0], fields, 4, 2));
+  assert(zlua_table_get(live[1], live[2]).number == 55);
+  assert(zlua_table_get(live[1], live[3]).number == 89);
+  zlua_table_set(r, live[0], zx_number(2), live[1]);
+  zlua_table_set_meta(live[1], live[4]);
+  assert(!zlua_add_fields(live[0], fields, 4, 2));
+  zlua_table_set_meta(live[1], zx_void());
+  zlua_table_set(r, live[1], live[2], zx_boolean(0));
+  assert(!zlua_add_fields(live[0], fields, 4, 2));
+  assert(zlua_table_get(live[1], live[3]).number == 89);
   r->roots = roots.parent;
   zx_dispose(r);
   zx_dispose(&other);
   puts("PASS Love Lua module tables, sparse spans, deleted-key iteration, packs, "
-       "calls, indexing, coercion and registry isolation");
+       "calls, indexing, coercion, record updates and registry isolation");
   return 0;
 }

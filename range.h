@@ -3,6 +3,7 @@
  * testing a non-native receiver cannot invoke a getter or a metamethod. */
 #include "zx/heap.h"
 #include "zx/series.h"
+#include "../lua/records.h"
 
 static const ZxNativeEntry *range_native(ZxRuntime *r, ZxValue fn) {
   if (fn.type != ZX_FUNCTION || fn.heap->builtin != ZX_HEAP_NATIVE || fn.heap->length ||
@@ -265,4 +266,14 @@ LOVE_NATIVE_VALUES(love_check_rows) {
     block.offset += block.count;
   }
   return zx_boolean(1);
+}
+
+LOVE_NATIVE_VALUES(love_record_range) {
+  if (n < 5 || !range_uint(args[1]) || !range_uint(args[2]) ||
+      args[2].number < args[1].number ||
+      args[2].number - args[1].number >= UINT32_MAX) {
+    return zx_boolean(0);
+  }
+  uint32_t passes = (uint32_t)(args[2].number - args[1].number) + 1;
+  return zx_boolean(zlua_add_fields(args[0], args + 3, n - 3, passes));
 }
