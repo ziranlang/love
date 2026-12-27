@@ -198,7 +198,7 @@ static void reset_mass(Body *b) {
   if (s->motion == ZP_DYNAMIC) {
     for (size_t i = 0; i < b->fixtures.count; i++) {
       Fixture *f = (Fixture *)b->fixtures.items[i];
-      ZpMass m = zp_mass(love_shape(f->shape), f->density);
+      ZpMass m = zp_mass(f->geometry, f->density);
       sum.center = zp_add(sum.center, zp_mul(m.center, m.mass));
       sum.mass += m.mass;
       sum.inertia += m.inertia;
@@ -226,6 +226,7 @@ LOVE_NATIVE(new_fixture) {
   Fixture *f =
       make_handle(r, sizeof *f, &fixture_class, fixture_methods, w, &b->fixtures);
   f->shape = copy;
+  f->geometry = love_shape(copy);
   f->body = b;
   f->density = density;
   f->friction = .2;
@@ -684,7 +685,7 @@ LOVE_NATIVE(f_shape) {
 
 LOVE_NATIVE(f_mass) {
   Fixture *f = FIXTURE();
-  return love_mass(r, zp_mass(love_shape(f->shape), f->density));
+  return love_mass(r, zp_mass(f->geometry, f->density));
 }
 
 static size_t child_index(ZpShape *s, double index) {
@@ -697,18 +698,18 @@ static size_t child_index(ZpShape *s, double index) {
 
 LOVE_NATIVE(f_box) {
   Fixture *f = FIXTURE();
-  ZpShape *s = love_shape(f->shape);
+  ZpShape *s = f->geometry;
   return love_bounds(r, zp_bounds(s, f->body->state.pose, child_index(s, OPT(1, 1))));
 }
 
 LOVE_NATIVE(f_test) {
   Fixture *f = FIXTURE();
-  return zx_boolean(zp_contains(love_shape(f->shape), f->body->state.pose, VEC(1)));
+  return zx_boolean(zp_contains(f->geometry, f->body->state.pose, VEC(1)));
 }
 
 LOVE_NATIVE(f_ray) {
   Fixture *f = FIXTURE();
-  ZpShape *s = love_shape(f->shape);
+  ZpShape *s = f->geometry;
   double fraction = OPT(5, 1);
   ZpVec normal;
   if (!zp_ray(s, f->body->state.pose, child_index(s, OPT(6, 1)), VEC(1), VEC(3),
@@ -952,7 +953,7 @@ static void collide(void *context, const ZpProxy *first, const ZpProxy *second) 
       connected(a->body, b->body) || !accepts(r, w, a, b)) {
     return;
   }
-  ZpShape *sa = love_shape(a->shape), *sb = love_shape(b->shape);
+  ZpShape *sa = a->geometry, *sb = b->geometry;
   ZpHit hit;
   if (!zp_intersect(sa, x->pose, i, sb, y->pose, j, &hit)) {
     return;
@@ -1012,7 +1013,7 @@ static void step(ZxRuntime *r, World *w, double dt) {
     for (size_t k = 0; k < b->fixtures.count; k++) {
       Fixture *f = (Fixture *)b->fixtures.items[k];
       f->previous = NULL;
-      ZpShape *shape = love_shape(f->shape);
+      ZpShape *shape = f->geometry;
       size_t parts = children(shape);
       ZpProxy *items =
           zm_reserve(w->proxies, &w->capacity, count + parts, sizeof(*items));
@@ -1056,7 +1057,7 @@ LOVE_NATIVE(update) {
       double size = 1;
       for (size_t j = 0; j < b->fixtures.count; j++) {
         Fixture *f = (Fixture *)b->fixtures.items[j];
-        ZpBounds box = zp_bounds(love_shape(f->shape), b->state.pose, 0);
+        ZpBounds box = zp_bounds(f->geometry, b->state.pose, 0);
         size = fmin(size, .5 * fmin(box.high.x - box.low.x, box.high.y - box.low.y));
       }
       steps = (int)fmax(
@@ -1125,7 +1126,7 @@ static ZxValue query(ZxRuntime *r, const ZxValue *args, size_t n, int ray) {
     }
     for (size_t j = 0; j < body->fixtures.count && limit > 0; j++) {
       Fixture *f = (Fixture *)body->fixtures.items[j];
-      ZpShape *s = love_shape(f->shape);
+      ZpShape *s = f->geometry;
       for (size_t k = 0; k < children(s) && limit > 0; k++) {
         if (ray) {
           ZpVec normal;
@@ -1182,8 +1183,8 @@ const LoveFunction world_methods[] = {ENTRY(destroy, world_destroy),
 LOVE_NATIVE(distance_between) {
   Fixture *a = FIXTURE(), *b = live(args, n, 1, &fixture_class);
   ZpVec x, y;
-  double d = zp_distance(love_shape(a->shape), a->body->state.pose,
-                         love_shape(b->shape), b->body->state.pose, &x, &y);
+  double d = zp_distance(a->geometry, a->body->state.pose, b->geometry,
+                         b->body->state.pose, &x, &y);
   if (d < 0) {
     zx_error("Invalid fixture geometry");
   }

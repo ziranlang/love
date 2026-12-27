@@ -163,6 +163,13 @@ local function checkRecords()
         return 10
     end})
     assert(total(rows, 5) == 393 and reads == 2)
+    -- Keys a and i collide at capacity eight. The next row can put a in a
+    -- different slot, grow the hash or replace a present number entirely.
+    local varied = {{a = 1, b = 2}, {i = 50, a = 3, b = 4}, {b = 5, a = 6}}
+    assert(total(varied, 7) == 28)
+    update(varied, 1)
+    assert(varied[2].a == 7 and varied[2].b == 11 and varied[2].i == 50)
+    assert(total(varied, 0) == 3 + 5 + 7 + 11 + 11 + 16)
     assert(total({{a = -1e20, b = 1}}, 1e20) == 1)
     assert(not pcall(total, {{a = 2, b = 3}, {a = 1}}, 0))
     local item = {a = 1, b = 2}
