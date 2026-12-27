@@ -651,6 +651,13 @@ static void paste_region(LoveImageData *dst, const LoveImageData *src, int64_t d
     return;
   }
   size_t bytes = (size_t)(right - left) * 4;
+  /* With no row padding between clipped spans, the entire transfer is one
+   * range. memmove also preserves the source of overlapping self-pastes. */
+  if (right - left == dst->width && dst->width == src->width) {
+    memmove(dst->pixels + (size_t)(dy + top) * bytes,
+            src->pixels + (size_t)(sy + top) * bytes, (size_t)(bottom - top) * bytes);
+    return;
+  }
   /* Copy bottom-up for downward self-pastes; memmove handles horizontal overlap. */
   int reverse = src == dst && dy > sy;
   for (int64_t i = 0; i < bottom - top; i++) {
