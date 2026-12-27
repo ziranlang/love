@@ -310,3 +310,64 @@ LOVE_NATIVE_VALUES(love_array_range) {
                                      (uint32_t)args[7].number, args[8], args[9],
                                      args[10]));
 }
+
+/* Consume only the matching prefix of a registered stateless iterator.
+ * Leave the first differing row for Lua, including its possible break,
+ * return, callback or error. Each provider owns its contiguous span. */
+LOVE_NATIVE_VALUES(love_count_rows) {
+  if (n < 2 || (n - 2) % 4 || (n - 2) / 4 > ZX_ROW_FIELDS || !range_uint(args[1])) {
+    return zx_void();
+  }
+  const ZxNativeEntry *entry = range_native(r, args[0]);
+  if (!entry || !entry->iterator) {
+    return zx_void();
+  }
+  ZxIteratorSpan next = entry->iterator;
+  const ZxValue *rows;
+  size_t width = (n - 2) / 4, length = next(r, &rows, 0);
+  uint32_t at = (uint32_t)args[1].number, remaining = 1048576;
+  while (length && length <= remaining && length <= UINT32_MAX - at) {
+    ZxSeries columns[ZX_ROW_FIELDS] = {0};
+    for (size_t k = 0; k < width; k++) {
+      const ZxValue *v = args + 2 + k * 4;
+      if (v[0].type == ZX_NUMBER && v[0].number == ZX_SERIES_INVALID &&
+          v[3].type == ZX_STRING) {
+        continue;
+      }
+      if (!range_series(columns + k, v, at, at + (uint32_t)length - 1)) {
+        return zx_number(at);
+      }
+    }
+    size_t used = 0;
+    for (; used < length; used++) {
+      ZxValue row = rows[used];
+      if (!zlua_is_pack(row) || !row.heap->length || row.heap->length < width ||
+          zlua_nil(row.heap->items[0])) {
+        break;
+      }
+      size_t k = 0;
+      for (; k < width; k++) {
+        ZxValue want = columns[k].operation == ZX_SERIES_INVALID
+                           ? args[5 + k * 4]
+                           : zx_number(zx_series_at(columns[k], (uint32_t)used));
+        if (!zx_same_value(row.heap->items[k], want)) {
+          break;
+        }
+      }
+      if (k != width) {
+        break;
+      }
+    }
+    if (!used) {
+      break;
+    }
+    remaining -= (uint32_t)used;
+    at += (uint32_t)used;
+    size_t more = next(r, &rows, used);
+    if (used < length) {
+      break;
+    }
+    length = more;
+  }
+  return zx_number(at);
+}

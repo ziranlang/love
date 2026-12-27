@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- The next Lua compiler can batch table operations, record updates, sample and pixel loops, transforms, color callbacks, drawing, event pushes and packet checks.
+- The next Lua compiler can batch table operations, record updates, sample and pixel loops, transforms, color callbacks, drawing, event pushes, polls and packet checks.
 - Android keyboard events now report single letters and digits correctly.
 - Linux game windows show their packaged icon and identify their launcher.
 - Texts and fields of a Ziran view in a game order Arabic and Hebrew beside Latin words and numbers; this needs the next Ziran.

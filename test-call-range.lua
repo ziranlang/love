@@ -51,6 +51,34 @@ local function events(k)
     for i = 1, 19 do love.event.push('turn', k, i) end
 end
 
+local function drain(k, iterator)
+    local count = 0
+    for name, step, i in iterator do
+        if name ~= 'turn' or step ~= k or i ~= count % 19 + 1 then return count, name end
+        count = count + 1
+    end
+    return count
+end
+
+local function checkQueue()
+    love.event.clear()
+    -- Wrap the ring and put a mismatch between two valid spans.
+    events(12)
+    assert(drain(12, love.event.poll()) == 19)
+    events(12)
+    love.event.push('stop')
+    events(13)
+    local count, name = drain(12, love.event.poll())
+    assert(count == 19 and name == 'stop')
+    assert(drain(13, love.event.poll()) == 19)
+    local called = 0
+    assert(drain(14, function(_, control)
+        called = called + 1
+        if called == 1 then assert(control == nil); return 'turn', 14, 1 end
+        assert(control == 'turn')
+    end) == 1 and called == 2)
+end
+
 local function update(records, passes)
     for tick = 1, passes do
         for i = 1, #records do
@@ -116,6 +144,7 @@ end
 function love.load()
     checkTables()
     checkRecords()
+    checkQueue()
     assert(packets() == 0 and narrowed() == 0 and inexact() == 256)
     local unpack = data.unpack
     local calls = 0

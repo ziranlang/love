@@ -10,6 +10,7 @@
     "checkRange": "love.checkRange",
     "callRange": "love.callRange",
     "checkRows": "love.checkRows",
+    "countRows": "love.countRows",
     "recordRange": "love.recordRange",
     "arrayRange": "love.arrayRange",
     "denseTable": "love.denseTable",
