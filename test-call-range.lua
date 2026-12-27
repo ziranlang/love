@@ -290,6 +290,16 @@ function love.load()
     sprites(batch)
     assert(batch:getCount() == 15 and batch:getBufferSize() >= 15)
     check(graphics.draw, batch)
+    local other = graphics.newCanvas(3, 2)
+    graphics.setCanvas(other)
+    graphics.clear(1, 0, 0, 1)
+    assert(canvas:newImageData(1, 1, 3, 2, 5, 3):getString() == string.rep(string.char(255), 60))
+    graphics.setColor(0, 1, 0, 1)
+    graphics.rectangle('fill', 0, 0, 3, 1)
+    graphics.setCanvas()
+    assert(other:newImageData():getString() == string.rep(string.char(0,255,0,255), 3) ..
+        string.rep(string.char(255,0,0,255), 3))
+    graphics.setColor(1, 1, 1, 1)
     local floor = math.floor
     calls = 0
     math.floor = function(v) calls = calls + 1; return floor(v) end

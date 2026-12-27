@@ -148,16 +148,46 @@ static void include_change(WindowDamage *boxes, const Vertex *v, size_t n) {
   }
 }
 
+static int same_batch(const WindowFrame *old, size_t a, const WindowFrame *now,
+                      size_t b) {
+  const WindowBatch *x = old->batches + a, *y = now->batches + b;
+  return x->texture == y->texture && x->count == y->count &&
+         !memcmp(old->vertices + x->first, now->vertices + y->first,
+                 x->count * sizeof(Vertex));
+}
+
 static int window_damage(WindowDamage *boxes) {
   const WindowFrame *old = &previous_frame, *now = &pending_frame;
   WindowDamage full = {0, 0, view_width, view_height};
   if (!preserved_frame || old->width != now->width || old->height != now->height ||
-      old->count != now->count || memcmp(&old->clear, &now->clear, sizeof old->clear)) {
+      memcmp(&old->clear, &now->clear, sizeof old->clear)) {
     boxes[0] = full;
     return 1;
   }
   boxes[0] = boxes[1] = (WindowDamage){view_width, view_height, 0, 0};
-  for (size_t i = 0; i < now->count; ++i) {
+  size_t start = 0, before = old->count, after = now->count;
+  /* A label or sprite may insert or remove a batch. Matching leading and
+   * trailing draws still have the same stacking order. Redraw all changed
+   * draws between them, including those that disappeared. */
+  if (before != after) {
+    while (start < before && start < after && same_batch(old, start, now, start)) {
+      ++start;
+    }
+    while (before > start && after > start &&
+           same_batch(old, before - 1, now, after - 1)) {
+      --before;
+      --after;
+    }
+    while (before > after) {
+      const WindowBatch *b = &old->batches[--before];
+      include_change(boxes, old->vertices + b->first, b->count);
+    }
+    while (after > before) {
+      const WindowBatch *b = &now->batches[--after];
+      include_change(boxes, now->vertices + b->first, b->count);
+    }
+  }
+  for (size_t i = start; i < after; ++i) {
     const WindowBatch *a = &old->batches[i], *b = &now->batches[i];
     const Vertex *p = old->vertices + a->first, *q = now->vertices + b->first;
     if (a->texture != b->texture || a->count != b->count) {
@@ -238,7 +268,13 @@ static WindowFrame *visible_triangles(WindowDamage box) {
       out->used += 3;
     }
     if (out->used != first) {
-      out->batches[out->count++] = (WindowBatch){b->texture, first, out->used - first};
+      /* Culling may expose adjacent runs of the same texture. */
+      if (out->count && out->batches[out->count - 1].texture == b->texture) {
+        out->batches[out->count - 1].count += out->used - first;
+      } else {
+        out->batches[out->count++] =
+            (WindowBatch){b->texture, first, out->used - first};
+      }
     }
   }
   return out;

@@ -37,6 +37,23 @@ local function checkPaste()
     pasteTiles(dst, src)
     assert(dst:getString() == string.rep(pixel, 35))
     local rows = 'abcdefgh' .. 'ijklmnop' .. 'qrstuvwx' .. 'yz012345'
+    -- A nonuniform tile covers the destination exactly, including a short
+    -- final replication. A published view must observe all writes.
+    local tile = love.image.newImageData(2, 2, 'rgba8', rows:sub(1, 16))
+    local full = love.image.newImageData(8, 6)
+    local view = love.data.newDataView(full, 0, full:getSize())
+    pasteTiles(full, tile)
+    local band = string.rep(rows:sub(1, 8), 4) .. string.rep(rows:sub(9, 16), 4)
+    assert(full:getString() == string.rep(band, 3) and view:getString() == full:getString())
+    local shared = love.image.newImageData(8, 6)
+    local owner = love.image.newImageData(8, 6)
+    shared:paste(owner, 0, 0)
+    pasteTiles(shared, tile)
+    assert(shared:getString() == full:getString() and owner:getString() == string.rep('\0', 192))
+    local odd = love.image.newImageData(6, 8)
+    pasteTiles(odd, tile)
+    assert(odd:getString() == string.rep(string.rep(rows:sub(1, 8), 3) ..
+        string.rep(rows:sub(9, 16), 3), 3) .. string.rep('\0', 48))
     local stripes = love.image.newImageData(2, 4, 'rgba8', rows)
     local clipped = love.image.newImageData(2, 3)
     clipped:paste(stripes, 0, -1, 0, 0, 2, 4)

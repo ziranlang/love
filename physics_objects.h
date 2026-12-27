@@ -23,7 +23,7 @@ struct World {
   Links bodies, joints, contacts;
   ZpProxy *proxies;
   size_t capacity, proxy_count, exposed_circles;
-  int proxies_valid;
+  int proxies_valid, stable_sensors;
   ZpVec gravity;
   int sleep, locked;
   ZxValue callback[5];

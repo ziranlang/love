@@ -2063,6 +2063,9 @@ LOVE_NATIVE(set_blend_mode) {
       (mode == BLEND_MULTIPLY || mode == BLEND_LIGHTEN || mode == BLEND_DARKEN)) {
     zx_error("This blend mode requires premultiplied alpha");
   }
+  if (STATE.premultiplied == premultiplied && STATE.blend == mode) {
+    return love_nothing(r);
+  }
   love_graphics_flush();
   STATE.premultiplied = premultiplied;
   STATE.blend = mode;
@@ -2082,6 +2085,9 @@ LOVE_NATIVE(get_blend_mode) {
 
 LOVE_NATIVE(set_scissor) {
   (void)self;
+  if (!STATE.scissor && love_is_nil(love_argument(args, n, 0))) {
+    return love_nothing(r);
+  }
   love_graphics_flush();
   if (love_is_nil(love_argument(args, n, 0))) {
     STATE.scissor = 0;
@@ -3365,6 +3371,17 @@ static int draw_sprites(ZxValue value, LoveMatrix m, LoveColor color) {
     return 1;
   }
   size_t first = s->range.first, end = first + count;
+  /* The software window recorder accepts ordinary triangles. An untinted
+   * identity draw has exactly the same projection and vertex format. Copy
+   * now so changing the SpriteBatch later cannot change this draw. */
+  if (recording_frame && !s->attached.count && texture->type == LOVE_TEXTURE_2D &&
+      count <= 65536 / 6 && m.a == 1 && m.b == 0 && m.c == 0 && m.d == 1 && m.e == 0 &&
+      m.f == 0 && color.r == 1 && color.g == 1 && color.b == 1 && color.a == 1) {
+    reserve(count * 6, texture->id);
+    memcpy(vertices + vertex_count, s->items + first * 6, count * 6 * sizeof(Vertex));
+    vertex_count += count * 6;
+    return 1;
+  }
   int locations[LOVE_MAX_ATTRIBUTES], slots[LOVE_MAX_ATTRIBUTES], bindings = 0;
   for (int i = 0; i < s->attached.count; i++) {
     AttachedAttribute *link = &s->attached.values[i];
@@ -4038,9 +4055,9 @@ LOVE_NATIVE(canvas_new_image_data) {
   if (mip != 1) {
     glGenFramebuffers(1, &framebuffer);
   }
-  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
   if (mip != 1) {
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                            canvas->texture.id, mip - 1);
   }
   /* Canvas projection maps the first logical row to GL row zero. */
@@ -4063,7 +4080,7 @@ LOVE_NATIVE(canvas_new_image_data) {
       free(values);
     }
   }
-  glBindFramebuffer(GL_FRAMEBUFFER, current_framebuffer);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, current_framebuffer);
   if (mip != 1) {
     glDeleteFramebuffers(1, &framebuffer);
   }
@@ -4368,10 +4385,17 @@ LOVE_NATIVE(new_canvas) {
     canvas->texture = begin_texture(LOVE_TEXTURE_2D, width, height, default_nearest);
     canvas->texture.levels = mipmap ? mip_count(width, height, 1) : 1;
     size_t bytes = 0;
+#ifdef __ANDROID__
+    /* ES 3 canvases have a fixed sized format and never redefine their levels. */
+    glTexStorage2D(GL_TEXTURE_2D, canvas->texture.levels, format->internal, width,
+                   height);
+#endif
     for (int level = 0; level < canvas->texture.levels; level++) {
       int w = mip_size(width, level), h = mip_size(height, level);
+#ifndef __ANDROID__
       glTexImage2D(GL_TEXTURE_2D, level, format->internal, w, h, 0, format->external,
                    format->type, NULL);
+#endif
       bytes += (size_t)w * h * format->bytes;
     }
     texture_bytes(&canvas->texture, bytes);

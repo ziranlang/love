@@ -411,6 +411,7 @@ LOVE_NATIVE(type_set) {
   Body *b = BODY();
   unlocked(b->h.world);
   b->state.motion = option_index(r, args, n, 1, types);
+  b->h.world->stable_sensors = 0;
   if (b->state.motion == ZP_STATIC) {
     b->state.velocity = (ZpVec){0};
     b->state.omega = 0;
@@ -757,6 +758,7 @@ LOVE_NATIVE(filter_set) {
   Fixture *f = FIXTURE();
   int cat = integer(NUM(1), 0, 65535), mask = integer(NUM(2), 0, 65535),
       group = integer(NUM(3), -32768, 32767);
+  f->h.world->stable_sensors = 0;
   f->category = cat;
   f->mask = mask;
   f->group = group;
@@ -768,7 +770,9 @@ LOVE_NATIVE(group_get) {
 }
 
 LOVE_NATIVE(group_set) {
-  FIXTURE()->group = integer(NUM(1), -32768, 32767);
+  Fixture *f = FIXTURE();
+  f->group = integer(NUM(1), -32768, 32767);
+  f->h.world->stable_sensors = 0;
   return love_nothing(r);
 }
 
@@ -796,7 +800,9 @@ LOVE_NATIVE(category_get) {
 }
 
 LOVE_NATIVE(category_set) {
-  FIXTURE()->category = bits(r, args, n);
+  Fixture *f = FIXTURE();
+  f->category = bits(r, args, n);
+  f->h.world->stable_sensors = 0;
   return love_nothing(r);
 }
 
@@ -805,11 +811,23 @@ LOVE_NATIVE(mask_get) {
 }
 
 LOVE_NATIVE(mask_set) {
-  FIXTURE()->mask = 65535 ^ bits(r, args, n);
+  Fixture *f = FIXTURE();
+  f->mask = 65535 ^ bits(r, args, n);
+  f->h.world->stable_sensors = 0;
   return love_nothing(r);
 }
 
-FLAG(sensor, FIXTURE(), sensor);
+LOVE_NATIVE(sensor_get) {
+  return zx_boolean(FIXTURE()->sensor);
+}
+
+LOVE_NATIVE(sensor_set) {
+  Fixture *f = FIXTURE();
+  f->sensor = BOOL(1);
+  f->h.world->stable_sensors = 0;
+  return love_nothing(r);
+}
+
 ACCESSOR(density, FIXTURE(), density, 1, nonnegative);
 ACCESSOR(friction, FIXTURE(), friction, 1, nonnegative);
 ACCESSOR(restitution, FIXTURE(), restitution, 1, nonnegative);
@@ -960,6 +978,7 @@ static int connected(Body *a, Body *b) {
 typedef struct {
   ZxRuntime *runtime;
   World *world;
+  int sensors_only;
 } CollisionContext;
 
 static void collide(void *context, const ZpProxy *first, const ZpProxy *second) {
@@ -1003,6 +1022,7 @@ static void collide(void *context, const ZpProxy *first, const ZpProxy *second) 
   if (a->sensor || b->sensor) {
     return;
   }
+  ctx->sensors_only = 0;
   notify(r, w, 2, c);
   if (c->enabled) {
     zp_collide(x, y, &c->hit, c->restitution, c->friction);
@@ -1060,8 +1080,16 @@ static void step(ZxRuntime *r, World *w, double dt) {
     }
     zp_solve(&j->state, dt);
   }
-  /* The sweep sorts in place. Keep that order and the bounds while the
-   * geometry is unchanged. Filters, callbacks and contacts still run. */
+  /* Integration above must always run (including sleeping and forces). An
+   * unchanged, callback-free sensor world has identical intersections and
+   * no response to solve. Contact:setEnabled lasts only until the next step. */
+  if (reuse && w->stable_sensors) {
+    for (size_t i = 0; i < w->contacts.count; ++i) {
+      ((Contact *)w->contacts.items[i])->enabled = 1;
+    }
+    return;
+  }
+  w->stable_sensors = 0;
   if (reuse) {
     for (size_t i = 0; i < w->proxy_count; i++) {
       ((Fixture *)w->proxies[i].data)->previous = NULL;
@@ -1077,7 +1105,12 @@ static void step(ZxRuntime *r, World *w, double dt) {
       c->a->previous = c;
     }
   }
-  CollisionContext ctx = {r, w};
+  CollisionContext ctx = {r, w, !w->joints.count && !w->exposed_circles};
+  for (int i = 0; i < 5; ++i) {
+    if (w->callback[i].type == ZX_FUNCTION) {
+      ctx.sensors_only = 0;
+    }
+  }
   zp_sweep(w->proxies, w->proxy_count, collide, &ctx);
   for (size_t i = w->contacts.count; i--;) {
     Contact *c = (Contact *)w->contacts.items[i];
@@ -1086,6 +1119,7 @@ static void step(ZxRuntime *r, World *w, double dt) {
       detach(&w->contacts, &c->h);
     }
   }
+  w->stable_sensors = ctx.sensors_only;
 }
 
 LOVE_NATIVE(update) {
@@ -1129,6 +1163,7 @@ LOVE_NATIVE(callbacks_set) {
   }
   for (int i = 0; i < 4; i++) {
     w->callback[i] = love_argument(args, n, i + 1);
+    w->stable_sensors = 0;
   }
   return love_nothing(r);
 }
@@ -1144,6 +1179,7 @@ LOVE_NATIVE(contact_filter_set) {
     zx_error("Invalid filter");
   }
   w->callback[4] = fn;
+  w->stable_sensors = 0;
   return love_nothing(r);
 }
 

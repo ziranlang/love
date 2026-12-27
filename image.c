@@ -736,6 +736,53 @@ LOVE_NATIVE(image_data_paste) {
   return love_nothing(r);
 }
 
+/* A complete grid of independent, whole-source transfers has no clipped
+ * or overlapping writes. Expand each source row once, then replicate whole
+ * bands. Validate the complete grid before touching the destination. */
+static int paste_grid(LoveImageData *dst, const LoveImageData *src,
+                      const ZxNumberBatch *batch) {
+  if (src == dst || batch->count < 2 || dst->width % src->width ||
+      dst->height % src->height) {
+    return 0;
+  }
+  uint32_t columns = dst->width / src->width;
+  uint32_t rows = dst->height / src->height;
+  if ((uint64_t)columns * rows != batch->count) {
+    return 0;
+  }
+  for (uint32_t i = 0; i < batch->count; ++i) {
+    int tile[] = {(int)(i % columns) * src->width,
+                  (int)(i / columns) * src->height,
+                  0,
+                  0,
+                  src->width,
+                  src->height};
+    for (unsigned j = 0; j < batch->argc; ++j) {
+      if (zx_series_at(batch->args[j], i) != tile[j]) {
+        return 0;
+      }
+    }
+  }
+  size_t stride = (size_t)dst->width * 4, width = (size_t)src->width * 4;
+  unsigned char *pixels = writable_pixels(dst);
+  for (int y = 0; y < src->height; ++y) {
+    unsigned char *row = pixels + y * stride;
+    memcpy(row, src->pixels + y * width, width);
+    for (size_t used = width; used < stride;) {
+      size_t n = used < stride - used ? used : stride - used;
+      memcpy(row + used, row, n);
+      used += n;
+    }
+  }
+  size_t size = stride * dst->height;
+  for (size_t used = stride * src->height; used < size;) {
+    size_t n = used < size - used ? used : size - used;
+    memcpy(pixels + used, pixels, n);
+    used += n;
+  }
+  return 1;
+}
+
 int love_paste_images(ZxNative method, ZxValue source, const ZxNumberBatch *batch) {
   if (method != image_data_paste || batch->argc < 2 || batch->argc > 6 ||
       batch->count > 65536) {
@@ -745,6 +792,9 @@ int love_paste_images(ZxNative method, ZxValue source, const ZxNumberBatch *batc
   LoveImageData *src = zx_userdata_data(source, &love_image_data_class);
   if (!dst || !src) {
     return 0;
+  }
+  if (paste_grid(dst, src, batch)) {
+    return 1;
   }
   /* Check every integer conversion before mutating either image. In-place
    * copies must observe the preceding paste, so keep the original order. */
