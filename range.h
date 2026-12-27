@@ -4,6 +4,14 @@
 #include "zx/heap.h"
 #include "zx/series.h"
 
+static const ZxNativeEntry *range_native(ZxRuntime *r, ZxValue fn) {
+  if (fn.type != ZX_FUNCTION || fn.heap->builtin != ZX_HEAP_NATIVE || fn.heap->length ||
+      fn.heap->function >= r->native_count) {
+    return NULL;
+  }
+  return &r->natives[fn.heap->function];
+}
+
 static const ZxNativeEntry *range_method(ZxRuntime *r, ZxValue receiver, ZxValue key) {
   if (receiver.type != ZX_USERDATA || receiver.heap->builtin || key.type != ZX_STRING) {
     return NULL;
@@ -14,12 +22,7 @@ static const ZxNativeEntry *range_method(ZxRuntime *r, ZxValue receiver, ZxValue
   }
   for (size_t i = 0; i < methods.heap->length; i++) {
     if (zx_same_value(methods.heap->keys[i], key)) {
-      ZxValue fn = methods.heap->items[i];
-      if (fn.type == ZX_FUNCTION && fn.heap->builtin == ZX_HEAP_NATIVE &&
-          !fn.heap->length && fn.heap->function < r->native_count) {
-        return &r->natives[fn.heap->function];
-      }
-      break;
+      return range_native(r, methods.heap->items[i]);
     }
   }
   return NULL;
@@ -35,9 +38,10 @@ static int range_uint(ZxValue value) {
  * passing the span to a provider, including on 32-bit targets. */
 static int range_series(ZxSeries *out, const ZxValue *v, uint32_t start, uint32_t end) {
   if (!range_uint(v[0]) || v[0].number < ZX_SERIES_CONSTANT ||
-      v[0].number > ZX_SERIES_DIVIDE || !range_uint(v[1]) ||
+      v[0].number > ZX_SERIES_SCALED_QUOTIENT || !range_uint(v[1]) ||
       v[1].number > UINT32_MAX - end || !range_uint(v[2]) || v[3].type != ZX_NUMBER ||
-      !isfinite(v[3].number) || (v[0].number == ZX_SERIES_DIVIDE && v[3].number == 0)) {
+      !isfinite(v[3].number) || (v[0].number >= ZX_SERIES_QUOTIENT && !v[2].number) ||
+      (v[0].number == ZX_SERIES_DIVIDE && v[3].number == 0)) {
     return 0;
   }
   *out = (ZxSeries){start + (uint32_t)v[1].number, 1, (uint32_t)v[2].number,
@@ -165,6 +169,100 @@ LOVE_NATIVE_VALUES(love_check_range) {
       }
     }
     batch.offset += batch.count;
+  }
+  return zx_boolean(1);
+}
+
+/* A discarded call through a table. Read only present fields so
+ * redirected lookups never run during validation. A writer must accept the
+ * entire span before drawing, appending sprites or enqueuing events. */
+LOVE_NATIVE_VALUES(love_call_range) {
+  if (n < 11 || n > 39 || (n - 7) % 4 || !range_uint(args[5]) || !range_uint(args[6]) ||
+      args[6].number < args[5].number ||
+      args[6].number - args[5].number >= UINT32_MAX) {
+    return zx_boolean(0);
+  }
+  ZxValue owner = args[0];
+  for (unsigned i = 1; i < 3; i++) {
+    if (!zlua_nil(args[i])) {
+      owner = zlua_table_get(owner, args[i]);
+    }
+  }
+  const ZxNativeEntry *entry = range_native(r, zlua_table_get(owner, args[3]));
+  if (!entry || !entry->writes || !entry->batch) {
+    return zx_boolean(0);
+  }
+  uint32_t start = args[5].number, end = args[6].number;
+  ZxNumberBatch batch = {
+      .runtime = r, .receiver = args[4], .argc = (n - 7) / 4, .count = end - start + 1};
+  for (unsigned i = 0; i < batch.argc; i++) {
+    if (!range_series(batch.args + i, args + 7 + 4 * i, start, end)) {
+      return zx_boolean(0);
+    }
+  }
+  return zx_boolean(entry->batch(&batch));
+}
+
+/* Two pure calls exchange a nonescaping string. Each format is interpreted
+ * independently by its registered codec. Check actual decoded numbers, including
+ * narrowing and the returned position, before committing the loop's success. */
+LOVE_NATIVE_VALUES(love_check_rows) {
+  if (n < 17 || (n - 9) % 4 || !range_uint(args[3]) || !range_uint(args[4]) ||
+      args[4].number < args[3].number ||
+      args[4].number - args[3].number >= UINT32_MAX || !range_uint(args[8]) ||
+      args[8].number < 1 || args[8].number > 8) {
+    return zx_boolean(0);
+  }
+  unsigned inputs = args[8].number;
+  if ((n - 9) / 4 <= inputs || (n - 9) / 4 > inputs + ZX_ROW_FIELDS) {
+    return zx_boolean(0);
+  }
+  const ZxNativeEntry *write = range_native(r, zlua_table_get(args[0], args[1]));
+  const ZxNativeEntry *read = range_native(r, zlua_table_get(args[0], args[2]));
+  if (!write || !read || !write->rows || !read->rows) {
+    return zx_boolean(0);
+  }
+  for (unsigned i = 5; i <= 7; i++) {
+    if (!zx_byte_view(r, args[i])) {
+      return zx_boolean(0);
+    }
+  }
+  uint32_t start = args[3].number, end = args[4].number, count = end - start + 1;
+  unsigned expected = (n - 9) / 4 - inputs;
+  ZxSeries values[8 + ZX_ROW_FIELDS];
+  for (unsigned i = 0; i < inputs + expected; i++) {
+    if (!range_series(values + i, args + 9 + 4 * i, start, end)) {
+      return zx_boolean(0);
+    }
+  }
+  ZxRows block = {0};
+  for (unsigned i = 0; i < inputs; i++) {
+    block.args[2 + i].series = values[i];
+  }
+  while (block.offset < count) {
+    block.count =
+        count - block.offset < ZX_ROW_COUNT ? count - block.offset : ZX_ROW_COUNT;
+    block.argc = inputs + 2;
+    block.args[0].constant = args[5];
+    block.args[1] = (ZxRowInput){.constant = args[6]};
+    block.size = block.width = 0;
+    if (!write->rows(&block)) {
+      return zx_boolean(0);
+    }
+    block.argc = 2;
+    block.args[0].constant = args[7];
+    block.args[1] = (ZxRowInput){.previous = 1};
+    if (!read->rows(&block) || block.width < expected) {
+      return zx_boolean(0);
+    }
+    for (unsigned i = 0; i < block.count; i++) {
+      for (unsigned j = 0; j < expected; j++) {
+        if (block.numbers[i][j] != zx_series_at(values[inputs + j], block.offset + i)) {
+          return zx_boolean(0);
+        }
+      }
+    }
+    block.offset += block.count;
   }
   return zx_boolean(1);
 }

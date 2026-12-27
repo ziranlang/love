@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Games can process ranges of samples, pixels and coordinates and pure color callbacks in batches with the next Lua compiler.
+- The next Lua compiler can batch sample and pixel loops, transforms, color callbacks, drawing, event pushes and binary record checks.
 - Android keyboard events now report single letters and digits correctly.
 - Linux game windows show their packaged icon and identify their launcher.
 - Texts and fields of a Ziran view in a game order Arabic and Hebrew beside Latin words and numbers; this needs the next Ziran.
