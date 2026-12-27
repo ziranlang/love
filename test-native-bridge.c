@@ -1,6 +1,7 @@
 /* Link with real ZX core and a compiled test-native-values.c image. */
 #include "registry.c"
 #include "../lua/records.h"
+#include "../lua/dense.h"
 #include <assert.h>
 
 static ZxValue fixture(ZxRuntime *r, const char *name) {
@@ -117,10 +118,39 @@ int main(int argc, char **argv) {
   zlua_table_set(r, live[1], live[2], zx_boolean(0));
   assert(!zlua_add_fields(live[0], fields, 4, 2));
   assert(zlua_table_get(live[1], live[3]).number == 89);
+  live[0] = zlua_table(r, 0, 0);
+  ZxSeries sequence = {1, 1, 0, ZX_SERIES_MULTIPLY, 31};
+  assert(zlua_fill_series(r, live[0], 127, sequence, 127, zx_void(), zx_void(),
+                          zx_void()));
+  assert(
+      !zlua_fill_series(r, live[0], 1, sequence, 0, zx_void(), zx_void(), zx_void()));
+  sequence = (ZxSeries){1, 1, 0, ZX_SERIES_SUBTRACT, 1};
+  assert(!zlua_check_series(live[0], 127, sequence));
+  assert(zlua_sort_dense(live[0]));
+  assert(zlua_check_series(live[0], 127, sequence));
+  assert(!zlua_check_series(live[0], 128, sequence));
+  zlua_table_set(r, live[0], zx_number(127), zx_number(NAN));
+  assert(!zlua_sort_dense(live[0]));
+  live[0] = zlua_table(r, 0, 0);
+  live[1] = zx_byte_string(r, "\xff\0", 2);
+  live[2] = zx_utf8(r, "a");
+  sequence = (ZxSeries){1, 1, 2, ZX_SERIES_LINEAR, 0};
+  assert(zlua_fill_series(r, live[0], 4, sequence, 0, zx_number(1), live[1], live[2]));
+  live[3] = zlua_concat_dense(r, live[0]);
+  assert(live[3].heap->length == 6 &&
+         !memcmp(zx_byte_view(r, live[3]), "\xff\0a\xff\0a", 6));
+  zlua_table_set(r, live[0], zx_number(2), zx_number(3));
+  assert(zlua_nil(zlua_concat_dense(r, live[0])));
+  live[0] = zlua_table(r, 0, 0);
+  zlua_table_set(r, live[0], zx_number(12345), zx_number(8));
+  assert(
+      !zlua_fill_series(r, live[0], 4, sequence, 0, zx_void(), zx_void(), zx_void()));
+  assert(zlua_table_get(live[0], zx_number(12345)).number == 8);
   r->roots = roots.parent;
   zx_dispose(r);
   zx_dispose(&other);
-  puts("PASS Love Lua module tables, sparse spans, deleted-key iteration, packs, "
-       "calls, indexing, coercion, record updates and registry isolation");
+  puts(
+      "PASS Love Lua module tables, sparse spans, deleted-key iteration, packs, "
+      "calls, indexing, coercion, record updates, dense tables and registry isolation");
   return 0;
 }

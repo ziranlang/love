@@ -4,6 +4,7 @@
 #include "zx/heap.h"
 #include "zx/series.h"
 #include "../lua/records.h"
+#include "../lua/dense.h"
 
 static const ZxNativeEntry *range_native(ZxRuntime *r, ZxValue fn) {
   if (fn.type != ZX_FUNCTION || fn.heap->builtin != ZX_HEAP_NATIVE || fn.heap->length ||
@@ -276,4 +277,36 @@ LOVE_NATIVE_VALUES(love_record_range) {
   }
   uint32_t passes = (uint32_t)(args[2].number - args[1].number) + 1;
   return zx_boolean(zlua_add_fields(args[0], args + 3, n - 3, passes));
+}
+
+/* A full-table operation is requested only after the frontend has verified
+ * the actual callee against the function exported by the table library. */
+LOVE_NATIVE_VALUES(love_dense_table) {
+  if (n != 2) {
+    return zx_void();
+  }
+  if (zlua_named(args[0], "concat")) {
+    return zlua_concat_dense(r, args[1]);
+  }
+  return zlua_named(args[0], "sort") && zlua_sort_dense(args[1]) ? zx_boolean(1)
+                                                                 : zx_void();
+}
+
+/* table, first, last, four series fields, then (for writes only) an
+ * optional outer modulus and an optional literal selection. */
+LOVE_NATIVE_VALUES(love_array_range) {
+  ZxSeries series;
+  if ((n != 7 && n != 11) || !range_uint(args[1]) || args[1].number != 1 ||
+      !range_uint(args[2]) || !args[2].number || args[2].number > 1000000 ||
+      !range_series(&series, args + 3, 1, (uint32_t)args[2].number)) {
+    return zx_boolean(0);
+  }
+  uint32_t count = (uint32_t)args[2].number;
+  if (n == 7) {
+    return zx_boolean(zlua_check_series(args[0], count, series));
+  }
+  return zx_boolean(range_uint(args[7]) &&
+                    zlua_fill_series(r, args[0], count, series,
+                                     (uint32_t)args[7].number, args[8], args[9],
+                                     args[10]));
 }

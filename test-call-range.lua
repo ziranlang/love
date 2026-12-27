@@ -79,7 +79,42 @@ local function checkRecords()
     assert(item.a == 377 and item.b == 610)
 end
 
+local function order(t)
+    for i = 1, 127 do t[i] = (i * 31) % 127 end
+    table.sort(t)
+    for i = 1, 127 do
+        if t[i] ~= i - 1 then return i end
+    end
+    return 0
+end
+
+local function fragments(t)
+    for i = 1, 30 do t[i] = i % 3 == 1 and '\255\0' or 'A' end
+    return table.concat(t)
+end
+
+local function checkTables()
+    local expected = string.rep('\255\0AA', 10)
+    assert(order({}) == 0 and fragments({}) == expected)
+    local writes = 0
+    local observed = setmetatable({}, {__newindex = function(t, k, v)
+        writes = writes + 1
+        rawset(t, k, v)
+    end})
+    assert(fragments(observed) == expected and writes == 30)
+    local sort, concat = table.sort, table.concat
+    table.sort = function(t) sort(t); t[97] = 0 end
+    table.concat = function(t) return #t, 'overridden' end
+    local mismatch = order({})
+    local n, marker = fragments({})
+    table.sort, table.concat = sort, concat
+    assert(mismatch == 97 and n == 30 and marker == 'overridden')
+    local mixed = {1, 'x', 3}
+    assert(table.concat(mixed) == '1x3')
+end
+
 function love.load()
+    checkTables()
     checkRecords()
     assert(packets() == 0 and narrowed() == 0 and inexact() == 256)
     local unpack = data.unpack

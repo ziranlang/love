@@ -463,6 +463,8 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   zx_register_native(r, "love.callRange", love_call_range);
   zx_register_native(r, "love.checkRows", love_check_rows);
   zx_register_native(r, "love.recordRange", love_record_range);
+  zx_register_native(r, "love.arrayRange", love_array_range);
+  zx_register_native(r, "love.denseTable", love_dense_table);
   zx_register_native(r, "love.run", love_run_native);
   zx_register_native(r, "love.getVersion", love_get_version);
   zx_register_native(r, "love.isVersionCompatible", version_compatible);

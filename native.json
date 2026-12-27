@@ -11,6 +11,8 @@
     "callRange": "love.callRange",
     "checkRows": "love.checkRows",
     "recordRange": "love.recordRange",
+    "arrayRange": "love.arrayRange",
+    "denseTable": "love.denseTable",
     "requires": {
       "base": ["globals", "rawset", "tostring", "tonumber"],
       "lua": ["concat", "index", "chunk_new"]
