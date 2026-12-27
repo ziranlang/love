@@ -18,6 +18,11 @@ double nonnegative(double x) {
 
 int option_index(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
                  const char *const *names) {
+  for (int i = 0; names[i]; i++) {
+    if (zlua_named(love_argument(args, n, index), names[i])) {
+      return i;
+    }
+  }
   char *s = love_string(r, args, n, index, NULL, "physics");
   int i = 0;
   while (names[i] && strcmp(s, names[i])) {
@@ -1183,6 +1188,81 @@ LOVE_NATIVE(update) {
   return love_nothing(r);
 }
 
+static void mark_overlap(void *flag, const ZpProxy *a, const ZpProxy *b) {
+  (void)a;
+  (void)b;
+  *(int *)flag = 1;
+}
+
+/* After one ordinary tick, forces have been cleared and the contact cache is
+ * current. If every body translates at constant speed, the union of its two
+ * endpoint boxes contains every intermediate box. Test those unions before
+ * committing any positions. Even a possible overlap needs the normal solver. */
+static int translate_world(World *w, double dt, uint32_t count) {
+  if (!w->stable_sensors || !w->proxies_valid || w->joints.count ||
+      w->exposed_circles || !w->bodies.count || w->bodies.count > 4096 ||
+      w->proxy_count > 8192) {
+    return 0;
+  }
+  ZpVec *end = malloc(w->bodies.count * sizeof *end);
+  if (!end) {
+    return 0;
+  }
+  int moving = 0;
+  for (size_t i = 0; i < w->bodies.count; i++) {
+    Body *b = (Body *)w->bodies.items[i];
+    if (!zp_translation(&b->state, w->gravity, dt, w->sleep, count, end + i)) {
+      free(end);
+      return 0;
+    }
+    moving |= memcmp(end + i, &b->state.pose.p, sizeof *end) != 0;
+  }
+  if (!moving || w->contacts.count) {
+    free(end);
+    return !moving;
+  }
+  if (w->proxy_count) {
+    ZpProxy *span = malloc(w->proxy_count * sizeof *span);
+    if (!span) {
+      free(end);
+      return 0;
+    }
+    int overlap = 0;
+    for (size_t i = 0; i < w->proxy_count; i++) {
+      span[i] = w->proxies[i];
+      Fixture *f = span[i].data;
+      ZpPose pose = f->body->state.pose;
+      pose.p = end[span[i].body];
+      ZpBounds last = zp_bounds(f->geometry, pose, span[i].child);
+      ZpBounds *box = &span[i].bounds;
+      if (!isfinite(last.low.x) || !isfinite(last.low.y) || !isfinite(last.high.x) ||
+          !isfinite(last.high.y) || !isfinite(box->low.x) || !isfinite(box->low.y) ||
+          !isfinite(box->high.x) || !isfinite(box->high.y)) {
+        overlap = 1;
+        break;
+      }
+      box->low.x = fmin(box->low.x, last.low.x);
+      box->low.y = fmin(box->low.y, last.low.y);
+      box->high.x = fmax(box->high.x, last.high.x);
+      box->high.y = fmax(box->high.y, last.high.y);
+    }
+    if (!overlap) {
+      zp_sweep(span, w->proxy_count, mark_overlap, &overlap);
+    }
+    free(span);
+    if (overlap) {
+      free(end);
+      return 0;
+    }
+  }
+  for (size_t i = 0; i < w->bodies.count; i++) {
+    ((Body *)w->bodies.items[i])->state.pose.p = end[i];
+  }
+  free(end);
+  w->proxies_valid = 0;
+  return 1;
+}
+
 /* The scalar method has no result. A bounded, fixed-step span can skip
  * dispatch and empty return packs when no user code can observe the loop.
  * Keep the same substeps, contact transitions and force reset on every tick. */
@@ -1203,6 +1283,9 @@ static int advance_world_range(const ZxNumberBatch *batch) {
   }
   for (uint32_t i = 0; i < batch->count; i++) {
     advance_world(batch->runtime, w, dt);
+    if (i == 0 && batch->count > 3 && translate_world(w, dt, batch->count - 1)) {
+      break;
+    }
   }
   return 1;
 }

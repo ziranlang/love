@@ -143,6 +143,36 @@ function love.load()
     b:destroy()
     local ok = pcall(function() for i = 1, 3 do a:update(1 / 60) end end)
     assert(not ok)
+    -- Disjoint endpoints do not prove disjoint paths. Compare the whole
+    -- trajectory against scalar updates for both a crossing and a near miss.
+    local function lanes(y, counted)
+        local world = p.newWorld(0, 0, false)
+        local wall = p.newBody(world, 0, 0)
+        p.newFixture(wall, p.newRectangleShape(4, 4))
+        local disk = p.newBody(world, -10, y, 'dynamic')
+        p.newFixture(disk, p.newCircleShape(2))
+        disk:setLinearVelocity(60, 0)
+        if counted then
+            for i = 1, 23 do world:update(1 / 60) end
+        else
+            local n = 23
+            while n > 0 do world:update(1 / 60); n = n - 1 end
+        end
+        local x, dy = disk:getPosition()
+        local vx = disk:getLinearVelocity()
+        local contacts = world:getContactCount()
+        disk:setPosition(0, 0)
+        world:update(1 / 60)
+        assert(world:getContactCount() == 1)
+        world:destroy()
+        return x, dy, vx, contacts
+    end
+    for _, y in ipairs({0, 5}) do
+        local x, dy, vx, hits = lanes(y, true)
+        local a, b, c, d = lanes(y, false)
+        assert(x == a and dy == b and vx == c and hits == d)
+        assert((y == 0 and x < 0) or (y == 5 and x > 0))
+    end
     print('LÖVE physics sweep passed')
     love.event.quit(0)
 end
