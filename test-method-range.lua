@@ -20,11 +20,40 @@ local function mismatch(pcm)
     return -1
 end
 
+local function pasteTiles(dst, src)
+    for i = 0, 11 do
+        dst:paste(src, (i % 4) * 2, math.floor(i / 4) * 2, 0, 0, 2, 2)
+    end
+end
+
+local function spread(dst, src)
+    for i = 1, 5 do dst:paste(src, i, 0, i - 1, 0, 1, 1) end
+end
+
+local function checkPaste()
+    local pixel = string.char(255, 128, 0, 255)
+    local src = love.image.newImageData(2, 2, 'rgba8', string.rep(pixel, 4))
+    local dst = love.image.newImageData(7, 5)
+    pasteTiles(dst, src)
+    assert(dst:getString() == string.rep(pixel, 35))
+    local line = love.image.newImageData(6, 1)
+    line:paste(src, 0, 0, 0, 0, 1, 1)
+    spread(line, line)
+    assert(line:getString() == string.rep(pixel, 6))
+    local calls = 0
+    pasteTiles({paste = function(_, s, x, y)
+        assert(s == src and x == (calls % 4) * 2 and y == math.floor(calls / 4) * 2)
+        calls = calls + 1
+    end}, src)
+    assert(calls == 12)
+end
+
 local function recolor(image)
     image:mapPixel(function(x, y, r, g, b, a) return b, 1 - g, r, a end)
 end
 
 function love.load()
+    checkPaste()
     local t = love.math.newTransform(2, 5, 0, 1, 2)
     assert(coordinates(t) == 7 * 519 - 519 * 520 / 2)
     local calls = 0

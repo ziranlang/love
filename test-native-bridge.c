@@ -132,6 +132,14 @@ int main(int argc, char **argv) {
   assert(zlua_add_fields(live[0], fields, 4, 2));
   assert(zlua_table_get(live[1], live[2]).number == 55);
   assert(zlua_table_get(live[1], live[3]).number == 89);
+  assert(zlua_add_fields(live[0], fields, 2, 3));
+  assert(zlua_table_get(live[1], live[2]).number == 55 + 6 * 89);
+  zlua_table_set(r, live[1], live[2], zx_number(0x1p53));
+  zlua_table_set(r, live[1], live[3], zx_number(1));
+  assert(zlua_add_fields(live[0], fields, 2, 3));
+  assert(zlua_table_get(live[1], live[2]).number == 0x1p53);
+  zlua_table_set(r, live[1], live[2], zx_number(55));
+  zlua_table_set(r, live[1], live[3], zx_number(89));
   live[4] = zlua_table(r, 0, 0);
   zlua_table_set(r, live[0], zx_number(2), live[4]);
   assert(!zlua_add_fields(live[0], fields, 4, 2));
@@ -144,6 +152,18 @@ int main(int argc, char **argv) {
   zlua_table_set(r, live[1], live[2], zx_boolean(0));
   assert(!zlua_add_fields(live[0], fields, 4, 2));
   assert(zlua_table_get(live[1], live[3]).number == 89);
+  live[0] = zlua_table(r, 0, 0);
+  ZxSeries columns[] = {{1, 1, 0, ZX_SERIES_LINEAR, 0},
+                        {1, 1, 0, ZX_SERIES_CONSTANT, 2}};
+  assert(!zlua_fill_records(r, live[0], 11, live[1], columns, 2));
+  assert(!zlua_table_length(live[0]));
+  zlua_table_set(r, live[1], live[2], zx_number(1));
+  zlua_table_set(r, live[1], live[3], zx_number(2));
+  assert(zlua_fill_records(r, live[0], 11, live[1], columns, 2));
+  zx_collect(r);
+  assert(zlua_sum_fields(live[0], 11, zx_number(5), fields, 2).number == 93);
+  assert(zlua_nil(zlua_sum_fields(live[0], 12, zx_number(5), fields, 2)));
+  assert(!zlua_fill_records(r, live[0], 11, live[1], columns, 2));
   live[0] = zlua_table(r, 0, 0);
   ZxSeries sequence = {1, 1, 0, ZX_SERIES_MULTIPLY, 31};
   assert(zlua_fill_series(r, live[0], 127, sequence, 127, zx_void(), zx_void(),
@@ -165,6 +185,11 @@ int main(int argc, char **argv) {
   live[3] = zlua_concat_dense(r, live[0]);
   assert(live[3].heap->length == 6 &&
          !memcmp(zx_byte_view(r, live[3]), "\xff\0a\xff\0a", 6));
+  /* An interrupted repeat and a partial final period both preserve bytes. */
+  zlua_table_set(r, live[0], zx_number(4), live[1]);
+  live[3] = zlua_concat_dense(r, live[0]);
+  assert(live[3].heap->length == 7 &&
+         !memcmp(zx_byte_view(r, live[3]), "\xff\0a\xff\0\xff\0", 7));
   zlua_table_set(r, live[0], zx_number(2), zx_number(3));
   assert(zlua_nil(zlua_concat_dense(r, live[0])));
   live[0] = zlua_table(r, 0, 0);

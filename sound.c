@@ -370,6 +370,22 @@ static unsigned char *sample_span(const ZxNumberBatch *batch, Sound *sound) {
   return sound->samples + start * (sound->format.bits / 8);
 }
 
+/* Prove the whole read span repeats byte-for-byte before comparing only
+ * its first period. The caller still checks the decoded sample values. */
+int love_repeating_samples(ZxNative method, const ZxNumberBatch *batch,
+                           uint32_t period) {
+  if (method != get_sample || batch->argc != 1 || !period || period >= batch->count) {
+    return 0;
+  }
+  Sound *sound = zx_userdata_data(batch->receiver, &data_class);
+  const unsigned char *p = sample_span(batch, sound);
+  if (!p) {
+    return 0;
+  }
+  size_t width = sound->format.bits / 8;
+  return !memcmp(p, p + period * width, (batch->count - period) * width);
+}
+
 static int get_samples(const ZxNumberBatch *batch) {
   Sound *sound = zx_userdata_data(batch->receiver, &data_class);
   const unsigned char *p = sample_span(batch, sound);

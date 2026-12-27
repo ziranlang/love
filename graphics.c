@@ -3488,13 +3488,48 @@ static LoveMatrix batch_translation(const ZxNumberBatch *batch, uint32_t i) {
   return love_matrix_compose(x, y, 0, 1, 1, 0, 0, 0, 0);
 }
 
-static int draw_textures(const ZxNumberBatch *batch) {
+static const LoveTexture *checked_draw_texture(const ZxNumberBatch *batch) {
   if (batch->reader || batch->argc != 2) {
-    return 0;
+    return NULL;
   }
   const LoveTexture *texture = love_drawable_texture(batch->receiver);
   if (!texture || !texture->id || texture->unreadable || texture_is_target(texture) ||
       texture->type == LOVE_TEXTURE_CUBE || texture->type == LOVE_TEXTURE_VOLUME) {
+    return NULL;
+  }
+  return texture;
+}
+
+/* Only a plain texture draw can use the prevalidated position array.
+ * Keep the write immediately before its draw, including on renderer errors. */
+int love_draw_positions(ZxNative method, ZxNumberBatch *batch, ZxValue *positions,
+                        double delta) {
+  if (method != draw) {
+    return 0;
+  }
+  const LoveTexture *texture = checked_draw_texture(batch);
+  if (!texture) {
+    return 0;
+  }
+  for (uint32_t i = 0; i < batch->count; i++) {
+    if (positions[i].type != ZX_NUMBER || !isfinite(positions[i].number + delta)) {
+      return 0;
+    }
+  }
+  love_boot(batch->runtime);
+  batch->args[0].operation = ZX_SERIES_CONSTANT;
+  for (uint32_t i = 0; i < batch->count; i++) {
+    positions[i].number += delta;
+    batch->args[0].operand = positions[i].number;
+    LoveMatrix m = zm_concat(STATE.transform, batch_translation(batch, i));
+    love_draw_quad(texture, NULL, m, STATE.color);
+  }
+  return 1;
+}
+
+static int draw_textures(const ZxNumberBatch *batch) {
+  const LoveTexture *texture = checked_draw_texture(batch);
+  if (!texture) {
     return 0;
   }
   love_boot(batch->runtime);

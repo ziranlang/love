@@ -617,16 +617,9 @@ LOVE_NATIVE(image_data_map_pixel) {
   return love_nothing(r);
 }
 
-LOVE_NATIVE(image_data_paste) {
-  (void)self;
-  LoveImageData *dst = love_check(args, n, 0, &love_image_data_class, "paste");
-  LoveImageData *src = love_check(args, n, 1, &love_image_data_class, "paste");
-  int64_t dx = love_image_integer(r, args, n, 2, "paste");
-  int64_t dy = love_image_integer(r, args, n, 3, "paste");
-  int64_t sx = image_optional_integer(r, args, n, 4, 0, "paste");
-  int64_t sy = image_optional_integer(r, args, n, 5, 0, "paste");
-  int64_t width = image_optional_integer(r, args, n, 6, src->width, "paste");
-  int64_t height = image_optional_integer(r, args, n, 7, src->height, "paste");
+static void paste_region(LoveImageData *dst, const LoveImageData *src, int64_t dx,
+                         int64_t dy, int64_t sx, int64_t sy, int64_t width,
+                         int64_t height) {
   /* Clip corresponding source/destination coordinates without changing their
      offset. No pixels outside either image participate in the copy. */
   int64_t left = 0, top = 0, right = width, bottom = height;
@@ -655,7 +648,7 @@ LOVE_NATIVE(image_data_paste) {
     bottom = src->height - sy;
   }
   if (left >= right || top >= bottom) {
-    return love_nothing(r);
+    return;
   }
   size_t bytes = (size_t)(right - left) * 4;
   /* Copy bottom-up for downward self-pastes; memmove handles horizontal overlap. */
@@ -670,7 +663,50 @@ LOVE_NATIVE(image_data_paste) {
         ((size_t)(sy + row) * (size_t)src->width + (size_t)(sx + left)) * 4;
     memmove(to, from, bytes);
   }
+}
+
+LOVE_NATIVE(image_data_paste) {
+  (void)self;
+  LoveImageData *dst = love_check(args, n, 0, &love_image_data_class, "paste");
+  LoveImageData *src = love_check(args, n, 1, &love_image_data_class, "paste");
+  int64_t dx = love_image_integer(r, args, n, 2, "paste");
+  int64_t dy = love_image_integer(r, args, n, 3, "paste");
+  int64_t sx = image_optional_integer(r, args, n, 4, 0, "paste");
+  int64_t sy = image_optional_integer(r, args, n, 5, 0, "paste");
+  int64_t width = image_optional_integer(r, args, n, 6, src->width, "paste");
+  int64_t height = image_optional_integer(r, args, n, 7, src->height, "paste");
+  paste_region(dst, src, dx, dy, sx, sy, width, height);
   return love_nothing(r);
+}
+
+int love_paste_images(ZxNative method, ZxValue source, const ZxNumberBatch *batch) {
+  if (method != image_data_paste || batch->argc < 2 || batch->argc > 6 ||
+      batch->count > 65536) {
+    return 0;
+  }
+  LoveImageData *dst = zx_userdata_data(batch->receiver, &love_image_data_class);
+  LoveImageData *src = zx_userdata_data(source, &love_image_data_class);
+  if (!dst || !src) {
+    return 0;
+  }
+  /* Check every integer conversion before mutating either image. In-place
+   * copies must observe the preceding paste, so keep the original order. */
+  for (uint32_t i = 0; i < batch->count; i++) {
+    for (unsigned j = 0; j < batch->argc; j++) {
+      double value = zx_series_at(batch->args[j], i);
+      if (!(value >= INT_MIN && value <= INT_MAX)) {
+        return 0;
+      }
+    }
+  }
+  int args[6] = {0, 0, 0, 0, src->width, src->height};
+  for (uint32_t i = 0; i < batch->count; i++) {
+    for (unsigned j = 0; j < batch->argc; j++) {
+      args[j] = (int)zx_series_at(batch->args[j], i);
+    }
+    paste_region(dst, src, args[0], args[1], args[2], args[3], args[4], args[5]);
+  }
+  return 1;
 }
 
 static const LoveFunction image_data_methods[] = {

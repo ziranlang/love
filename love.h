@@ -68,13 +68,16 @@ ZxValue love_call_with_tables(ZxRuntime *, ZxNative function, ZxValue self,
                                const ZxValue *args LOVE_UNUSED, size_t n LOVE_UNUSED)
 
 void love_register_graphics_batches(ZxRuntime *);
+int love_draw_positions(ZxNative, ZxNumberBatch *, ZxValue *, double);
 void love_register_shape_batches(ZxRuntime *);
 void love_register_data_batches(ZxRuntime *);
 void love_register_event_batches(ZxRuntime *);
 void love_register_math_batches(ZxRuntime *);
 void love_register_image_batches(ZxRuntime *);
+int love_paste_images(ZxNative, ZxValue, const ZxNumberBatch *);
 int love_map_channels(ZxNative, ZxValue, const ZxValue *);
 void love_register_sound_batches(ZxRuntime *);
+int love_repeating_samples(ZxNative, const ZxNumberBatch *, uint32_t);
 void love_register_functions(ZxRuntime *, const LoveFunction *functions);
 extern const LoveFunction love_graphics_functions[], love_shape_functions[],
     love_image_functions[], love_compressed_functions[], love_font_functions[],
