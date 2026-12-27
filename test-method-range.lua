@@ -1,0 +1,62 @@
+-- Run this file as a game in a private display. Exercise the same call sites
+-- with registered objects and with Lua methods whose effects must be observed.
+local function coordinates(object)
+    local sum = 0
+    for i = 1, 519 do
+        local x, y = object:transformPoint(i, -i)
+        sum = sum + x + y
+    end
+    return sum
+end
+
+local function samples(pcm, last)
+    for i = 0, last do pcm:setSample(i, (i % 3) - 1) end
+end
+
+local function recolor(image)
+    image:mapPixel(function(x, y, r, g, b, a) return b, 1 - g, r, a end)
+end
+
+function love.load()
+    local t = love.math.newTransform(2, 5, 0, 1, 2)
+    assert(coordinates(t) == 7 * 519 - 519 * 520 / 2)
+    local calls = 0
+    local fake = setmetatable({}, {__index = function(self, name)
+        assert(name == 'transformPoint')
+        calls = calls + 1
+        return function(_, x, y) return x, -y end
+    end})
+    assert(coordinates(fake) == 519 * 520 and calls == 519)
+    local pcm = love.sound.newSoundData(263, 22050, 16, 1)
+    samples(pcm, 262)
+    for i = 0, 262 do assert(pcm:getSample(i) == (i % 3) - 1) end
+    pcm:setSample(0, 0)
+    assert(not pcall(samples, pcm, 263))
+    assert(pcm:getSample(0) == -1)
+    local image = love.image.newImageData(47, 19)
+    local sum = 0
+    for y = 0, 18 do
+        for x = 0, 46 do
+            local c = (x + y) % 2
+            image:setPixel(x, y, c, 0, 1 - c, 1)
+            sum = sum + image:getPixel(x, y)
+        end
+    end
+    assert(sum == 446)
+    recolor(image)
+    local count = 0
+    image:mapPixel(function(x, y, r, g, b, a)
+        count = count + 1
+        assert(r == 1 - (x + y) % 2 and g == 1 and b == (x + y) % 2 and a == 1)
+        return r, g, b, a
+    end)
+    assert(count == 47 * 19)
+    recolor({mapPixel = function(_, fn)
+        local r, g, b, a = fn(0, 0, .25, .5, .75, 1)
+        assert(r == .75 and g == .5 and b == .25 and a == 1)
+        count = count + 1
+    end})
+    assert(count == 47 * 19 + 1)
+    print('LÖVE method ranges passed')
+    love.event.quit(0)
+end

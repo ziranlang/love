@@ -1,0 +1,114 @@
+/* A method range is a single guarded call from the Lua frontend. Only a
+ * registered provider can accept it. Look directly at the methods record so
+ * testing a non-native receiver cannot invoke a getter or a metamethod. */
+#include "zx/heap.h"
+#include "zx/series.h"
+
+static const ZxNativeEntry *range_method(ZxRuntime *r, ZxValue receiver, ZxValue key) {
+  if (receiver.type != ZX_USERDATA || receiver.heap->builtin || key.type != ZX_STRING) {
+    return NULL;
+  }
+  ZxValue methods = receiver.heap->items[0];
+  if (methods.type != ZX_OBJECT) {
+    return NULL;
+  }
+  for (size_t i = 0; i < methods.heap->length; i++) {
+    if (zx_same_value(methods.heap->keys[i], key)) {
+      ZxValue fn = methods.heap->items[i];
+      if (fn.type == ZX_FUNCTION && fn.heap->builtin == ZX_HEAP_NATIVE &&
+          !fn.heap->length && fn.heap->function < r->native_count) {
+        return &r->natives[fn.heap->function];
+      }
+      break;
+    }
+  }
+  return NULL;
+}
+
+static int range_uint(ZxValue value) {
+  return value.type == ZX_NUMBER && value.number >= 0 && value.number <= UINT32_MAX &&
+         (uint32_t)value.number == value.number;
+}
+
+/* Each parameter describes op((i + offset) % modulus, operand). A zero
+ * modulus leaves the input alone. Prove all integer intermediates fit before
+ * passing the span to a provider, including on 32-bit targets. */
+static int range_series(ZxSeries *out, const ZxValue *v, uint32_t start, uint32_t end) {
+  if (!range_uint(v[0]) || v[0].number < ZX_SERIES_CONSTANT ||
+      v[0].number > ZX_SERIES_DIVIDE || !range_uint(v[1]) ||
+      v[1].number > UINT32_MAX - end || !range_uint(v[2]) || v[3].type != ZX_NUMBER ||
+      !isfinite(v[3].number) || (v[0].number == ZX_SERIES_DIVIDE && v[3].number == 0)) {
+    return 0;
+  }
+  *out = (ZxSeries){start + (uint32_t)v[1].number, 1, (uint32_t)v[2].number,
+                    (unsigned)v[0].number, v[3].number};
+  return isfinite(zx_series_at(*out, 0)) && isfinite(zx_series_at(*out, end - start));
+}
+
+/* receiver, method, optional reader, reader arity, start, last, seed,
+ * result width, then four numbers per argument. Return void on a miss.
+ * Writes are always submitted as one transaction. Pure reads may be split
+ * because no result is visible until the entire reduction succeeds. */
+LOVE_NATIVE_VALUES(love_method_range) {
+  enum { BLOCK = 256 };
+
+  if (n < 12 || n > 40 || (n - 8) % 4 || !range_uint(args[3]) ||
+      args[3].number > (n - 8) / 4 || !range_uint(args[4]) || !range_uint(args[5]) ||
+      args[5].number < args[4].number ||
+      args[5].number - args[4].number >= UINT32_MAX || args[6].type != ZX_NUMBER ||
+      !range_uint(args[7]) || args[7].number > 2) {
+    return zx_void();
+  }
+  const ZxNativeEntry *method = range_method(r, args[0], args[1]);
+  if (!method || !method->batch) {
+    return zx_void();
+  }
+  uint32_t first = args[4].number, last = args[5].number, count = last - first + 1;
+  double results[BLOCK][2];
+  ZxNumberBatch batch = {.runtime = r,
+                         .receiver = args[0],
+                         .argc = (n - 8) / 4,
+                         .width = args[7].number,
+                         .results = results};
+  if (args[2].type != ZX_VOID) {
+    const ZxNativeEntry *reader = range_method(r, args[0], args[2]);
+    if (!reader || !method->writes || !batch.width || count > BLOCK) {
+      return zx_void();
+    }
+    batch.reader = reader->function;
+    batch.reader_argc = args[3].number;
+  } else if (method->writes != (batch.width == 0)) {
+    return zx_void();
+  }
+  for (unsigned i = 0; i < batch.argc; i++) {
+    if (!range_series(&batch.args[i], args + 8 + i * 4, first, last)) {
+      return zx_void();
+    }
+  }
+  double sum = args[6].number;
+  while (batch.offset < count) {
+    batch.count = count - batch.offset;
+    if (!method->writes && batch.count > BLOCK) {
+      batch.count = BLOCK;
+    }
+    if (!method->batch(&batch)) {
+      return zx_void();
+    }
+    for (unsigned i = 0; batch.width && i < batch.count; i++) {
+      sum += results[i][0];
+      if (batch.width == 2) {
+        sum += results[i][1];
+      }
+    }
+    batch.offset += batch.count;
+  }
+  return zx_number(sum);
+}
+
+LOVE_NATIVE_VALUES(love_channel_map) {
+  if (n != 14) {
+    return zx_boolean(0);
+  }
+  const ZxNativeEntry *method = range_method(r, args[0], args[1]);
+  return zx_boolean(method && love_map_channels(method->function, args[0], args + 2));
+}

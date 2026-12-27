@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "range.h"
+
 ZxValue love_text(ZxRuntime *r, const char *text) {
   return zx_byte_string(r, text, strlen(text));
 }
@@ -455,6 +457,8 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   love_browser_register(r);
 #endif
   zx_register_native(r, "love.open", love_open);
+  zx_register_native(r, "love.methodRange", love_method_range);
+  zx_register_native(r, "love.channelMap", love_channel_map);
   zx_register_native(r, "love.run", love_run_native);
   zx_register_native(r, "love.getVersion", love_get_version);
   zx_register_native(r, "love.isVersionCompatible", version_compatible);

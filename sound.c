@@ -363,7 +363,8 @@ static unsigned char *sample_span(const ZxNumberBatch *batch, Sound *sound) {
     return NULL;
   }
   size_t start = index.start + batch->offset;
-  if (start + batch->count > sound->format.frames * sound->format.channels) {
+  if ((uint64_t)start + batch->count >
+      (uint64_t)sound->format.frames * sound->format.channels) {
     return NULL;
   }
   return sound->samples + start * (sound->format.bits / 8);

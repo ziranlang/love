@@ -73,6 +73,7 @@ void love_register_data_batches(ZxRuntime *);
 void love_register_event_batches(ZxRuntime *);
 void love_register_math_batches(ZxRuntime *);
 void love_register_image_batches(ZxRuntime *);
+int love_map_channels(ZxNative, ZxValue, const ZxValue *);
 void love_register_sound_batches(ZxRuntime *);
 void love_register_functions(ZxRuntime *, const LoveFunction *functions);
 extern const LoveFunction love_graphics_functions[], love_shape_functions[],

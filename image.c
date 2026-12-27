@@ -786,7 +786,7 @@ static int set_pixel_row(const ZxNumberBatch *batch) {
        (batch->reader != image_data_get_pixel || batch->reader_argc != 2)) ||
       args[0].operation != ZX_SERIES_LINEAR || args[0].step != 1 || args[0].modulus ||
       args[1].operation != ZX_SERIES_CONSTANT || args[1].operand < 0 ||
-      args[1].operand >= image->height) {
+      args[1].operand >= image->height || args[1].operand != floor(args[1].operand)) {
     return 0;
   }
   uint32_t x = args[0].start + batch->offset;
@@ -818,4 +818,64 @@ static int set_pixel_row(const ZxNumberBatch *batch) {
 
 void love_register_image_batches(ZxRuntime *r) {
   zx_register_batch_method(r, image_data_set_pixel, set_pixel_row, 1);
+}
+
+/* Only pure component expressions reach this entry. Validate and compute all
+ * four tables before the first store, then read every input before overwriting
+ * any of them (channel permutations and repeated inputs are legal). */
+int love_map_channels(ZxNative method, ZxValue receiver, const ZxValue *args) {
+  LoveImageData *image = zx_userdata_data(receiver, &love_image_data_class);
+  if (!image || method != image_data_map_pixel) {
+    return 0;
+  }
+  unsigned char table[4][256];
+  unsigned source[4];
+  for (unsigned c = 0; c < 4; c++) {
+    const ZxValue *p = args + 3 * c;
+    if (p[0].type != ZX_NUMBER || !(p[0].number >= 2 && p[0].number <= 5) ||
+        floor(p[0].number) != p[0].number || p[1].type != ZX_NUMBER ||
+        !(p[1].number >= ZX_SERIES_LINEAR && p[1].number <= ZX_SERIES_DIVIDE) ||
+        floor(p[1].number) != p[1].number || p[2].type != ZX_NUMBER ||
+        !isfinite(p[2].number)) {
+      return 0;
+    }
+    source[c] = (unsigned)p[0].number - 2;
+    double k = p[2].number;
+    for (unsigned i = 0; i < 256; i++) {
+      double v = i / 255.0;
+      switch ((unsigned)p[1].number) {
+      case ZX_SERIES_LINEAR:
+        break;
+      case ZX_SERIES_ADD:
+        v += k;
+        break;
+      case ZX_SERIES_SUBTRACT:
+        v -= k;
+        break;
+      case ZX_SERIES_REVERSE:
+        v = k - v;
+        break;
+      case ZX_SERIES_MULTIPLY:
+        v *= k;
+        break;
+      case ZX_SERIES_DIVIDE:
+        if (k == 0) {
+          return 0;
+        }
+        v /= k;
+        break;
+      default:
+        return 0;
+      }
+      table[c][i] = byte_of(v);
+    }
+  }
+  size_t count = (size_t)image->width * image->height;
+  unsigned char *p = image->pixels;
+  for (size_t i = 0; i < count; i++, p += 4) {
+    unsigned char mapped[] = {table[0][p[source[0]]], table[1][p[source[1]]],
+                              table[2][p[source[2]]], table[3][p[source[3]]]};
+    memcpy(p, mapped, 4);
+  }
+  return 1;
 }
