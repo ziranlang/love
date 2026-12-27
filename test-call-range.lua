@@ -206,6 +206,15 @@ end
 local function checkTables()
     local expected = string.rep('\255\0AA', 10)
     assert(order({}) == 0 and fragments({}) == expected)
+    local repeated = {}
+    for i = 1, 192 do repeated[i] = i % 3 == 1 and '\255\0' or 'A' end
+    assert(table.concat(repeated) == string.rep('\255\0AA', 64))
+    repeated[192] = 'B'
+    assert(table.concat(repeated) == string.rep('\255\0AA', 63) .. '\255\0AB')
+    repeated[192] = false
+    assert(not pcall(table.concat, repeated))
+    for i = 1, 192 do repeated[i] = '' end
+    assert(table.concat(repeated) == '')
     local signed = {}
     for i = 1, 5 do signed[i] = ((i - 3) % 4) * 2 end
     assert(signed[1] == 4 and signed[2] == 6 and signed[3] == 0 and signed[5] == 4)
@@ -229,6 +238,13 @@ local function checkTables()
 end
 
 local function checkBinary()
+    local digest = data.hash('sha256', 'abc')
+    assert(data.encode('string', 'hex', digest) ==
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+    assert(data.hash('string', 'sha256', 'abc') == digest)
+    assert(data.hash('data', 'sha256', 'abc'):getString() == digest)
+    assert(not pcall(data.hash, 'not-a-hash', 'abc'))
+    assert(not pcall(data.encode, false, 'hex', digest))
     local fs = love.filesystem
     fs.setIdentity('love-byte-call-test')
     local filename = 'round-trip.bin'

@@ -34,6 +34,15 @@ static const char *const formats[] = {"deflate", "zlib", "gzip", "lz4", NULL};
 
 static int option(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
                   const char *const *names) {
+  /* The declared names are ASCII. Compare Lua strings in place before
+   * running the general coercion and invalid-option diagnostics. */
+  if (index < n && args[index].type == ZX_STRING) {
+    for (int i = 0; names[i]; i++) {
+      if (zlua_named(args[index], names[i])) {
+        return i;
+      }
+    }
+  }
   char *name = love_string(r, args, n, index, NULL, "data");
   int i = 0;
   while (names[i] && strcmp(names[i], name)) {
@@ -273,7 +282,10 @@ LOVE_NATIVE(hash) {
   uint8_t digest[64];
   zx_crypto_digest(alg, &(ZxCryptoBytes){p, size}, 1, digest);
   free(own);
-  return data_result(r, object, copy_range(digest, len), len, -1, zx_void());
+  if (!object) {
+    return zx_byte_string(r, (const char *)digest, len);
+  }
+  return data_result(r, 1, copy_range(digest, len), len, -1, zx_void());
 }
 
 static ZxValue convert(ZxRuntime *r, const ZxValue *args, size_t n, int decode) {
