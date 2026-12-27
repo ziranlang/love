@@ -459,6 +459,7 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   zx_register_native(r, "love.open", love_open);
   zx_register_native(r, "love.methodRange", love_method_range);
   zx_register_native(r, "love.channelMap", love_channel_map);
+  zx_register_native(r, "love.checkRange", love_check_range);
   zx_register_native(r, "love.run", love_run_native);
   zx_register_native(r, "love.getVersion", love_get_version);
   zx_register_native(r, "love.isVersionCompatible", version_compatible);

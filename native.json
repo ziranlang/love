@@ -7,6 +7,7 @@
     "run": "love.run",
     "methodRange": "love.methodRange",
     "channelMap": "love.channelMap",
+    "checkRange": "love.checkRange",
     "requires": {
       "base": ["globals", "rawset", "tostring", "tonumber"],
       "lua": ["concat", "index", "chunk_new"]

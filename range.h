@@ -112,3 +112,59 @@ LOVE_NATIVE_VALUES(love_channel_map) {
   const ZxNativeEntry *method = range_method(r, args[0], args[1]);
   return zx_boolean(method && love_map_channels(method->function, args[0], args + 2));
 }
+
+/* A numeric tolerance check can only consume pure reads. Failures return
+ * control to the full loop so the first mismatch observes its exact index. */
+LOVE_NATIVE_VALUES(love_check_range) {
+  if (n < 13 || n > 41 || (n - 9) % 4 || !range_uint(args[2]) || !range_uint(args[3]) ||
+      args[3].number < args[2].number ||
+      args[3].number - args[2].number >= UINT32_MAX || args[4].type != ZX_NUMBER) {
+    return zx_boolean(0);
+  }
+  const ZxNativeEntry *method = range_method(r, args[0], args[1]);
+  if (!method || !method->batch || method->writes) {
+    return zx_boolean(0);
+  }
+  uint32_t first = args[2].number, last = args[3].number, count = last - first + 1;
+  ZxSeries expected;
+  if (!range_series(&expected, args + 5, first, last)) {
+    return zx_boolean(0);
+  }
+
+  enum { BLOCK = 256 };
+
+  double results[BLOCK][2];
+  ZxNumberBatch batch = {.runtime = r,
+                         .receiver = args[0],
+                         .argc = (n - 9) / 4,
+                         .width = 1,
+                         .results = results};
+  for (unsigned i = 0; i < batch.argc; i++) {
+    if (!range_series(&batch.args[i], args + 9 + i * 4, first, last)) {
+      return zx_boolean(0);
+    }
+  }
+  double reference[BLOCK];
+  unsigned period = zx_series_period(expected);
+  unsigned span = period && period <= BLOCK && BLOCK % period == 0 ? period : 0;
+  for (unsigned i = 0; i < span && i < count; i++) {
+    reference[i] = zx_series_at(expected, i);
+  }
+  while (batch.offset < count) {
+    batch.count = count - batch.offset < BLOCK ? count - batch.offset : BLOCK;
+    if (!method->batch(&batch)) {
+      return zx_boolean(0);
+    }
+    for (unsigned i = 0, j = 0; i < batch.count; i++) {
+      double value = span ? reference[j] : zx_series_at(expected, batch.offset + i);
+      if (fabs(results[i][0] - value) > args[4].number) {
+        return zx_boolean(0);
+      }
+      if (++j == span) {
+        j = 0;
+      }
+    }
+    batch.offset += batch.count;
+  }
+  return zx_boolean(1);
+}

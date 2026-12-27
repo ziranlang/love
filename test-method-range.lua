@@ -13,6 +13,13 @@ local function samples(pcm, last)
     for i = 0, last do pcm:setSample(i, (i % 3) - 1) end
 end
 
+local function mismatch(pcm)
+    for i = 0, 262 do
+        if math.abs(pcm:getSample(i) - ((i % 3) - 1)) > 0.00004 then return i end
+    end
+    return -1
+end
+
 local function recolor(image)
     image:mapPixel(function(x, y, r, g, b, a) return b, 1 - g, r, a end)
 end
@@ -30,6 +37,18 @@ function love.load()
     local pcm = love.sound.newSoundData(263, 22050, 16, 1)
     samples(pcm, 262)
     for i = 0, 262 do assert(pcm:getSample(i) == (i % 3) - 1) end
+    assert(mismatch(pcm) == -1)
+    pcm:setSample(258, 0)
+    assert(mismatch(pcm) == 258)
+    pcm:setSample(258, -1)
+    local abs = math.abs
+    local checked = 0
+    math.abs = function(x)
+        checked = checked + 1
+        return abs(x)
+    end
+    assert(mismatch(pcm) == -1 and checked == 263)
+    math.abs = abs
     pcm:setSample(0, 0)
     assert(not pcall(samples, pcm, 263))
     assert(pcm:getSample(0) == -1)
