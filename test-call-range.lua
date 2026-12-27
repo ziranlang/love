@@ -141,7 +141,30 @@ local function checkTables()
     assert(table.concat(mixed) == '1x3')
 end
 
+local function checkBinary()
+    local fs = love.filesystem
+    fs.setIdentity('love-byte-call-test')
+    local filename = 'round-trip.bin'
+    local encode = data.encode
+    local function indirect(...) return encode(...) end
+    for _, pixel in ipairs({string.char(0, 195, 169, 10), string.char(255, 0, 128, 1),
+                          string.char(239, 191, 189, 0)}) do
+        local bytes = string.rep(pixel, 2048)
+        local encoded = indirect('string', 'base64', bytes)
+        assert(data.decode('string', 'base64', encoded) == bytes)
+        local packed = data.compress('string', 'lz4', bytes)
+        assert(data.decompress('string', 'lz4', packed) == bytes)
+        local image = love.image.newImageData(64, 32, 'rgba8', bytes)
+        assert(image:getString() == bytes)
+        assert(love.image.newImageData(image:encode('png')):getString() == bytes)
+        assert(fs.write(filename, bytes, 5) and fs.append(filename, pixel))
+        assert(fs.read(filename) == bytes:sub(1, 5) .. pixel)
+        assert(fs.remove(filename))
+    end
+end
+
 function love.load()
+    checkBinary()
     checkTables()
     checkRecords()
     checkQueue()

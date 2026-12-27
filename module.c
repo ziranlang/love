@@ -298,6 +298,16 @@ static ZxValue module_table(ZxRuntime *r, ZxValue love, const char *module) {
   return table;
 }
 
+/* These interfaces consume explicit byte lengths. Their closures can read
+ * Lua strings directly without decoding binary data as UTF-8 first. */
+static int accepts_bytes(const LoveFunction *f) {
+  return !strcmp(f->module, "data") ||
+         (!strcmp(f->module, "image") && !strcmp(f->name, "newImageData")) ||
+         (!strcmp(f->module, "filesystem") &&
+          (!strcmp(f->name, "write") || !strcmp(f->name, "append") ||
+           !strcmp(f->name, "newFileData")));
+}
+
 /* love.open builds the `love` table once and stores it in the globals. */
 LOVE_NATIVE(love_open) {
   (void)self;
@@ -305,12 +315,18 @@ LOVE_NATIVE(love_open) {
   if (!zlua_is_table(love)) {
     love = zlua_table(r, 0, 32);
     love_set_registry(r, "love", love);
-    ZxRoots roots = {r->roots, &love, 1};
+    ZxValue live[] = {love, zx_void(), zx_void()};
+    ZxRoots roots = {r->roots, live, 3};
     r->roots = &roots;
+    live[1] = n > 1 ? args[1] : zlua_export(r, "lua", "accept_bytes");
     for (int group = 0; all_functions[group]; group++) {
       for (const LoveFunction *f = all_functions[group]; f->name; f++) {
+        live[2] = zx_native_closure(r, f->function, NULL, 0);
         zlua_table_set(r, module_table(r, love, f->module), love_text(r, f->name),
-                       zx_native_closure(r, f->function, NULL, 0));
+                       live[2]);
+        if (accepts_bytes(f)) {
+          zx_call(r, live[1], live + 2, 1);
+        }
       }
     }
     love_install_callbacks(r, love);

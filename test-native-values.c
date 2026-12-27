@@ -26,6 +26,7 @@ static zx_value missing(zx_value table, zx_value key) {
 
 static void zx_module_init(void) {
   zxv_export("semantics", zx_import("../lua/lua.c", "call"));
+  zxv_export("accept_bytes", zx_import("../lua/lua.c", "accept_bytes"));
   zxv_export("base", zx_import("../lua/base.c", "globals"));
   zxv_export("echo", zxv_callback(echo));
   zxv_export("results", zxv_bind(results, undefined()));

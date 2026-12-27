@@ -4,6 +4,31 @@
 #include "../lua/dense.h"
 #include <assert.h>
 
+LOVE_NATIVE_VALUES(received_bytes) {
+  assert(n == 1 && args[0].type == ZX_STRING);
+  return zx_boolean(zx_byte_view(r, args[0]) != NULL);
+}
+
+static void check_byte_arguments(ZxRuntime *r) {
+  ZxValue live[4] = {0};
+  ZxRoots roots = {r->roots, live, 4};
+  r->roots = &roots;
+  live[0] = zx_native_closure(r, received_bytes, NULL, 0);
+  live[1] = zx_native_closure(r, received_bytes, NULL, 0);
+  live[2] = zx_byte_string(r, "\0\xc3\xa9", 3);
+  live[3] = zx_byte_string(r, "\0\xff", 2);
+  /* Ordinary foreign calls see decoded text, except for invalid UTF-8. */
+  assert(!zx_truth(zlua_call(r, 0, live[0], live + 2, 1)));
+  assert(zx_truth(zlua_call(r, 0, live[0], live + 3, 1)));
+  zlua_entry(r, "lua", "accept_bytes", live, 1);
+  zx_collect(r);
+  assert(zx_truth(zlua_call(r, 0, live[0], live + 2, 1)));
+  assert(zx_truth(zlua_call(r, 0, live[0], live + 3, 1)));
+  /* A different closure backed by the same C routine still expects text. */
+  assert(!zx_truth(zlua_call(r, 0, live[1], live + 2, 1)));
+  r->roots = roots.parent;
+}
+
 static ZxValue fixture(ZxRuntime *r, const char *name) {
   char *id = zx_to_utf8(r, r->program.strings[r->program.modules[r->program.root].id]);
   ZxValue result = zx_export(r, id, name);
@@ -26,6 +51,7 @@ int main(int argc, char **argv) {
   assert(zx_protected_load(r, bytes, (size_t)size, message, sizeof message));
   free(bytes);
   zx_initialize(r);
+  check_byte_arguments(r);
   ZxValue live[10] = {0};
   ZxRoots roots = {r->roots, live, 10};
   r->roots = &roots;

@@ -16,7 +16,7 @@
     "denseTable": "love.denseTable",
     "requires": {
       "base": ["globals", "rawset", "tostring", "tonumber"],
-      "lua": ["concat", "index", "chunk_new"]
+      "lua": ["concat", "index", "chunk_new", "accept_bytes"]
     },
     "loaders": ["filesystem.load", "newThread"]
   },

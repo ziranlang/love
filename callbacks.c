@@ -17,7 +17,8 @@ static zx_value write_callback(zx_value name, zx_value args) {
 
 static zx_value open_callbacks(void) {
   zx_value globals = zxv_call0(zx_import("ziran/lua/base.c", "globals"));
-  zx_value table = zxv_call1(zxv_native("love.open"), globals);
+  zx_value table = zxv_call2(zxv_native("love.open"), globals,
+                             zx_import("ziran/lua/lua.c", "accept_bytes"));
   if (!zxv_same(table, opened)) {
     static const char *const names[] = {
         "load",      "update",       "draw",          "keypressed", "keyreleased",

@@ -148,12 +148,18 @@ LOVE_NATIVE(read_file) {
   return read_result(r, data, name, bytes, length);
 }
 
-/* FileData lends its storage. A converted string belongs to the caller. */
+/* FileData and Lua byte strings lend their storage for the synchronous write. */
 static const unsigned char *write_bytes(ZxRuntime *r, const ZxValue *args, size_t n,
                                         size_t *length, char **owned,
                                         const char *function) {
   double limit = love_optional(r, args, n, 2, -1, function);
-  const uint8_t *data = love_data_bytes(love_argument(args, n, 1), length);
+  ZxValue source = love_argument(args, n, 1);
+  const uint8_t *data = (const uint8_t *)zx_byte_view(r, source);
+  if (data) {
+    *length = source.heap->length;
+  } else {
+    data = love_data_bytes(source, length);
+  }
   *owned = NULL;
   if (!data) {
     *owned = love_string(r, args, n, 1, length, function);
