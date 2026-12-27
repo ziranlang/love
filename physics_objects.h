@@ -22,7 +22,8 @@ struct World {
   Handle h;
   Links bodies, joints, contacts;
   ZpProxy *proxies;
-  size_t capacity;
+  size_t capacity, proxy_count, exposed_circles;
+  int proxies_valid;
   ZpVec gravity;
   int sleep, locked;
   ZxValue callback[5];
@@ -31,6 +32,8 @@ struct World {
 typedef struct {
   Handle h;
   ZpBody state;
+  ZpPose proxy_pose;
+  int proxy_active;
   Links fixtures;
   struct Joint *blocked;
 } Body;
@@ -42,7 +45,7 @@ typedef struct {
   ZpShape *geometry; /* Owned and kept live by shape, including after release(). */
   struct Contact *previous;
   double density, friction, restitution;
-  int sensor, group;
+  int sensor, group, exposed_circle;
   unsigned category, mask;
 } Fixture;
 

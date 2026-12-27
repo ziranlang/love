@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 - Whole-image pastes share pixels until edited and full-width rows copy together.
-- Physics fixtures keep direct access to their shapes during simulation.
+- Physics reuses unchanged collision bounds and keeps contacts stable when other bodies leave.
 - Lua games pass binary strings directly to data, image and file operations.
 - The next Lua compiler can batch table operations, record loops, scrolling sprites, sample and pixel loops, transforms, color callbacks, drawing, event pushes, polls and packet checks.
 - Android keyboard events now report single letters and digits correctly.

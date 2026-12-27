@@ -79,7 +79,15 @@ void *make_handle(ZxRuntime *r, size_t size, const ZxClass *cls,
 void detach(Links *list, Handle *h) {
   for (size_t i = 0; i < list->count; i++) {
     if (list->items[i] == h) {
-      list->items[i] = list->items[--list->count];
+      list->count--;
+      /* The sweep orders contacts by body index. Keep surviving pairs in
+       * order to avoid a false end/begin when an unrelated body leaves. */
+      if (h->world && list == &h->world->bodies) {
+        memmove(list->items + i, list->items + i + 1,
+                (list->count - i) * sizeof *list->items);
+      } else {
+        list->items[i] = list->items[list->count];
+      }
       break;
     }
   }
@@ -189,6 +197,7 @@ LOVE_NATIVE(new_body) {
                  : option_index(r, args, n, 3, types);
   Body *b = make_handle(r, sizeof *b, &body_class, body_methods, w, &w->bodies);
   b->state = zp_body(type, p);
+  w->proxies_valid = 0;
   return b->h.value;
 }
 
@@ -225,6 +234,7 @@ LOVE_NATIVE(new_fixture) {
   r->roots = &roots;
   Fixture *f =
       make_handle(r, sizeof *f, &fixture_class, fixture_methods, w, &b->fixtures);
+  w->proxies_valid = 0;
   f->shape = copy;
   f->geometry = love_shape(copy);
   f->body = b;
@@ -239,6 +249,8 @@ LOVE_NATIVE(new_fixture) {
 
 static void destroy_fixture(Fixture *f) {
   World *w = f->h.world;
+  w->proxies_valid = 0;
+  w->exposed_circles -= f->exposed_circle;
   for (size_t i = w->contacts.count; i--;) {
     Contact *c = (Contact *)w->contacts.items[i];
     if (c->a == f || c->b == f) {
@@ -264,6 +276,7 @@ static void destroy_body(Body *b) {
       i++;
     }
   }
+  w->proxies_valid = 0;
   detach(&w->bodies, &b->h);
 }
 
@@ -680,7 +693,14 @@ LOVE_NATIVE(f_body) {
 }
 
 LOVE_NATIVE(f_shape) {
-  return FIXTURE()->shape;
+  Fixture *f = FIXTURE();
+  /* getShape exposes the fixture's own copy. A retained circle can change
+   * its radius or center without going through the world. */
+  if (f->geometry->kind == ZP_CIRCLE && !f->exposed_circle) {
+    f->exposed_circle = 1;
+    f->h.world->exposed_circles++;
+  }
+  return f->shape;
 }
 
 LOVE_NATIVE(f_mass) {
@@ -990,23 +1010,13 @@ static void collide(void *context, const ZpProxy *first, const ZpProxy *second) 
   }
 }
 
-static void step(ZxRuntime *r, World *w, double dt) {
-  for (size_t i = 0; i < w->bodies.count; i++) {
-    Body *body = (Body *)w->bodies.items[i];
-    body->blocked = NULL;
-    zp_integrate(&body->state, w->gravity, dt, w->sleep);
-  }
-  for (size_t i = 0; i < w->joints.count; i++) {
-    Joint *j = (Joint *)w->joints.items[i];
-    if (!j->state.collide) {
-      j->next_blocked = j->a->blocked;
-      j->a->blocked = j;
-    }
-    zp_solve(&j->state, dt);
-  }
+static void rebuild_proxies(World *w) {
+  w->proxies_valid = 0;
   size_t count = 0;
   for (size_t i = 0; i < w->bodies.count; i++) {
     Body *b = (Body *)w->bodies.items[i];
+    b->proxy_pose = b->state.pose;
+    b->proxy_active = b->state.active;
     if (!b->state.active) {
       continue;
     }
@@ -1027,6 +1037,38 @@ static void step(ZxRuntime *r, World *w, double dt) {
       }
     }
   }
+  w->proxy_count = count;
+  w->proxies_valid = 1;
+}
+
+static void step(ZxRuntime *r, World *w, double dt) {
+  int reuse = w->proxies_valid && !w->exposed_circles && !w->joints.count;
+  for (size_t i = 0; i < w->bodies.count; i++) {
+    Body *body = (Body *)w->bodies.items[i];
+    body->blocked = NULL;
+    zp_integrate(&body->state, w->gravity, dt, w->sleep);
+    if (reuse && (body->state.active != body->proxy_active ||
+                  memcmp(&body->state.pose, &body->proxy_pose, sizeof(ZpPose)))) {
+      reuse = 0;
+    }
+  }
+  for (size_t i = 0; i < w->joints.count; i++) {
+    Joint *j = (Joint *)w->joints.items[i];
+    if (!j->state.collide) {
+      j->next_blocked = j->a->blocked;
+      j->a->blocked = j;
+    }
+    zp_solve(&j->state, dt);
+  }
+  /* The sweep sorts in place. Keep that order and the bounds while the
+   * geometry is unchanged. Filters, callbacks and contacts still run. */
+  if (reuse) {
+    for (size_t i = 0; i < w->proxy_count; i++) {
+      ((Fixture *)w->proxies[i].data)->previous = NULL;
+    }
+  } else {
+    rebuild_proxies(w);
+  }
   for (size_t i = 0; i < w->contacts.count; i++) {
     Contact *c = (Contact *)w->contacts.items[i];
     c->touching = 0;
@@ -1036,7 +1078,7 @@ static void step(ZxRuntime *r, World *w, double dt) {
     }
   }
   CollisionContext ctx = {r, w};
-  zp_sweep(w->proxies, count, collide, &ctx);
+  zp_sweep(w->proxies, w->proxy_count, collide, &ctx);
   for (size_t i = w->contacts.count; i--;) {
     Contact *c = (Contact *)w->contacts.items[i];
     if (!c->touching) {
