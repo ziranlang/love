@@ -260,7 +260,10 @@ LOVE_NATIVE(new_cursor) {
     zx_error("Could not allocate cursor image");
   }
   memcpy(pixels, data->pixels, size);
-  *cursor = (ImageCursor){.data = {data->width, data->height, pixels}, .x = x, .y = y};
+  *cursor = (ImageCursor){
+      .data = {.width = data->width, .height = data->height, .pixels = pixels},
+      .x = x,
+      .y = y};
   return love_object(r, &image_cursor, cursor, "love.cursor.methods", cursor_methods);
 }
 

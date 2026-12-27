@@ -303,7 +303,11 @@ int love_image_integer(ZxRuntime *r, const ZxValue *args, size_t n, size_t index
 typedef struct {
   int width, height;
   unsigned char *pixels;
+  size_t *owners;
+  int pinned;
 } LoveImageData;
+
+void love_image_pin(LoveImageData *image);
 
 const unsigned char *love_sound_bytes(ZxValue, size_t *);
 const unsigned char *love_glyph_bytes(ZxValue, size_t *);

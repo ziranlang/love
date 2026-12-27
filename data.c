@@ -168,9 +168,18 @@ LOVE_NATIVE(new_bytes) {
   return data_result(r, 1, out, length, -1, zx_void());
 }
 
+/* Views and raw pointers outlive this call, unlike transient byte reads. */
+static const uint8_t *stable_bytes(ZxValue value, size_t *size) {
+  LoveImageData *image = zx_userdata_data(value, &love_image_data_class);
+  if (image) {
+    love_image_pin(image);
+  }
+  return love_data_bytes(value, size);
+}
+
 LOVE_NATIVE(new_view) {
   size_t size;
-  const uint8_t *p = love_data_bytes(love_argument(args, n, 0), &size);
+  const uint8_t *p = stable_bytes(love_argument(args, n, 0), &size);
   size_t start = count_arg(r, args, n, 1, 0), length = count_arg(r, args, n, 2, 0);
   if (!p || !length || start > size || length > size - start) {
     zx_error("Invalid data view range");
@@ -223,7 +232,7 @@ LOVE_NATIVE(get_format) {
 
 LOVE_NATIVE(pointer) {
   size_t size;
-  const uint8_t *p = love_data_bytes(love_argument(args, n, 0), &size);
+  const uint8_t *p = stable_bytes(love_argument(args, n, 0), &size);
   if (!p) {
     zx_error("Expected Data");
   }

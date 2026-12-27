@@ -43,9 +43,38 @@ static void image_finalize(void *data) {
   free(image);
 }
 
+/* A full paste can share the allocation until either image changes. An
+ * unshared image needs no counter. Published addresses must stay stable. */
+static void release_pixels(LoveImageData *image) {
+  if (!image->owners || --*image->owners == 0) {
+    free(image->pixels);
+    free(image->owners);
+  }
+}
+
+static unsigned char *writable_pixels(LoveImageData *image) {
+  if (image->owners && *image->owners > 1) {
+    size_t size = (size_t)image->width * image->height * 4;
+    unsigned char *copy = malloc(size);
+    if (!copy) {
+      zx_error("out of memory");
+    }
+    memcpy(copy, image->pixels, size);
+    --*image->owners;
+    image->owners = NULL;
+    image->pixels = copy;
+  }
+  return image->pixels;
+}
+
+void love_image_pin(LoveImageData *image) {
+  writable_pixels(image);
+  image->pinned = 1;
+}
+
 static void image_data_finalize(void *data) {
   LoveImageData *image = data;
-  free(image->pixels);
+  release_pixels(image);
   free(image);
 }
 
@@ -527,6 +556,7 @@ static int image_optional_integer(ZxRuntime *r, const ZxValue *args, size_t n,
 LOVE_NATIVE(image_data_set_pixel) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "setPixel");
+  writable_pixels(data);
   unsigned char *p = pixel(r, data, args, n, "setPixel");
   p[0] = byte_of(love_number(r, args, n, 3, "setPixel"));
   p[1] = byte_of(love_number(r, args, n, 4, "setPixel"));
@@ -595,8 +625,8 @@ LOVE_NATIVE(image_data_map_pixel) {
   }
   for (int row = y; row < y + height; row++) {
     for (int column = x; column < x + width; column++) {
-      unsigned char *p =
-          data->pixels + ((size_t)row * (size_t)data->width + (size_t)column) * 4;
+      size_t offset = ((size_t)row * data->width + column) * 4;
+      const unsigned char *p = data->pixels + offset;
       ZxValue inputs[] = {zx_number(column),       zx_number(row),
                           zx_number(p[0] / 255.0), zx_number(p[1] / 255.0),
                           zx_number(p[2] / 255.0), zx_number(p[3] / 255.0)};
@@ -611,15 +641,15 @@ LOVE_NATIVE(image_data_map_pixel) {
             byte_of(i == 3 ? love_optional(r, channels, 4, 3, 1, "mapPixel")
                            : love_number(r, channels, 4, (size_t)i, "mapPixel"));
       }
-      memcpy(p, converted, 4);
+      /* A callback can paste another image into this one. */
+      memcpy(writable_pixels(data) + offset, converted, 4);
     }
   }
   return love_nothing(r);
 }
 
-static void paste_region(LoveImageData *dst, const LoveImageData *src, int64_t dx,
-                         int64_t dy, int64_t sx, int64_t sy, int64_t width,
-                         int64_t height) {
+static void paste_region(LoveImageData *dst, LoveImageData *src, int64_t dx, int64_t dy,
+                         int64_t sx, int64_t sy, int64_t width, int64_t height) {
   /* Clip corresponding source/destination coordinates without changing their
      offset. No pixels outside either image participate in the copy. */
   int64_t left = 0, top = 0, right = width, bottom = height;
@@ -650,10 +680,30 @@ static void paste_region(LoveImageData *dst, const LoveImageData *src, int64_t d
   if (left >= right || top >= bottom) {
     return;
   }
+  int full_width = right - left == dst->width && dst->width == src->width;
+  if (full_width && bottom - top == dst->height && dst->height == src->height &&
+      !src->pinned && !dst->pinned) {
+    if (dst->pixels == src->pixels) {
+      return;
+    }
+    if (!src->owners) {
+      src->owners = malloc(sizeof *src->owners);
+      if (!src->owners) {
+        zx_error("out of memory");
+      }
+      *src->owners = 1;
+    }
+    ++*src->owners;
+    release_pixels(dst);
+    dst->owners = src->owners;
+    dst->pixels = src->pixels;
+    return;
+  }
+  writable_pixels(dst);
   size_t bytes = (size_t)(right - left) * 4;
   /* With no row padding between clipped spans, the entire transfer is one
    * range. memmove also preserves the source of overlapping self-pastes. */
-  if (right - left == dst->width && dst->width == src->width) {
+  if (full_width) {
     memmove(dst->pixels + (size_t)(dy + top) * bytes,
             src->pixels + (size_t)(sy + top) * bytes, (size_t)(bottom - top) * bytes);
     return;
@@ -837,7 +887,7 @@ static int set_pixel_row(const ZxNumberBatch *batch) {
     return 0;
   }
   unsigned char *pixels =
-      image->pixels + 4 * ((size_t)args[1].operand * image->width + x);
+      writable_pixels(image) + 4 * ((size_t)args[1].operand * image->width + x);
   for (unsigned c = 0; c < 4; c++) {
     unsigned period = zx_series_period(args[2 + c]);
     unsigned span = period && period < batch->count ? period : batch->count;
@@ -914,7 +964,7 @@ int love_map_channels(ZxNative method, ZxValue receiver, const ZxValue *args) {
     }
   }
   size_t count = (size_t)image->width * image->height;
-  unsigned char *p = image->pixels;
+  unsigned char *p = writable_pixels(image);
   for (size_t i = 0; i < count; i++, p += 4) {
     unsigned char mapped[] = {table[0][p[source[0]]], table[1][p[source[1]]],
                               table[2][p[source[2]]], table[3][p[source[3]]]};
