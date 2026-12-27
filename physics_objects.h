@@ -42,7 +42,7 @@ typedef struct {
   Handle h;
   Body *body;
   ZxValue shape;
-  ZpShape *geometry; /* Owned and kept live by shape, including after release(). */
+  ZpShape *geometry; /* Owned by the fixture until getShape transfers it to shape. */
   struct Contact *previous;
   double density, friction, restitution;
   int sensor, group, exposed_circle;

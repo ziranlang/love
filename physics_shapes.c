@@ -73,7 +73,7 @@ static Shape *allocate(ZpKind kind, size_t count) {
   return s;
 }
 
-static ZxValue wrap(ZxRuntime *r, Shape *s) {
+ZxValue love_wrap_shape(ZxRuntime *r, Shape *s) {
   return love_object(r, &classes[s->kind], s, classes[s->kind].name, methods[s->kind]);
 }
 
@@ -91,7 +91,7 @@ LOVE_NATIVE(new_circle) {
   Shape *s = allocate(CIRCLE, 1);
   s->points[0] = center;
   s->radius = size;
-  return wrap(r, s);
+  return love_wrap_shape(r, s);
 }
 
 LOVE_NATIVE(new_rectangle) {
@@ -108,7 +108,7 @@ LOVE_NATIVE(new_rectangle) {
                     (i < 2 ? -0.5 : 0.5) * size.y};
     s->points[i] = zp_world((ZpPose){center, angle}, corner);
   }
-  return wrap(r, s);
+  return love_wrap_shape(r, s);
 }
 
 LOVE_NATIVE(new_edge) {
@@ -117,7 +117,7 @@ LOVE_NATIVE(new_edge) {
   Shape *s = allocate(EDGE, 2);
   s->points[0] = a;
   s->points[1] = b;
-  return wrap(r, s);
+  return love_wrap_shape(r, s);
 }
 
 static double coordinate(ZxRuntime *r, const ZxValue *args, size_t n, ZxValue table,
@@ -170,7 +170,7 @@ static ZxValue vertices(ZxRuntime *r, const ZxValue *args, size_t n, ZpKind kind
       }
     }
   }
-  return wrap(r, s);
+  return love_wrap_shape(r, s);
 }
 
 LOVE_NATIVE(new_polygon) {
@@ -254,7 +254,7 @@ LOVE_NATIVE(child_edge) {
   edge->previous = i > 0 ? s->points[i - 1] : s->previous;
   edge->has_next = i + 2 < s->count || s->has_next;
   edge->next = i + 2 < s->count ? s->points[i + 2] : s->next;
-  return wrap(r, edge);
+  return love_wrap_shape(r, edge);
 }
 
 #define NEIGHBOR(field)                                                                \
@@ -279,10 +279,10 @@ ZpShape *love_shape(ZxValue value) {
   return check_shape(&value, 1);
 }
 
-ZxValue love_copy_shape(ZxRuntime *r, ZpShape *shape) {
+ZpShape *love_copy_shape(const ZpShape *shape) {
   Shape *copy = allocate(shape->kind, shape->count);
   memcpy(copy, shape, sizeof *shape + shape->count * sizeof(Point));
-  return wrap(r, copy);
+  return copy;
 }
 
 LOVE_NATIVE(test_point) {

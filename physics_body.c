@@ -146,11 +146,19 @@ static void trace_fixture(void *data, void (*mark)(ZxValue)) {
   mark(f->shape);
 }
 
+static void free_fixture(void *data) {
+  Fixture *f = data;
+  if (f->shape.type == ZX_VOID) {
+    free(f->geometry);
+  }
+  free(f);
+}
+
 const ZxClass world_class = {
     .name = "World", .trace = trace_world, .finalize = free_world};
 const ZxClass body_class = {.name = "Body", .trace = trace_body, .finalize = free_body};
 const ZxClass fixture_class = {
-    .name = "Fixture", .trace = trace_fixture, .finalize = free};
+    .name = "Fixture", .trace = trace_fixture, .finalize = free_fixture};
 
 ZxValue list_values(ZxRuntime *r, Links *list, Body *filter, int contacts) {
   ZxValue out = zlua_table(r, list->count, 0);
@@ -229,21 +237,20 @@ LOVE_NATIVE(new_fixture) {
   World *w = b->h.world;
   unlocked(w);
   double density = nonnegative(OPT(2, 1));
-  ZxValue copy = love_copy_shape(r, love_shape(love_argument(args, n, 1)));
-  ZxRoots roots = {r->roots, &copy, 1};
-  r->roots = &roots;
+  /* Snapshot coordinates immediately. Most fixtures never expose a Lua shape,
+   * so create its object only when the caller first asks for one. */
+  ZpShape *geometry = love_copy_shape(love_shape(love_argument(args, n, 1)));
   Fixture *f =
       make_handle(r, sizeof *f, &fixture_class, fixture_methods, w, &b->fixtures);
   w->proxies_valid = 0;
-  f->shape = copy;
-  f->geometry = love_shape(copy);
+  f->shape = zx_void();
+  f->geometry = geometry;
   f->body = b;
   f->density = density;
   f->friction = .2;
   f->mask = 65535;
   f->category = 1;
   reset_mass(b);
-  r->roots = roots.parent;
   return f->h.value;
 }
 
@@ -280,12 +287,28 @@ static void destroy_body(Body *b) {
   detach(&w->bodies, &b->h);
 }
 
+/* No survivors need mass, joint dependencies or index order repaired when
+ * the entire world goes away. Retained handles must still report destruction. */
+static void destroy_all(Links *list) {
+  while (list->count) {
+    Handle *h = list->items[--list->count];
+    h->dead = 1;
+    h->user = zx_void();
+  }
+}
+
 LOVE_NATIVE(world_destroy) {
   World *w = WORLD();
   unlocked(w);
-  while (w->bodies.count) {
-    destroy_body((Body *)w->bodies.items[w->bodies.count - 1]);
+  for (size_t i = 0; i < w->contacts.count; ++i) {
+    ((Contact *)w->contacts.items[i])->touching = 0;
   }
+  destroy_all(&w->contacts);
+  destroy_all(&w->joints);
+  for (size_t i = 0; i < w->bodies.count; ++i) {
+    destroy_all(&((Body *)w->bodies.items[i])->fixtures);
+  }
+  destroy_all(&w->bodies);
   w->h.dead = 1;
   return love_nothing(r);
 }
@@ -695,6 +718,9 @@ LOVE_NATIVE(f_body) {
 
 LOVE_NATIVE(f_shape) {
   Fixture *f = FIXTURE();
+  if (f->shape.type == ZX_VOID) {
+    f->shape = love_wrap_shape(r, f->geometry);
+  }
   /* getShape exposes the fixture's own copy. A retained circle can change
    * its radius or center without going through the world. */
   if (f->geometry->kind == ZP_CIRCLE && !f->exposed_circle) {
