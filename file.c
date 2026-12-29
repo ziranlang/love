@@ -234,6 +234,11 @@ static int close_file(LoveFile *file) {
   if (file->mode == 'c') {
     return 0;
   }
+#ifdef LOVE_CANNOT_WAIT
+  if (file->mode != 'r') {
+    love_save_changed();
+  }
+#endif
   int ok = drain(file);
   if (file->stream && !file->drop_stream && fclose(file->stream)) {
     ok = 0;
@@ -519,6 +524,9 @@ LOVE_NATIVE(stream_write) {
   const unsigned char *data = write_bytes(r, args, n, &length, &owned, "write");
   int ok = buffered_write(file, data, length);
   free(owned);
+#ifdef LOVE_CANNOT_WAIT
+  love_save_changed();
+#endif
   return zx_boolean(ok);
 }
 

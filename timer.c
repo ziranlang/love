@@ -81,7 +81,9 @@ LOVE_NATIVE(timer_sleep) {
   (void)self;
   double seconds = love_number(r, args, n, 0, "sleep");
   if (seconds > 0) {
-#ifdef __EMSCRIPTEN__
+#ifdef LOVE_CANNOT_WAIT
+    love_cannot_wait("love.timer.sleep");
+#elif defined(__EMSCRIPTEN__)
     emscripten_sleep((unsigned)ceil(seconds * 1000));
 #else
     struct timespec t = {(time_t)seconds, (long)((seconds - (time_t)seconds) * 1e9)};

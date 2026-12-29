@@ -111,7 +111,9 @@ static void wait_step(ZxRuntime *r) {
     return;
   }
   love_thread_step(r);
-#ifdef __EMSCRIPTEN__
+#ifdef LOVE_CANNOT_WAIT
+  love_cannot_wait("Waiting for a thread");
+#elif defined(__EMSCRIPTEN__)
   emscripten_sleep(1);
 #else
   struct timespec delay = {0, 1000000};

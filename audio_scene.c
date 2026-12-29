@@ -262,7 +262,11 @@ LOVE_NATIVE(device_start) {
   ZxValue reply = send_message(r, q);
 #ifdef __EMSCRIPTEN__
   while (zx_truth(love_field(r, reply, "pending"))) {
+#ifdef LOVE_CANNOT_WAIT
+    love_cannot_wait("Asking for the microphone");
+#else
     emscripten_sleep(16);
+#endif
     reply = send_message(r, message(r, "recordState"));
   }
 #endif

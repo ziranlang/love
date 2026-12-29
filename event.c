@@ -246,7 +246,9 @@ LOVE_NATIVE(event_wait) {
     if (!love_window_is_open()) {
       return zx_void();
     }
-#ifdef __EMSCRIPTEN__
+#ifdef LOVE_CANNOT_WAIT
+    love_cannot_wait("love.event.wait");
+#elif defined(__EMSCRIPTEN__)
     emscripten_sleep(0);
 #endif
   }

@@ -40,6 +40,7 @@ EM_JS(char *, browser_url_parameter, (const char *name), {
 EM_JS(void, browser_vibrate, (double seconds), {
   if (navigator.vibrate) navigator.vibrate(Math.max(0, seconds * 1000));
 });
+#ifndef LOVE_CANNOT_WAIT
 EM_ASYNC_JS(int, browser_power, (double *percent, double *seconds, int present,
     int charging, int charged, int discharging), {
   if (!navigator.getBattery) return 0;
@@ -54,6 +55,7 @@ EM_ASYNC_JS(int, browser_power, (double *percent, double *seconds, int present,
     return 0;
   }
 });
+#endif
 // clang-format on
 #endif
 
@@ -275,7 +277,9 @@ LOVE_NATIVE(get_power_info) {
     reading = zx_power_parse_uevent(record, length);
     free(record);
   } else {
-#ifdef __EMSCRIPTEN__
+#ifdef LOVE_CANNOT_WAIT
+    love_cannot_wait("love.system.getPowerInfo");
+#elif defined(__EMSCRIPTEN__)
     reading.flags = (unsigned)browser_power(
         &reading.percent, &reading.seconds, ZX_POWER_PRESENT, ZX_POWER_INPUT_CHARGING,
         ZX_POWER_INPUT_CHARGED, ZX_POWER_INPUT_DISCHARGING);

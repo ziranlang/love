@@ -773,6 +773,7 @@ EM_JS(int, browser_set_rgba, (const unsigned char *pixels, int width, int height
   return 1;
 });
 
+#ifndef LOVE_CANNOT_WAIT
 EM_ASYNC_JS(int, browser_message, (const char *title, const char *message,
     const char *const *buttons, int count, int enter, int escape, int kind, int attached), {
   const dialog = document.createElement('dialog');
@@ -812,6 +813,7 @@ EM_ASYNC_JS(int, browser_message, (const char *title, const char *message,
   dialog.remove();
   return result;
 });
+#endif
 // clang-format on
 
 int love_platform_display_count(void) {
@@ -912,7 +914,13 @@ int love_platform_cursor(const LoveImageData *data, int x, int y) {
 int love_platform_message(const char *title, const char *message,
                           const char *const *buttons, int count, int enter, int escape,
                           int kind, int attached) {
+#ifdef LOVE_CANNOT_WAIT
+  (void)title, (void)message, (void)buttons, (void)count;
+  (void)enter, (void)escape, (void)kind, (void)attached;
+  love_cannot_wait("love.window.showMessageBox");
+#else
   return browser_message(title, message, buttons, count, enter, escape, kind, attached);
+#endif
 }
 
 void love_window_text_input(int enabled) {
@@ -1123,6 +1131,7 @@ void love_window_pump(ZxRuntime *r) {
 
 EM_JS_DEPS(love_web_clipboard_dependencies, "$stringToNewUTF8");
 
+#ifndef LOVE_CANNOT_WAIT
 /* Clipboard promises suspend the C caller; errors remain protected ZX errors. */
 // clang-format off
 EM_ASYNC_JS(int, browser_clipboard, (int write, const char *text, char **result), {
@@ -1147,17 +1156,26 @@ static void clipboard_error(char *error) {
   free(error);
   zx_error("love: %s", message);
 }
+#endif
 
 void love_clipboard_write(char *text) {
+#ifdef LOVE_CANNOT_WAIT
+  free(text);
+  love_cannot_wait("The clipboard");
+#else
   char *error = NULL;
   int ok = browser_clipboard(1, text, &error);
   free(text);
   if (!ok) {
     clipboard_error(error);
   }
+#endif
 }
 
 char *love_clipboard_read(void) {
+#ifdef LOVE_CANNOT_WAIT
+  love_cannot_wait("The clipboard");
+#else
   char *error = NULL;
   /* Reads fail benignly on unfocused or blocked pages: return NULL the way
      native backends do, so boolean queries stay boolean. */
@@ -1166,4 +1184,5 @@ char *love_clipboard_read(void) {
     return NULL;
   }
   return error;
+#endif
 }

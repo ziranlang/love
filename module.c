@@ -519,6 +519,12 @@ LOVE_NATIVE(love_get_version) {
 
 ZxValue love_run_native(ZxRuntime *r, ZxValue self, const ZxValue *args, size_t n);
 
+#ifdef LOVE_CANNOT_WAIT
+void love_cannot_wait(const char *what) {
+  zx_error("%s has to wait, which this web build cannot do (ZIRAN_WEB_WAITS=0)", what);
+}
+#endif
+
 /* love.ui is linked into programs that import modules/love/ui.ts. */
 void love_ui_register(ZxRuntime *) __attribute__((weak));
 
@@ -526,6 +532,9 @@ void zx_love_register(ZxRuntime *r, void *platform) {
   (void)platform;
 #ifdef __EMSCRIPTEN__
   love_browser_register(r);
+#endif
+#ifdef LOVE_CANNOT_WAIT
+  love_save_load();
 #endif
   zx_register_native(r, "love.open", love_open);
   zx_register_native(r, "love.methodRange", love_method_range);

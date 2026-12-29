@@ -98,6 +98,15 @@ ZxValue love_values(ZxRuntime *, const ZxValue *values, size_t count);
 ZxValue love_nothing(ZxRuntime *);
 ZxValue love_argument(const ZxValue *args, size_t n, size_t index);
 int love_is_nil(ZxValue);
+#if defined(__EMSCRIPTEN__) && !defined(ZIRAN_WEB_HOST_SUSPENSION)
+/* A web build made with ZIRAN_WEB_WAITS=0 cannot stop inside a call. */
+#define LOVE_CANNOT_WAIT 1
+_Noreturn void love_cannot_wait(const char *what);
+void love_save_load(void);
+/* False while the browser still decodes this picture. */
+int love_image_ready(const unsigned char *bytes, size_t length);
+void love_save_changed(void);
+#endif
 double love_number(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,
                    const char *function);
 double love_optional(ZxRuntime *r, const ZxValue *args, size_t n, size_t index,

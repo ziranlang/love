@@ -475,6 +475,11 @@ static Picture *picture(const AppImage *source) {
       return p->failed ? NULL : p;
     }
   }
+#ifdef LOVE_CANNOT_WAIT
+  if (!love_image_ready(image.bytes, image.length)) {
+    return NULL;
+  }
+#endif
   Picture *slot = &pictures[0];
   for (int i = 0; i < IMAGES; i++) {
     if (!pictures[i].texture.id && !pictures[i].failed) {

@@ -95,7 +95,66 @@ LoveTexture *love_drawable_texture(ZxValue value) {
   return love_canvas_texture(value);
 }
 
-#ifdef __EMSCRIPTEN__
+#ifdef LOVE_CANNOT_WAIT
+#include <emscripten.h>
+
+/* The browser decodes these pictures in its own time. A view asks each time it paints
+   and shows the picture once it is there. */
+/* clang-format off */
+EM_JS(int, browser_webp, (const unsigned char *bytes, size_t length, int *size, unsigned char **pixels), {
+  const pictures = Module.loveWebp = Module.loveWebp || new Map();
+  const key = bytes + ':' + length;
+  const known = pictures.get(key);
+  if (!known) {
+    const picture = { state: 0 };
+    pictures.set(key, picture);
+    createImageBitmap(new Blob([HEAPU8.slice(bytes, bytes + length)], { type: 'image/webp' })).then((bitmap) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      context.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      picture.image = context.getImageData(0, 0, canvas.width, canvas.height);
+      picture.state = 1;
+    }).catch(() => { picture.state = -1; });
+    return 0;
+  }
+  if (!known.state || !pixels) return known.state;
+  pictures.delete(key);
+  if (known.state < 0) return -1;
+  const { width, height, data } = known.image;
+  const at = _malloc(data.length);
+  if (!at) return -1;
+  HEAPU8.set(data, at);
+  HEAP32[size / 4] = width;
+  HEAP32[size / 4 + 1] = height;
+  HEAPU32[pixels / 4] = at;
+  return 1;
+});
+/* clang-format on */
+EM_JS_DEPS(love_webp_dependencies, "malloc");
+
+static int is_webp(const unsigned char *bytes, size_t length) {
+  return length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4);
+}
+
+int love_image_ready(const unsigned char *bytes, size_t length) {
+  return !is_webp(bytes, length) || browser_webp(bytes, length, NULL, NULL);
+}
+
+static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int *width,
+                                  int *height) {
+  int size[2] = {0};
+  unsigned char *pixels = NULL;
+  if (!browser_webp(bytes, length, size, &pixels)) {
+    love_cannot_wait("Decoding a WebP picture");
+  }
+  *width = size[0];
+  *height = size[1];
+  return pixels;
+}
+#elif defined(__EMSCRIPTEN__)
 #include <emscripten.h>
 
 // clang-format off

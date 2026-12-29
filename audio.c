@@ -895,8 +895,12 @@ static ZxValue streamed(ZxRuntime *r, FILE *file, const unsigned char *bytes,
     int pending = !strcmp(status, "pending");
     free(status);
     if (pending) {
+#ifdef LOVE_CANNOT_WAIT
+      love_cannot_wait("Reading this audio stream");
+#else
       emscripten_sleep(10);
       continue;
+#endif
     }
 #endif
     zx_error("Cannot decode audio stream");

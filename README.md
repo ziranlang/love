@@ -54,6 +54,10 @@ layout, rasterizer and atlas as the native host. WebP decoding and clipboard
 operations await browser APIs. Clipboard permission or focus failures raise
 protected Lua errors.
 
+Set `ZIRAN_WEB_WAITS=0` for a game that needs no coroutines and none of the calls that
+wait, such as `love.timer.sleep`, message boxes and the clipboard. Its engine is smaller
+and faster. The Ziran documentation, `docs/web.md`, lists what changes.
+
 `love.ui.open(view, fontPath)` accepts an optional game font path. When supplied,
 the view uses this face at each requested size for both layout and painting,
 including controls with explicit CSS font families. Closing the view releases

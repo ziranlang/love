@@ -310,6 +310,66 @@ unsigned char *love_read_for(ZxRuntime *r, const char *path, size_t *length) {
 #ifdef __EMSCRIPTEN__
 EM_JS_DEPS(love_fs_dependencies, "$UTF8ToString");
 
+#ifdef LOVE_CANNOT_WAIT
+/* The page loads the saves before it starts the program. After that it stores
+   changes while the game goes on. The script writes these. */
+static struct {
+  int loaded;   /* reads may trust what they see */
+  int accepted; /* the browser stored the last changes it was given */
+  int storing, again;
+  int changed; /* something was written since */
+} save;
+
+/* clang-format off */
+EM_JS(void, browser_save_load, (const char *path, int *state), {
+  const mounted = UTF8ToString(path);
+  const at = state / 4;
+  Module.zxBeforeStart.push(new Promise((resolve) => {
+    FS.mkdirTree(mounted);
+    FS.mount(IDBFS, {}, mounted);
+    FS.syncfs(true, () => {
+      HEAP32[at] = 1;
+      FS.syncfs(false, (error) => {
+        HEAP32[at + 1] = error ? 0 : 1;
+        resolve();
+      });
+    });
+  }).catch((error) => console.warn('love save mount failed', error)));
+});
+
+EM_JS(void, browser_save_store, (int *state), {
+  const [accepted, storing, again, changed] = [1, 2, 3, 4].map((i) => state / 4 + i);
+  const store = () => {
+    HEAP32[storing] = 1;
+    HEAP32[again] = HEAP32[changed] = 0;
+    FS.syncfs(false, (error) => {
+      HEAP32[accepted] = error ? 0 : 1;
+      HEAP32[storing] = 0;
+      if (error) HEAP32[changed] = 1;
+      else if (HEAP32[again]) store();
+    });
+  };
+  store();
+});
+/* clang-format on */
+
+void love_save_load(void) {
+  browser_save_load("/ziran-save", &save.loaded);
+}
+
+void love_save_changed(void) {
+  save.changed = 1;
+}
+
+static int store_changes(void) {
+  if (save.changed && save.storing) {
+    save.again = 1;
+  } else if (save.changed) {
+    browser_save_store(&save.loaded);
+  }
+  return save.accepted;
+}
+#else
 /* Set once the save directory is mounted on IDBFS and its persisted
    contents have loaded; reads may then trust what they see. */
 static int save_hydrated;
@@ -329,6 +389,7 @@ EM_ASYNC_JS(int, browser_save_mount, (const char *path), {
 });
 /* clang-format on */
 #endif
+#endif
 
 static const char *save_root(void) {
   if (!identity[0]) {
@@ -343,8 +404,12 @@ static const char *save_root(void) {
     /* The save directory lives on IDBFS so flush() can commit it to the
        browser database; games keep working in memory when storage is
        blocked, and flush() then reports that commits fail. */
-    if (save_hydrated || browser_save_mount("/ziran-save")) {
-      save_hydrated = 1;
+#ifdef LOVE_CANNOT_WAIT
+    int loaded = save.loaded;
+#else
+    int loaded = save_hydrated = save_hydrated || browser_save_mount("/ziran-save");
+#endif
+    if (loaded) {
       snprintf(save_directory, sizeof save_directory, "/ziran-save/love/%s", identity);
     } else {
       snprintf(save_directory, sizeof save_directory, "/ziran-mem/love/%s", identity);
@@ -407,7 +472,31 @@ static void full_path(char *out, size_t size, const char *root, const char *path
   snprintf(out, size, "%s/%s", root, path);
 }
 
+#ifdef __EMSCRIPTEN__
+/* The C library learns of a missing file from a JavaScript exception, which takes far
+   longer than this walk. Games ask for files they have not saved yet all the time. */
+/* clang-format off */
+EM_JS(int, browser_path_missing, (const char *path), {
+  let node = FS.root;
+  for (const name of UTF8ToString(path).split('/')) {
+    if (name === '..') return 0;
+    if (!name || name === '.') continue;
+    if (node.mounted) node = node.mounted.root;
+    if (!FS.isDir(node.mode)) return FS.isLink(node.mode) ? 0 : 1;
+    if (!Object.prototype.hasOwnProperty.call(node.contents, name)) return 1;
+    node = node.contents[name];
+  }
+  return 0;
+});
+/* clang-format on */
+#else
+#define browser_path_missing(path) 0
+#endif
+
 static unsigned char *read_whole(const char *path, size_t *length) {
+  if (browser_path_missing(path)) {
+    return NULL;
+  }
   FILE *file = path_open(path, "rb");
   if (!file) {
     return NULL;
@@ -629,7 +718,8 @@ static int locate_in(const char *path, char *out, size_t size, struct stat *stat
       snprintf(out, size, "zip:%s", path);
       return 1;
     }
-    if (search_path(i, path, full) && !path_stat(full, status)) {
+    if (search_path(i, path, full) && !browser_path_missing(full) &&
+        !path_stat(full, status)) {
       if (directory) {
         if (i == mount_count || i == mount_count + 1) {
           *directory = i == mount_count ? save_root() : love_source_directory();
@@ -686,13 +776,18 @@ FILE *love_open_save(const char *name, const char *mode) {
     errno = ENAMETOOLONG;
     return NULL;
   }
+#ifdef LOVE_CANNOT_WAIT
+  save.changed = 1;
+#endif
+  FILE *file = path_open(full, mode);
   char *slash = strrchr(full, '/');
-  if (slash) {
+  if (!file && errno == ENOENT && slash) {
     *slash = 0;
     make_directories(full);
     *slash = '/';
+    file = path_open(full, mode);
   }
-  return path_open(full, mode);
+  return file;
 }
 
 LOVE_NATIVE(get_info) {
@@ -796,6 +891,9 @@ LOVE_NATIVE(create_directory) {
   char full[4096];
   full_path(full, sizeof full, save_root(), name);
   make_directories(full);
+#ifdef LOVE_CANNOT_WAIT
+  save.changed = 1;
+#endif
   free(name);
   struct stat status;
   return zx_boolean(!path_stat(full, &status) && S_ISDIR(status.st_mode));
@@ -809,12 +907,15 @@ LOVE_NATIVE(remove_file) {
     char full[4096];
     full_path(full, sizeof full, save_root(), name);
     ok = path_remove(full) == 0;
+#ifdef LOVE_CANNOT_WAIT
+    save.changed |= ok;
+#endif
   }
   free(name);
   return zx_boolean(ok);
 }
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && !defined(LOVE_CANNOT_WAIT)
 /* clang-format off */
 EM_ASYNC_JS(int, browser_save_commit, (), {
   return new Promise((resolve) => {
@@ -931,13 +1032,17 @@ static int sync_tree(const char *path, int depth) {
 /* flush() returns true only after the storage layer proves the save
    directory is durable: the browser IndexedDB commit or native fsync of
    the save tree. The commit refuses to run before hydration so an empty
-   in-memory view can never overwrite persisted records. */
+   in-memory view can never overwrite persisted records. A web build that
+   cannot wait starts to store the changes and answers whether the browser
+   accepted the ones before. */
 LOVE_NATIVE(fs_flush) {
   (void)self;
   (void)args;
   (void)n;
   save_root();
-#ifdef __EMSCRIPTEN__
+#ifdef LOVE_CANNOT_WAIT
+  int ok = save.loaded && store_changes();
+#elif defined(__EMSCRIPTEN__)
   int ok = save_hydrated && browser_save_commit();
 #else
   int ok = sync_tree(save_root(), 0);
@@ -954,7 +1059,9 @@ LOVE_NATIVE(fs_is_ready) {
   (void)args;
   (void)n;
   save_root();
-#ifdef __EMSCRIPTEN__
+#ifdef LOVE_CANNOT_WAIT
+  return zx_boolean(save.loaded);
+#elif defined(__EMSCRIPTEN__)
   return zx_boolean(save_hydrated);
 #else
   return zx_boolean(1);
@@ -970,7 +1077,10 @@ LOVE_NATIVE(fs_is_missing) {
   char full[4096];
   struct stat status;
   int ready;
-#ifdef __EMSCRIPTEN__
+#ifdef LOVE_CANNOT_WAIT
+  save_root();
+  ready = save.loaded;
+#elif defined(__EMSCRIPTEN__)
   save_root();
   ready = save_hydrated;
 #else
