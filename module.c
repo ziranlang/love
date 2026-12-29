@@ -62,10 +62,6 @@ ZxValue love_call_with_tables(ZxRuntime *r, ZxNative function, ZxValue self,
   return result;
 }
 
-ZxValue love_nothing(ZxRuntime *r) {
-  return zlua_pack(r, NULL, 0);
-}
-
 ZxValue love_argument(const ZxValue *args, size_t n, size_t index) {
   return index < n ? args[index] : zx_void();
 }
