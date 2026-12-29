@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `newFileData` keeps raw bytes unchanged when passed an obsolete decoder argument, matching LÖVE 11.5.
+- Preserve 16-bit RGBA channels in ImageData, PNG files and supported textures, including clipped pastes between 8-bit and 16-bit images.
+
 - Mesh vertex maps accept packed indices from LÖVE Data objects.
 
 - LÖVE objects expose their concrete type and inherited types through `type()` and `typeOf()`. Releasing an image, image data or quad twice returns false.

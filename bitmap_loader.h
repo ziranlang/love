@@ -28,6 +28,14 @@ static unsigned char *font_input(ZxRuntime *r, ZxValue value, size_t *size) {
 static ZrFontPage font_page(ZxRuntime *r, ZxValue value, unsigned char **owned) {
   LoveImageData *image = zx_userdata_data(value, &love_image_data_class);
   if (image) {
+    if (image->rgba16) {
+      *owned = malloc((size_t)image->width * image->height * 4);
+      if (!*owned) {
+        zx_error("out of memory");
+      }
+      love_image_rgba8(*owned, image);
+      return (ZrFontPage){*owned, image->width, image->height};
+    }
     return (ZrFontPage){image->pixels, image->width, image->height};
   }
   size_t size;

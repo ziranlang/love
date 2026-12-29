@@ -259,7 +259,7 @@ LOVE_NATIVE(new_cursor) {
     free(pixels);
     zx_error("Could not allocate cursor image");
   }
-  memcpy(pixels, data->pixels, size);
+  love_image_rgba8(pixels, data);
   *cursor = (ImageCursor){
       .data = {.width = data->width, .height = data->height, .pixels = pixels},
       .x = x,

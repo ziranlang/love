@@ -255,6 +255,9 @@ LOVE_NATIVE(window_get_position) {
 LOVE_NATIVE(window_set_icon) {
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "setIcon");
   love_boot(r);
+  if (data->rgba16) {
+    zx_error("setIcon only accepts 32-bit RGBA images");
+  }
   if (!love_platform_icon(data)) {
     return zx_boolean(0);
   }

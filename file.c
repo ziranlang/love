@@ -1,5 +1,4 @@
 #include "file.h"
-#include "../bytes/binary.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -652,20 +651,9 @@ LOVE_NATIVE(new_file_data) {
   } else {
     bytes = (unsigned char *)love_string(r, args, n, 0, &length, "newFileData");
   }
-  if (!love_is_nil(love_argument(args, n, 2))) {
-    char *format = love_string(r, args, n, 2, NULL, "newFileData");
-    if (!strcmp(format, "base64")) {
-      uint8_t *decoded = bytes ? zb_decode(bytes, length, 0, &length) : NULL;
-      free(bytes);
-      bytes = decoded;
-    } else if (strcmp(format, "file")) {
-      free(bytes);
-      bytes = NULL;
-    }
-    free(format);
-    if (!bytes) {
-      zx_error("Invalid FileData decoder or data");
-    }
+  /* LÖVE 11.5 takes raw bytes and a name. Legacy decoder arguments are ignored. */
+  if (!bytes) {
+    zx_error("out of memory");
   }
   char *name = love_string(r, args, n, 1, NULL, "newFileData");
   return love_file_data(r, name, bytes, length);

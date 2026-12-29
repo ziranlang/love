@@ -84,7 +84,7 @@ const unsigned char *love_data_bytes(ZxValue value, size_t *size) {
   }
   LoveImageData *image = zx_userdata_data(value, &love_image_data_class);
   if (image) {
-    *size = (size_t)image->width * image->height * 4;
+    *size = love_image_size(image);
     return image->pixels;
   }
   LoveCompressedImage *compressed =

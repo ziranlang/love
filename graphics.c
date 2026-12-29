@@ -481,16 +481,17 @@ void love_texture_replace(LoveTexture *t, int slice, int level, int x, int y, in
   love_graphics_flush();
   t->opaque = 0;
   GLenum target = texture_targets[t->type];
+  GLenum channel =
+      t->format && !strcmp(t->format, "rgba16") ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
   glBindTexture(target, t->id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   if (t->type == LOVE_TEXTURE_2D || t->type == LOVE_TEXTURE_CUBE) {
     GLenum face =
         t->type == LOVE_TEXTURE_CUBE ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + slice : target;
-    glTexSubImage2D(face, level, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
-                    pixels);
+    glTexSubImage2D(face, level, x, y, width, height, GL_RGBA, channel, pixels);
   } else {
-    glTexSubImage3D(target, level, x, y, slice, width, height, 1, GL_RGBA,
-                    GL_UNSIGNED_BYTE, pixels);
+    glTexSubImage3D(target, level, x, y, slice, width, height, 1, GL_RGBA, channel,
+                    pixels);
   }
   if (regenerate && t->levels > 1) {
     glGenerateMipmap(target);
@@ -500,7 +501,7 @@ void love_texture_replace(LoveTexture *t, int slice, int level, int x, int y, in
 
 LoveTexture love_texture_slices(int type, int width, int height, int count,
                                 const unsigned char *const *pixels, int mipmaps,
-                                int linear) {
+                                int linear, int rgba16) {
   static const GLenum limits[] = {GL_MAX_TEXTURE_SIZE, GL_MAX_TEXTURE_SIZE,
                                   GL_MAX_CUBE_MAP_TEXTURE_SIZE, GL_MAX_3D_TEXTURE_SIZE};
   GLint limit = 0, layers = 1;
@@ -512,15 +513,17 @@ LoveTexture love_texture_slices(int type, int width, int height, int count,
   } else if (type == LOVE_TEXTURE_VOLUME) {
     layers = limit;
   }
-  if (width > limit || height > limit || count > layers ||
+  if ((rgba16 && !norm16_color) || width > limit || height > limit || count > layers ||
       (type == LOVE_TEXTURE_CUBE && (count != 6 || width != height))) {
     return (LoveTexture){0};
   }
   LoveTexture t = begin_texture(type, width, height, default_nearest);
   t.slices = count;
+  const LovePixelFormat *format = &canvas_pixel_formats[rgba16 ? 7 : 0];
+  t.format = format->name;
   /* An opaque image needs no destination read under alpha blending. Only
      claim this for a complete, single-level RGBA upload. */
-  if (type == LOVE_TEXTURE_2D && !mipmaps && pixels[0]) {
+  if (!rgba16 && type == LOVE_TEXTURE_2D && !mipmaps && pixels[0]) {
     t.opaque = 1;
     size_t size = (size_t)width * height * 4;
     for (size_t i = 3; i < size; i += 4) {
@@ -538,14 +541,14 @@ LoveTexture love_texture_slices(int type, int width, int height, int count,
     for (int i = 0; i < count; i++) {
       GLenum face =
           type == LOVE_TEXTURE_CUBE ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + i : target;
-      glTexImage2D(face, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+      glTexImage2D(face, 0, format->internal, width, height, 0, GL_RGBA, format->type,
                    pixels[i]);
     }
   } else {
-    glTexImage3D(target, 0, GL_RGBA8, width, height, count, 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, NULL);
+    glTexImage3D(target, 0, format->internal, width, height, count, 0, GL_RGBA,
+                 format->type, NULL);
     for (int i = 0; i < count; i++) {
-      glTexSubImage3D(target, 0, 0, 0, i, width, height, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+      glTexSubImage3D(target, 0, 0, 0, i, width, height, 1, GL_RGBA, format->type,
                       pixels[i]);
     }
   }
@@ -561,7 +564,8 @@ LoveTexture love_texture_slices(int type, int width, int height, int count,
   size_t bytes = 0;
   for (int level = 0; level < t.levels; level++) {
     int slices = type == LOVE_TEXTURE_VOLUME ? mip_size(count, level) : count;
-    bytes += (size_t)mip_size(width, level) * mip_size(height, level) * slices * 4;
+    bytes += (size_t)mip_size(width, level) * mip_size(height, level) * slices *
+             format->bytes;
   }
   texture_bytes(&t, bytes);
   return t;
@@ -610,7 +614,8 @@ LOVE_NATIVE(get_image_formats) {
                                     "rgb10a2", "rg11b10f", NULL};
   for (int i = 0; raw[i]; i++) {
     zlua_table_set(r, result, love_text(r, raw[i]),
-                   zx_boolean(!strcmp(raw[i], "rgba8")));
+                   zx_boolean(!strcmp(raw[i], "rgba8") ||
+                              (norm16_color && !strcmp(raw[i], "rgba16"))));
   }
   GLint count;
   GLint *codes = compressed_formats(&count);

@@ -305,8 +305,18 @@ typedef struct {
   int width, height;
   unsigned char *pixels;
   size_t *owners;
-  int pinned;
+  int pinned, rgba16;
 } LoveImageData;
+
+static inline size_t love_pixel_size(const LoveImageData *image) {
+  return image->rgba16 ? 8 : 4;
+}
+
+static inline size_t love_image_size(const LoveImageData *image) {
+  return (size_t)image->width * image->height * love_pixel_size(image);
+}
+
+void love_image_rgba8(unsigned char *out, const LoveImageData *image);
 
 void love_image_pin(LoveImageData *image);
 

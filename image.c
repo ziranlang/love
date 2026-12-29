@@ -54,7 +54,7 @@ static void release_pixels(LoveImageData *image) {
 
 static unsigned char *writable_pixels(LoveImageData *image) {
   if (image->owners && *image->owners > 1) {
-    size_t size = (size_t)image->width * image->height * 4;
+    size_t size = love_image_size(image);
     unsigned char *copy = malloc(size);
     if (!copy) {
       zx_error("out of memory");
@@ -146,7 +146,11 @@ static unsigned char *decode_webp(const unsigned char *bytes, size_t length, int
 #endif
 
 static unsigned char *decode_bytes(const unsigned char *bytes, size_t length,
-                                   int *width, int *height, const char **reason) {
+                                   int *width, int *height, int *rgba16,
+                                   const char **reason) {
+  if (rgba16) {
+    *rgba16 = 0;
+  }
 #if defined(LOVE_WEBP) || defined(__EMSCRIPTEN__) || defined(__ANDROID__)
   if (length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4)) {
     *reason = "invalid WebP image";
@@ -157,8 +161,14 @@ static unsigned char *decode_bytes(const unsigned char *bytes, size_t length,
     *reason = "image data is too large";
     return NULL;
   }
-  unsigned char *pixels =
-      stbi_load_from_memory(bytes, (int)length, width, height, NULL, 4);
+  unsigned char *pixels;
+  if (rgba16 && stbi_is_16_bit_from_memory(bytes, (int)length)) {
+    *rgba16 = 1;
+    pixels = (unsigned char *)stbi_load_16_from_memory(bytes, (int)length, width,
+                                                       height, NULL, 4);
+  } else {
+    pixels = stbi_load_from_memory(bytes, (int)length, width, height, NULL, 4);
+  }
   *reason = stbi_failure_reason();
   return pixels;
 }
@@ -166,11 +176,12 @@ static unsigned char *decode_bytes(const unsigned char *bytes, size_t length,
 unsigned char *love_image_decode(const unsigned char *bytes, size_t length, int *width,
                                  int *height) {
   const char *reason;
-  return decode_bytes(bytes, length, width, height, &reason);
+  return decode_bytes(bytes, length, width, height, NULL, &reason);
 }
 
 /* Decodes the file PATH names and frees PATH, also when it fails. */
-static unsigned char *decode(ZxRuntime *r, char *path, int *width, int *height) {
+static unsigned char *decode(ZxRuntime *r, char *path, int *width, int *height,
+                             int *rgba16) {
   char shown[256];
   snprintf(shown, sizeof shown, "%s", path);
   size_t length;
@@ -180,7 +191,7 @@ static unsigned char *decode(ZxRuntime *r, char *path, int *width, int *height) 
     zx_error("Could not open file %s. Does not exist.", shown);
   }
   const char *reason;
-  unsigned char *pixels = decode_bytes(bytes, length, width, height, &reason);
+  unsigned char *pixels = decode_bytes(bytes, length, width, height, rgba16, &reason);
   free(bytes);
   if (!pixels) {
     zx_error("Could not decode file '%s' to ImageData: %s", shown, reason);
@@ -206,7 +217,9 @@ static const ZxResource *image_resource(ZxRuntime *r, ZxValue value) {
 LOVE_NATIVE(image_replace_pixels) {
   LoveImage *image = love_check(args, n, 0, &love_image_class, "replacePixels");
   LoveImageData *data = love_check(args, n, 1, &love_image_data_class, "replacePixels");
-  if (image->texture.compressed_format) {
+  if (image->texture.compressed_format ||
+      data->rgba16 !=
+          (image->texture.format && !strcmp(image->texture.format, "rgba16"))) {
     zx_error("Pixel formats must match");
   }
   LoveTexture *texture = &image->texture;
@@ -263,7 +276,7 @@ LOVE_NATIVE(new_image) {
   LoveCompressedImage *compressed =
       zx_userdata_data(source, &love_compressed_image_class);
   LoveCompressedImage *parsed = NULL;
-  int width = 0, height = 0;
+  int width = 0, height = 0, rgba16 = data && data->rgba16;
   unsigned char *pixels = NULL;
   if (data) {
     width = data->width;
@@ -296,7 +309,7 @@ LOVE_NATIVE(new_image) {
       }
     } else {
       const char *reason;
-      pixels = decode_bytes(bytes, length, &width, &height, &reason);
+      pixels = decode_bytes(bytes, length, &width, &height, &rgba16, &reason);
       free(owned);
       if (!pixels) {
         zx_error("Could not decode image: %s", reason);
@@ -322,7 +335,7 @@ LOVE_NATIVE(new_image) {
   } else {
     const unsigned char *source_pixels = data ? data->pixels : pixels;
     image->texture = love_texture_slices(LOVE_TEXTURE_2D, width, height, 1,
-                                         &source_pixels, mipmaps, linear);
+                                         &source_pixels, mipmaps, linear, rgba16);
     stbi_image_free(pixels);
   }
   if (!image->texture.id) {
@@ -352,11 +365,11 @@ static ZxValue new_layered_image(ZxRuntime *r, const ZxValue *args, size_t n,
     free(pixels);
     zx_error("out of memory");
   }
-  int width = 0, height = 0, valid = 1;
+  int width = 0, height = 0, valid = 1, rgba16 = 0;
   for (size_t i = 0; i < count && valid; i++) {
     ZxValue item = zlua_table_get(source, zx_number(i + 1));
     LoveImageData *data = zx_userdata_data(item, &love_image_data_class);
-    int w = 0, h = 0;
+    int w = 0, h = 0, wide = data && data->rgba16;
     if (data) {
       w = data->width;
       h = data->height;
@@ -376,18 +389,19 @@ static ZxValue new_layered_image(ZxRuntime *r, const ZxValue *args, size_t n,
       }
       if (bytes) {
         const char *reason;
-        pixels[i] = decoded[i] = decode_bytes(bytes, length, &w, &h, &reason);
+        pixels[i] = decoded[i] = decode_bytes(bytes, length, &w, &h, &wide, &reason);
       }
       free(owned);
     }
     if (i == 0) {
       width = w;
       height = h;
+      rgba16 = wide;
     }
-    valid = pixels[i] && w == width && h == height;
+    valid = pixels[i] && w == width && h == height && rgba16 == wide;
   }
   LoveTexture texture = valid ? love_texture_slices(type, width, height, (int)count,
-                                                    pixels, mipmaps, linear)
+                                                    pixels, mipmaps, linear, rgba16)
                               : (LoveTexture){0};
   for (size_t i = 0; i < count; i++) {
     stbi_image_free(decoded[i]);
@@ -484,20 +498,54 @@ static unsigned char *pixel(ZxRuntime *r, LoveImageData *data, const ZxValue *ar
   if (x < 0 || y < 0 || x >= data->width || y >= data->height) {
     zx_error("Attempt to access out-of-range pixel!");
   }
-  return data->pixels + ((size_t)y * (size_t)data->width + (size_t)x) * 4;
+  return data->pixels +
+         ((size_t)y * (size_t)data->width + (size_t)x) * love_pixel_size(data);
+}
+
+static uint16_t read_word(const unsigned char *p) {
+  uint16_t value;
+  memcpy(&value, p, sizeof value);
+  return value;
+}
+
+static void read_pixel(const LoveImageData *data, const unsigned char *p,
+                       ZxValue *values) {
+  for (int i = 0; i < 4; ++i) {
+    values[i] = zx_number(data->rgba16 ? read_word(p + 2 * i) / 65535.0 : p[i] / 255.0);
+  }
 }
 
 LOVE_NATIVE(image_data_get_pixel) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getPixel");
   unsigned char *p = pixel(r, data, args, n, "getPixel");
-  ZxValue values[] = {zx_number(p[0] / 255.0), zx_number(p[1] / 255.0),
-                      zx_number(p[2] / 255.0), zx_number(p[3] / 255.0)};
+  ZxValue values[4];
+  read_pixel(data, p, values);
   return zlua_pack(r, values, 4);
 }
 
 static unsigned char byte_of(double value) {
-  return value <= 0 ? 0 : value >= 1 ? 255 : (unsigned char)(value * 255 + 0.5);
+  return !(value > 0) ? 0 : value >= 1 ? 255 : (unsigned char)(value * 255 + 0.5);
+}
+
+static void write_pixel(ZxRuntime *r, LoveImageData *data, size_t offset,
+                        const ZxValue *args, size_t n, size_t first,
+                        const char *method) {
+  unsigned char converted[8];
+  for (size_t i = 0; i < 4; ++i) {
+    double value = i == 3 ? love_optional(r, args, n, first + i, 1, method)
+                          : love_number(r, args, n, first + i, method);
+    if (data->rgba16) {
+      uint16_t word = !(value > 0) ? 0
+                      : value >= 1 ? 65535
+                                   : (uint16_t)(value * 65535 + 0.5);
+      memcpy(converted + 2 * i, &word, sizeof word);
+    } else {
+      converted[i] = byte_of(value);
+    }
+  }
+  /* A mapPixel callback can change which allocation the image owns. */
+  memcpy(writable_pixels(data) + offset, converted, love_pixel_size(data));
 }
 
 /* Validate before converting: a non-finite or out-of-range double cannot be
@@ -521,12 +569,8 @@ static int image_optional_integer(ZxRuntime *r, const ZxValue *args, size_t n,
 LOVE_NATIVE(image_data_set_pixel) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "setPixel");
-  writable_pixels(data);
-  unsigned char *p = pixel(r, data, args, n, "setPixel");
-  p[0] = byte_of(love_number(r, args, n, 3, "setPixel"));
-  p[1] = byte_of(love_number(r, args, n, 4, "setPixel"));
-  p[2] = byte_of(love_number(r, args, n, 5, "setPixel"));
-  p[3] = byte_of(love_optional(r, args, n, 6, 1, "setPixel"));
+  size_t offset = pixel(r, data, args, n, "setPixel") - data->pixels;
+  write_pixel(r, data, offset, args, n, 3, "setPixel");
   return love_nothing(r);
 }
 
@@ -553,22 +597,21 @@ LOVE_NATIVE(image_data_get_dimensions) {
 
 LOVE_NATIVE(image_data_get_format) {
   (void)self;
-  love_check(args, n, 0, &love_image_data_class, "getFormat");
-  return love_text(r, "rgba8");
+  LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getFormat");
+  return love_text(r, data->rgba16 ? "rgba16" : "rgba8");
 }
 
 LOVE_NATIVE(image_data_get_size) {
   (void)r;
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getSize");
-  return zx_number((double)((size_t)data->width * (size_t)data->height * 4));
+  return zx_number((double)(love_image_size(data)));
 }
 
 LOVE_NATIVE(image_data_get_string) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "getString");
-  return zx_byte_string(r, (const char *)data->pixels,
-                        (size_t)data->width * (size_t)data->height * 4);
+  return zx_byte_string(r, (const char *)data->pixels, love_image_size(data));
 }
 
 LOVE_NATIVE_VALUES(image_data_clone);
@@ -590,27 +633,35 @@ LOVE_NATIVE(image_data_map_pixel) {
   }
   for (int row = y; row < y + height; row++) {
     for (int column = x; column < x + width; column++) {
-      size_t offset = ((size_t)row * data->width + column) * 4;
-      const unsigned char *p = data->pixels + offset;
-      ZxValue inputs[] = {zx_number(column),       zx_number(row),
-                          zx_number(p[0] / 255.0), zx_number(p[1] / 255.0),
-                          zx_number(p[2] / 255.0), zx_number(p[3] / 255.0)};
+      size_t offset = ((size_t)row * data->width + column) * love_pixel_size(data);
+      ZxValue inputs[6] = {zx_number(column), zx_number(row)};
+      read_pixel(data, data->pixels + offset, inputs + 2);
       ZxValue result = zlua_call(r, ZLUA_KEEP, fn, inputs, 6);
       ZxValue channels[4];
       for (int i = 0; i < 4; i++) {
         channels[i] = zlua_select(result, (uint32_t)i);
       }
-      unsigned char converted[4];
-      for (int i = 0; i < 4; i++) {
-        converted[i] =
-            byte_of(i == 3 ? love_optional(r, channels, 4, 3, 1, "mapPixel")
-                           : love_number(r, channels, 4, (size_t)i, "mapPixel"));
-      }
-      /* A callback can paste another image into this one. */
-      memcpy(writable_pixels(data) + offset, converted, 4);
+      write_pixel(r, data, offset, channels, 4, 0, "mapPixel");
     }
   }
   return love_nothing(r);
+}
+
+/* LÖVE transfers the high byte between normalized integer formats. */
+static void narrow_channels(unsigned char *dst, const unsigned char *src,
+                            size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    dst[i] = read_word(src + 2 * i) >> 8;
+  }
+}
+
+void love_image_rgba8(unsigned char *out, const LoveImageData *image) {
+  size_t channels = (size_t)image->width * image->height * 4;
+  if (image->rgba16) {
+    narrow_channels(out, image->pixels, channels);
+  } else {
+    memcpy(out, image->pixels, channels);
+  }
 }
 
 static void paste_region(LoveImageData *dst, LoveImageData *src, int64_t dx, int64_t dy,
@@ -645,6 +696,28 @@ static void paste_region(LoveImageData *dst, LoveImageData *src, int64_t dx, int
   if (left >= right || top >= bottom) {
     return;
   }
+  size_t dst_size = love_pixel_size(dst), src_size = love_pixel_size(src);
+  if (dst_size != src_size) {
+    writable_pixels(dst);
+    size_t channels = (size_t)(right - left) * 4;
+    for (int64_t row = top; row < bottom; ++row) {
+      unsigned char *to =
+          dst->pixels +
+          ((size_t)(dy + row) * dst->width + (size_t)(dx + left)) * dst_size;
+      const unsigned char *from =
+          src->pixels +
+          ((size_t)(sy + row) * src->width + (size_t)(sx + left)) * src_size;
+      if (src->rgba16) {
+        narrow_channels(to, from, channels);
+      } else {
+        for (size_t i = 0; i < channels; ++i) {
+          uint16_t word = (uint16_t)from[i] << 8;
+          memcpy(to + 2 * i, &word, sizeof word);
+        }
+      }
+    }
+    return;
+  }
   int full_width = right - left == dst->width && dst->width == src->width;
   if (full_width && bottom - top == dst->height && dst->height == src->height &&
       !src->pinned && !dst->pinned) {
@@ -665,7 +738,7 @@ static void paste_region(LoveImageData *dst, LoveImageData *src, int64_t dx, int
     return;
   }
   writable_pixels(dst);
-  size_t bytes = (size_t)(right - left) * 4;
+  size_t bytes = (size_t)(right - left) * dst_size;
   /* With no row padding between clipped spans, the entire transfer is one
    * range. memmove also preserves the source of overlapping self-pastes. */
   if (full_width) {
@@ -679,10 +752,10 @@ static void paste_region(LoveImageData *dst, LoveImageData *src, int64_t dx, int
     int64_t row = reverse ? bottom - 1 - i : top + i;
     unsigned char *to =
         dst->pixels +
-        ((size_t)(dy + row) * (size_t)dst->width + (size_t)(dx + left)) * 4;
+        ((size_t)(dy + row) * (size_t)dst->width + (size_t)(dx + left)) * dst_size;
     const unsigned char *from =
         src->pixels +
-        ((size_t)(sy + row) * (size_t)src->width + (size_t)(sx + left)) * 4;
+        ((size_t)(sy + row) * (size_t)src->width + (size_t)(sx + left)) * src_size;
     memmove(to, from, bytes);
   }
 }
@@ -706,8 +779,8 @@ LOVE_NATIVE(image_data_paste) {
  * bands. Validate the complete grid before touching the destination. */
 static int paste_grid(LoveImageData *dst, const LoveImageData *src,
                       const ZxNumberBatch *batch) {
-  if (src == dst || batch->count < 2 || dst->width % src->width ||
-      dst->height % src->height) {
+  if (src->rgba16 != dst->rgba16 || src == dst || batch->count < 2 ||
+      dst->width % src->width || dst->height % src->height) {
     return 0;
   }
   uint32_t columns = dst->width / src->width;
@@ -728,7 +801,8 @@ static int paste_grid(LoveImageData *dst, const LoveImageData *src,
       }
     }
   }
-  size_t stride = (size_t)dst->width * 4, width = (size_t)src->width * 4;
+  size_t stride = (size_t)dst->width * love_pixel_size(dst),
+         width = (size_t)src->width * love_pixel_size(src);
   unsigned char *pixels = writable_pixels(dst);
   for (int y = 0; y < src->height; ++y) {
     unsigned char *row = pixels + y * stride;
@@ -795,37 +869,43 @@ static const LoveFunction image_data_methods[] = {
     {"ImageData", "paste", image_data_paste},
     {NULL, NULL, NULL}};
 
+static ZxValue image_data_format(ZxRuntime *r, int width, int height,
+                                 unsigned char *pixels, int rgba16);
+
 LOVE_NATIVE(image_data_clone) {
   (void)self;
   LoveImageData *data = love_check(args, n, 0, &love_image_data_class, "clone");
-  size_t bytes = (size_t)data->width * (size_t)data->height * 4;
+  size_t bytes = love_image_size(data);
   unsigned char *copy = malloc(bytes);
   if (!copy) {
     zx_error("out of memory");
   }
   memcpy(copy, data->pixels, bytes);
-  return love_image_data(r, data->width, data->height, copy);
+  return image_data_format(r, data->width, data->height, copy, data->rgba16);
 }
 
 LOVE_NATIVE(new_image_data) {
   (void)self;
-  int width, height;
+  int width, height, rgba16 = 0;
   unsigned char *pixels;
   if (love_argument(args, n, 0).type == ZX_NUMBER) {
     width = love_image_integer(r, args, n, 0, "newImageData");
     height = love_image_integer(r, args, n, 1, "newImageData");
-    if (width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4 / (size_t)height) {
-      zx_error("Invalid image dimensions");
-    }
     if (!love_is_nil(love_argument(args, n, 2))) {
       char *format = love_string(r, args, n, 2, NULL, "newImageData");
-      int supported = !strcmp(format, "rgba8");
+      rgba16 = !strcmp(format, "rgba16");
+      int supported = rgba16 || !strcmp(format, "rgba8");
       free(format);
       if (!supported) {
         zx_error("Unsupported ImageData pixel format");
       }
     }
-    size_t bytes = (size_t)width * (size_t)height * 4;
+    size_t pixel_size = rgba16 ? 8 : 4;
+    if (width <= 0 || height <= 0 ||
+        (size_t)width > SIZE_MAX / pixel_size / (size_t)height) {
+      zx_error("Invalid image dimensions");
+    }
+    size_t bytes = (size_t)width * (size_t)height * pixel_size;
     if (!love_is_nil(love_argument(args, n, 3))) {
       size_t length;
       char *raw = love_string(r, args, n, 3, &length, "newImageData");
@@ -843,19 +923,24 @@ LOVE_NATIVE(new_image_data) {
         love_file_data_bytes(love_argument(args, n, 0), &length);
     if (bytes) {
       const char *reason;
-      pixels = decode_bytes(bytes, length, &width, &height, &reason);
+      pixels = decode_bytes(bytes, length, &width, &height, &rgba16, &reason);
       if (!pixels) {
         zx_error("Could not decode FileData to ImageData: %s", reason);
       }
     } else {
-      pixels =
-          decode(r, love_string(r, args, n, 0, NULL, "newImageData"), &width, &height);
+      pixels = decode(r, love_string(r, args, n, 0, NULL, "newImageData"), &width,
+                      &height, &rgba16);
     }
   }
-  return love_image_data(r, width, height, pixels);
+  return image_data_format(r, width, height, pixels, rgba16);
 }
 
 ZxValue love_image_data(ZxRuntime *r, int width, int height, unsigned char *pixels) {
+  return image_data_format(r, width, height, pixels, 0);
+}
+
+static ZxValue image_data_format(ZxRuntime *r, int width, int height,
+                                 unsigned char *pixels, int rgba16) {
   LoveImageData *data = pixels ? calloc(1, sizeof *data) : NULL;
   if (!data) {
     free(pixels);
@@ -864,9 +949,10 @@ ZxValue love_image_data(ZxRuntime *r, int width, int height, unsigned char *pixe
   data->width = width;
   data->height = height;
   data->pixels = pixels;
+  data->rgba16 = rgba16;
   /* The collector sees the userdata header but owns the pixel allocation
      through its finalizer. Charge the bytes at the next safe point. */
-  size_t bytes = (size_t)width * height * 4;
+  size_t bytes = love_image_size(data);
   r->allocation_bytes =
       bytes > SIZE_MAX - r->allocation_bytes ? SIZE_MAX : r->allocation_bytes + bytes;
   return love_object(r, &love_image_data_class, data, "ImageData", image_data_methods);
@@ -886,7 +972,7 @@ const LoveFunction love_image_functions[] = {
 static int set_pixel_row(const ZxNumberBatch *batch) {
   LoveImageData *image = zx_userdata_data(batch->receiver, &love_image_data_class);
   const ZxSeries *args = batch->args;
-  if (!image || batch->argc < 5 || batch->argc > 6 ||
+  if (!image || image->rgba16 || batch->argc < 5 || batch->argc > 6 ||
       (batch->reader &&
        (batch->reader != image_data_get_pixel || batch->reader_argc != 2)) ||
       args[0].operation != ZX_SERIES_LINEAR || args[0].step != 1 || args[0].modulus ||
@@ -930,7 +1016,7 @@ void love_register_image_batches(ZxRuntime *r) {
  * any of them (channel permutations and repeated inputs are legal). */
 int love_map_channels(ZxNative method, ZxValue receiver, const ZxValue *args) {
   LoveImageData *image = zx_userdata_data(receiver, &love_image_data_class);
-  if (!image || method != image_data_map_pixel) {
+  if (!image || image->rgba16 || method != image_data_map_pixel) {
     return 0;
   }
   unsigned char table[4][256];

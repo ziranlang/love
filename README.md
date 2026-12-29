@@ -66,7 +66,7 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 | --- | --- |
 | `love` | `load`, `update`, `draw`, `quit`, `keypressed`, `keyreleased`, `textinput`, `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, `focus`, `mousefocus` callbacks; `love.conf`; custom `love.run`; `getVersion` |
 | `graphics` | `setColor`, `setBackgroundColor`, `clear`, `present`, `origin`, `translate`, `rotate`, `scale`, `shear`, `push`, `pop`, `transformPoint`, `inverseTransformPoint`, `setLineWidth`, `setPointSize`, `setBlendMode`, `setScissor`, `intersectScissor`, `getWidth`, `getHeight`, `getDimensions`, `setDefaultFilter`, `rectangle` (rounded), `circle`, `ellipse`, `arc`, `line`, `polygon`, `points`, `applyTransform`, `replaceTransform`, `getColorMask`, `setColorMask`, `getRendererInfo`, `getSystemLimits`, `newParticleSystem`, `draw` with particles and quads, `newImage`, `newQuad`, `newCanvas`, `setCanvas`, `newMesh` (editable vertices, maps, ranges, points, fan, strip and triangles), `newSpriteBatch`, `newText`, stencil actions, depth tests, winding and cull modes, `newFont` (without a file, the system sans-serif with missing glyphs from other system fonts), `setFont`, `setNewFont`, `getFont`, `print` and `printf` (coloredtext, wrapping, alignment) |
-| `image` | `newImageData` (RGBA8, including raw byte strings) with `getPixel`, `setPixel`, `getFormat`, `getSize`, `getString`, independent `clone`, callback-based `mapPixel` and clipped `paste` |
+| `image` | `newImageData` (RGBA8 and RGBA16, including native-endian raw byte strings) with `getPixel`, `setPixel`, `getFormat`, `getSize`, `getString`, independent `clone`, callback-based `mapPixel` and clipped `paste` |
 | `window` | Modes, displays and orientation, title and icon, focus, safe area, position, minimization, maximization, attention and message boxes |
 | `data` | Byte buffers, views, hashing, compression, encoding and binary packing |
 | `video` | Ogg Theora playback, indexed seeking and texture drawing on Linux and the browser |
@@ -85,7 +85,8 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 | `system` | OS, processor count, locales, URLs, clipboard, vibration and power information |
 
 The renderer also supports shaders, multiple render targets, layered textures,
-instanced draws and screenshot callbacks. `ImageData:encode` writes PNG, BMP
+instanced draws and screenshot callbacks. RGBA16 images preserve channel precision
+through PNG encoding and decoding. For RGBA8, `ImageData:encode` writes PNG, BMP
 and TGA images, plus JPEG on Linux and the browser. ZIP archives and directories
 can be mounted on the virtual search path.
 
@@ -98,7 +99,9 @@ first and then from the game's folder; writes go to the save directory.
 `File` supports closed, read, write and append modes, byte offsets, line
 iteration and unbuffered, line-buffered or fully buffered writes. `File:flush`
 drains that handle's write buffer. Use `love.filesystem.flush` to commit the
-save tree to browser storage. `FileData` owns the filename and bytes. Reads
+save tree to browser storage. `FileData` owns the filename and bytes.
+`newFileData` ignores legacy decoder arguments. Use `love.data.decode` to decode
+Base64 before creating the file. Reads
 accept `"string"` or `"data"` as the first argument and return the byte count
 alongside the result. `getRealDirectory` reports the search root for a virtual
 path, including files in subdirectories.
