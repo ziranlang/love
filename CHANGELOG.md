@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mesh vertex maps accept packed indices from LÖVE Data objects.
+
 - LÖVE objects expose their concrete type and inherited types through `type()` and `typeOf()`. Releasing an image, image data or quad twice returns false.
 
 - Linux keeps compatible sprite batches in partial redraws. Reading a canvas preserves the current draw target.

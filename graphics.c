@@ -2706,7 +2706,7 @@ LOVE_NATIVE(mesh_set_map) {
     char *owned =
         v.type == ZX_STRING ? love_string(r, &v, 1, 0, &bytes, "setVertexMap") : NULL;
     const unsigned char *raw =
-        owned ? (const unsigned char *)owned : love_file_data_bytes(v, &bytes);
+        owned ? (const unsigned char *)owned : love_data_bytes(v, &bytes);
     if (!raw || !bytes || bytes % size || bytes / size > INT_MAX / 6) {
       free(owned);
       zx_error("Invalid vertex map byte length");
