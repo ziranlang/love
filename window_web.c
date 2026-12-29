@@ -1,4 +1,5 @@
 #include "window_platform.h"
+#include "file.h"
 
 #include <ctype.h>
 #include <emscripten.h>
@@ -17,6 +18,7 @@ typedef enum {
   WEB_MOUSE_FOCUS,
   WEB_RESIZE,
   WEB_TEXT,
+  WEB_DROP,
   WEB_TOUCH,
   WEB_CANCEL_TOUCHES
 } WebEventType;
@@ -31,6 +33,8 @@ struct WebEvent {
   double values[6];
   char key[32], scancode[32];
   char *text;
+  unsigned char *bytes;
+  size_t length;
 };
 
 typedef struct {
@@ -100,6 +104,21 @@ static WebEvent *queue_event(WebEventType type) {
   return event;
 }
 
+EMSCRIPTEN_KEEPALIVE void love_web_drop(const char *name, unsigned char *bytes,
+                                        size_t length) {
+  if (!open || !name || !*name) {
+    free(bytes);
+    return;
+  }
+  WebEvent *event = queue_event(WEB_DROP);
+  event->text = strdup(name);
+  if (!event->text) {
+    abort();
+  }
+  event->bytes = bytes;
+  event->length = length;
+}
+
 EMSCRIPTEN_KEEPALIVE void love_web_text(const char *text) {
   if (open && text && *text) {
     queue_event(WEB_TEXT)->text = strdup(text);
@@ -155,6 +174,30 @@ EM_JS(int, create_canvas, (int width, int height, const char *title), {
     target.addEventListener(name, handler);
     state.listeners.push([ target, name, handler ]);
   };
+  listen(canvas, 'dragover', event => {
+    if (event.dataTransfer && event.dataTransfer.types.includes('Files')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    }
+  });
+  // FileList is only available during drop. Serialize reads to retain host order.
+  let transfers = Promise.resolve();
+  listen(canvas, 'drop', event => {
+    if (!event.dataTransfer || !event.dataTransfer.files.length) return;
+    event.preventDefault();
+    for (const file of Array.from(event.dataTransfer.files)) {
+      transfers = transfers.then(async () => {
+        if (Module.zxLoveWindow !== state) return;
+        if (file.size > 0xFFFFFFFF) throw Error('Dropped file exceeds Wasm address space');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (Module.zxLoveWindow !== state) return;
+        const data = _malloc(bytes.length || 1);
+        if (!data) throw Error('Cannot allocate dropped file');
+        HEAPU8.set(bytes, data);
+        withStackSave(() => Module._love_web_drop(stringToUTF8OnStack(file.name), data, bytes.length));
+      }).catch(error => console.error('LÖVE file drop failed', error));
+    }
+  });
   const isWindowInput = target => target === canvas || target === input;
   const touch = (event, phase) => {
     if (event.pointerType !== 'touch') return;
@@ -579,6 +622,7 @@ void love_window_close(void) {
     WebEvent *event = first_event;
     first_event = event->next;
     free(event->text);
+    free(event->bytes);
     free(event);
   }
   last_event = NULL;
@@ -1052,6 +1096,10 @@ void love_window_pump(ZxRuntime *r) {
       name = "textinput";
       count = 1;
       break;
+    case WEB_DROP:
+      love_drop_file(r, event->text, NULL, event->bytes, event->length);
+      event->bytes = NULL;
+      break;
     case WEB_TOUCH:
       touch_event(r, (int)event->values[0], (int32_t)event->values[1], event->values[2],
                   event->values[3], event->values[4]);
@@ -1068,6 +1116,7 @@ void love_window_pump(ZxRuntime *r) {
       love_event_push(r, name, values, count);
     }
     free(event->text);
+    free(event->bytes);
     free(event);
   }
 }

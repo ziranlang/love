@@ -4,6 +4,10 @@
 #include "love.h"
 #include <stdio.h>
 
+/* The host transfers one open read stream or one owned browser byte buffer. */
+void love_drop_file(ZxRuntime *, const char *name, FILE *stream, unsigned char *bytes,
+                    size_t length);
+void love_release_drop(ZxValue value);
 ZxValue love_file_data(ZxRuntime *, char *, unsigned char *, size_t);
 const unsigned char *love_file_data_bytes(ZxValue value, size_t *length);
 

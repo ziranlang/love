@@ -106,6 +106,13 @@ accept `"string"` or `"data"` as the first argument and return the byte count
 alongside the result. `getRealDirectory` reports the search root for a virtual
 path, including files in subdirectories.
 
+On X11 and the web, `love.filedropped(file)` receives a closed, read-only
+`DroppedFile`. The X11 provider accepts local regular files over Xdnd and
+reports the absolute filename. The browser provides the transferred bytes and
+basename. The file can be read, closed and reopened after the callback returns.
+`release()` frees the retained stream or browser buffer. The drop grants no
+additional filesystem search paths.
+
 `mountFullPath` and `unmountFullPath` accept absolute directory paths for
 read-only mounts. These functions use the LÖVE 12 API.
 

@@ -62,6 +62,7 @@ LOVE_NATIVE(file_type_of) {
   ZxValue object = love_argument(args, n, 0);
   char *type = love_string(r, args, n, 1, NULL, "typeOf");
   int match = !strcmp(type, "Object") || !strcmp(type, zx_type_name(object)) ||
+              (!strcmp(type, "File") && !strcmp(zx_type_name(object), "DroppedFile")) ||
               (!strcmp(type, "Data") && zx_userdata_data(object, &file_data_class));
   free(type);
   return zx_boolean(match);
@@ -210,6 +211,10 @@ typedef struct {
   const char *buffer_mode;
   unsigned char *buffer;
   size_t capacity, used;
+  /* A drop grants access to one host object, never to a caller-supplied path. */
+  FILE *drop_stream;
+  unsigned char *drop_bytes;
+  size_t drop_length;
 } LoveFile;
 
 static int drain(LoveFile *file) {
@@ -230,10 +235,12 @@ static int close_file(LoveFile *file) {
     return 0;
   }
   int ok = drain(file);
-  if (file->stream && fclose(file->stream)) {
+  if (file->stream && !file->drop_stream && fclose(file->stream)) {
     ok = 0;
   }
-  free(file->entry);
+  if (!file->drop_bytes) {
+    free(file->entry);
+  }
   file->stream = NULL;
   file->entry = NULL;
   file->used = file->length = file->position = 0;
@@ -241,15 +248,50 @@ static int close_file(LoveFile *file) {
   return ok;
 }
 
+static void release_file(LoveFile *file) {
+  close_file(file);
+  if (file->drop_stream) {
+    fclose(file->drop_stream);
+  }
+  free(file->drop_bytes);
+  file->drop_stream = NULL;
+  file->drop_bytes = NULL;
+}
+
 static void free_file(void *opaque) {
   LoveFile *file = opaque;
-  close_file(file);
+  release_file(file);
   free(file->buffer);
   free(file->name);
   free(file);
 }
 
 static const ZxClass file_class = {.name = "File", .finalize = free_file};
+
+static const ZxClass dropped_class = {.name = "DroppedFile", .finalize = free_file};
+
+void love_release_drop(ZxValue value) {
+  LoveFile *file = zx_userdata_data(value, &dropped_class);
+  if (file) {
+    release_file(file);
+  }
+}
+
+static LoveFile *file_value(ZxValue value) {
+  LoveFile *file = zx_userdata_data(value, &dropped_class);
+  if (file && !file->drop_bytes && !file->drop_stream) {
+    zx_error("Cannot use object after it has been released");
+  }
+  return file ? file : zx_userdata_data(value, &file_class);
+}
+
+static LoveFile *check_file(const ZxValue *args, size_t n, const char *method) {
+  LoveFile *file = file_value(love_argument(args, n, 0));
+  if (!file) {
+    zx_error("bad argument #1 to '%s' (File expected)", method);
+  }
+  return file;
+}
 
 static char open_mode(ZxRuntime *r, const ZxValue *args, size_t n,
                       const char *function) {
@@ -269,7 +311,14 @@ static int open_file(LoveFile *file, char mode) {
   if (file->mode != 'c') {
     return 0;
   }
-  if (mode == 'r') {
+  if (file->drop_bytes || file->drop_stream) {
+    if (mode != 'r' || (file->drop_stream && fseek(file->drop_stream, 0, SEEK_SET))) {
+      return 0;
+    }
+    file->stream = file->drop_stream;
+    file->entry = file->drop_bytes;
+    file->length = file->drop_length;
+  } else if (mode == 'r') {
     file->stream = love_open_read(file->name, &file->entry, &file->length);
   } else {
     file->stream = love_open_save(file->name, mode == 'a' ? "ab" : "wb");
@@ -329,7 +378,7 @@ static int seek_file(LoveFile *file, long offset) {
 }
 
 LOVE_NATIVE(stream_open) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "open");
+  LoveFile *file = check_file(args, n, "open");
   char mode = open_mode(r, args, n, "open");
   if (file->mode != 'c' && mode != 'c') {
     return zx_boolean(0);
@@ -339,26 +388,26 @@ LOVE_NATIVE(stream_open) {
 }
 
 LOVE_NATIVE(stream_close) {
-  return zx_boolean(close_file(love_check(args, n, 0, &file_class, "close")));
+  return zx_boolean(close_file(check_file(args, n, "close")));
 }
 
 LOVE_NATIVE(stream_is_open) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "isOpen");
+  LoveFile *file = check_file(args, n, "isOpen");
   return zx_boolean(file->mode != 'c');
 }
 
 LOVE_NATIVE(stream_filename) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "getFilename");
+  LoveFile *file = check_file(args, n, "getFilename");
   return love_text(r, file->name);
 }
 
 LOVE_NATIVE(stream_mode) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "getMode");
+  LoveFile *file = check_file(args, n, "getMode");
   return zx_byte_string(r, &file->mode, 1);
 }
 
 LOVE_NATIVE(stream_get_size) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "getSize");
+  LoveFile *file = check_file(args, n, "getSize");
   int temporary = file->mode == 'c';
   if (temporary && !open_file(file, 'r')) {
     return love_file_error(r, "Could not open file");
@@ -372,20 +421,20 @@ LOVE_NATIVE(stream_get_size) {
 }
 
 LOVE_NATIVE(stream_eof) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "isEOF");
+  LoveFile *file = check_file(args, n, "isEOF");
   long offset = position(file);
   return zx_boolean(offset < 0 || offset >= stream_size(file));
 }
 
 LOVE_NATIVE(stream_seek) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "seek");
+  LoveFile *file = check_file(args, n, "seek");
   double offset = love_number(r, args, n, 1, "seek");
   return zx_boolean(offset >= 0 && offset < 9007199254740992.0 &&
                     offset <= (double)LONG_MAX && seek_file(file, (long)offset));
 }
 
 LOVE_NATIVE(stream_tell) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "tell");
+  LoveFile *file = check_file(args, n, "tell");
   long offset = position(file);
   return offset < 0 || (double)offset >= 9007199254740992.0
              ? love_file_error(r, "Invalid position")
@@ -429,7 +478,7 @@ static ZxValue read_stream(ZxRuntime *r, LoveFile *file, double limit, int data,
 }
 
 LOVE_NATIVE(stream_read) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "read");
+  LoveFile *file = check_file(args, n, "read");
   int container = love_argument(args, n, 1).type == ZX_STRING;
   int data = container && data_container(r, args, n, 1);
   double limit = love_optional(r, args, n, container ? 2 : 1, -1, "read");
@@ -461,7 +510,7 @@ static int buffered_write(LoveFile *file, const unsigned char *bytes, size_t siz
 }
 
 LOVE_NATIVE(stream_write) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "write");
+  LoveFile *file = check_file(args, n, "write");
   if (file->mode != 'w' && file->mode != 'a') {
     return love_file_error(r, "File is not opened for writing");
   }
@@ -474,7 +523,7 @@ LOVE_NATIVE(stream_write) {
 }
 
 LOVE_NATIVE(stream_flush) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "flush");
+  LoveFile *file = check_file(args, n, "flush");
   if (file->mode != 'w' && file->mode != 'a') {
     return love_file_error(r, "File is not opened for writing");
   }
@@ -482,7 +531,7 @@ LOVE_NATIVE(stream_flush) {
 }
 
 LOVE_NATIVE(stream_set_buffer) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "setBuffer");
+  LoveFile *file = check_file(args, n, "setBuffer");
   double size = love_optional(r, args, n, 2, 0, "setBuffer");
   char *value = love_string(r, args, n, 1, NULL, "setBuffer");
   const char *mode = !strcmp(value, "none")   ? "none"
@@ -509,7 +558,7 @@ LOVE_NATIVE(stream_set_buffer) {
 }
 
 LOVE_NATIVE(stream_get_buffer) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "getBuffer");
+  LoveFile *file = check_file(args, n, "getBuffer");
   ZxValue result[] = {love_text(r, file->buffer_mode),
                       zx_number((double)file->capacity)};
   return love_values(r, result, 2);
@@ -519,7 +568,7 @@ LOVE_NATIVE(stream_get_buffer) {
    position, while an iterator that opened the file closes it at the end. */
 LOVE_NATIVE(stream_line_step) {
   ZxValue *state = self.heap->items;
-  LoveFile *file = love_check(state, 1, 0, &file_class, "lines");
+  LoveFile *file = check_file(state, 1, "lines");
   if (state[1].number < 0) {
     return zx_void();
   }
@@ -574,7 +623,7 @@ LOVE_NATIVE(stream_line_step) {
 }
 
 LOVE_NATIVE(stream_lines) {
-  LoveFile *file = love_check(args, n, 0, &file_class, "lines");
+  LoveFile *file = check_file(args, n, "lines");
   int was_open = file->mode != 'c';
   if (file->mode != 'r') {
     if (was_open) {
@@ -607,6 +656,28 @@ static const LoveFunction file_methods[] = {{"File", "type", file_type},
                                             {"File", "lines", stream_lines},
                                             {NULL, NULL, NULL}};
 
+void love_drop_file(ZxRuntime *r, const char *name, FILE *stream, unsigned char *bytes,
+                    size_t length) {
+  LoveFile *file = calloc(1, sizeof *file);
+  if (!file || !(file->name = strdup(name))) {
+    if (stream) {
+      fclose(stream);
+    }
+    free(bytes);
+    free(file);
+    zx_error("out of memory");
+  }
+  file->mode = 'c';
+  file->buffer_mode = "none";
+  file->drop_stream = stream;
+  file->drop_bytes = bytes;
+  file->drop_length = length;
+  r->allocation_bytes =
+      length > SIZE_MAX - r->allocation_bytes ? SIZE_MAX : r->allocation_bytes + length;
+  ZxValue value = love_object(r, &dropped_class, file, "DroppedFile", file_methods);
+  love_event_push(r, "filedropped", &value, 1);
+}
+
 LOVE_NATIVE(new_file) {
   char mode =
       love_is_nil(love_argument(args, n, 1)) ? 'c' : open_mode(r, args, n, "newFile");
@@ -629,7 +700,7 @@ LOVE_NATIVE(new_file) {
 LOVE_NATIVE(new_file_data) {
   size_t length;
   if (n < 2) {
-    LoveFile *file = zx_userdata_data(love_argument(args, n, 0), &file_class);
+    LoveFile *file = file_value(love_argument(args, n, 0));
     if (file) {
       return read_stream(r, file, -1, 1, 1);
     }

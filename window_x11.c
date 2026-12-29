@@ -29,6 +29,7 @@
 static Display *display;
 static Window window;
 static Atom delete_atom;
+#include "drop_x11.h"
 static XIM input_method;
 static XIC input_context;
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
@@ -323,6 +324,7 @@ int love_window_open(const LoveSettings *s) {
   }
   delete_atom = XInternAtom(display, "WM_DELETE_WINDOW", False);
   XSetWMProtocols(display, window, &delete_atom, 1);
+  drop_init();
   size_hints(s, window_width, window_height);
   love_window_set_title(s->title);
   input_method = XOpenIM(display, NULL, NULL, NULL);
@@ -820,9 +822,14 @@ void love_window_pump(ZxRuntime *r) {
     case GenericEvent:
       x11_touch(r, &event.xcookie);
       break;
+    case SelectionNotify:
+      drop_selection(r, &event.xselection);
+      break;
     case ClientMessage:
       if ((Atom)event.xclient.data.l[0] == delete_atom) {
         love_event_push(r, "quit", NULL, 0);
+      } else {
+        drop_message(&event.xclient);
       }
       break;
     default:

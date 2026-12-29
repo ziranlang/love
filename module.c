@@ -1,4 +1,5 @@
 #include "love.h"
+#include "file.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -137,6 +138,7 @@ LOVE_NATIVE(release_object) {
   if (value.heap->items[0].heap == released.heap) {
     return zx_boolean(0);
   }
+  love_release_drop(value);
   value.heap->items[0] = released;
   return zx_boolean(1);
 }
