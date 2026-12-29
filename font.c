@@ -1578,7 +1578,18 @@ LOVE_NATIVE(bitmap_bounds) {
                      4);
 }
 
+static ZrGlyph *copy_glyph(const ZrGlyph *source) {
+  size_t size = sizeof *source + source->length;
+  ZrGlyph *copy = malloc(size);
+  if (!copy) {
+    zx_error("out of memory");
+  }
+  return memcpy(copy, source, size);
+}
+
+LOVE_NATIVE_VALUES(bitmap_clone);
 static const LoveFunction bitmap_methods[] = {
+    {"GlyphData", "clone", bitmap_clone},
     {"GlyphData", "getAdvance", bitmap_advance},
     {"GlyphData", "getWidth", bitmap_width},
     {"GlyphData", "getHeight", bitmap_height},
@@ -1592,6 +1603,10 @@ static const LoveFunction bitmap_methods[] = {
     {"GlyphData", "getBoundingBox", bitmap_bounds},
     {NULL, NULL, NULL}};
 
+LOVE_NATIVE(bitmap_clone) {
+  return love_object(r, &bitmap_class, copy_glyph(BITMAP), "GlyphData", bitmap_methods);
+}
+
 LOVE_NATIVE(new_bitmap) {
   LoveFont *f = RASTER;
   int code = codepoint_argument(r, args, n, 1);
@@ -1602,11 +1617,7 @@ LOVE_NATIVE(new_bitmap) {
   if (f->bitmap.count) {
     unsigned index = font_index(f, code);
     if (index) {
-      ZrGlyph *source = f->bitmap.glyphs[index - 1];
-      g = malloc(sizeof *g + source->length);
-      if (g) {
-        memcpy(g, source, sizeof *g + source->length);
-      }
+      g = copy_glyph(f->bitmap.glyphs[index - 1]);
     } else {
       g = calloc(1, sizeof *g);
       if (g) {

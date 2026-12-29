@@ -265,6 +265,11 @@ LOVE_NATIVE(bytes) {
   return zx_byte_string(r, (const char *)s->samples, byte_count(s->format));
 }
 
+LOVE_NATIVE(copy_data) {
+  Sound *s = DATA();
+  return wrap(r, sound(s->format, s->samples, 0));
+}
+
 LOVE_NATIVE(copy_decoder) {
   Sound *s = DECODER();
   return wrap(r, sound(s->format, s->samples, s->block));
@@ -341,6 +346,7 @@ LOVE_NATIVE(set_sample) {
     type, "getDuration", duration                                                      \
   }
 static const LoveFunction data_methods[] = {FORMAT("SoundData"),
+                                            {"SoundData", "clone", copy_data},
                                             {"SoundData", "getSampleCount", count},
                                             {"SoundData", "getSample", get_sample},
                                             {"SoundData", "setSample", set_sample},

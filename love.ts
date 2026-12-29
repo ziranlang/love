@@ -134,6 +134,7 @@ export type VertexAttributeStep = "pervertex" | "perinstance";
 export type WrapMode = "clamp" | "repeat" | "mirroredrepeat" | "clampzero";
 
 export interface Data extends LoveObject {
+  clone: () => Data;
   getSize: () => number;
   getString: () => string;
   getPointer: () => unknown;
@@ -472,6 +473,7 @@ export const setDeprecationOutput = native("love.setDeprecationOutput") as (
 ) => void;
 
 export interface GlyphData extends Data {
+  clone: () => GlyphData;
   getGlyph: () => number;
   getGlyphString: () => string;
   getAdvance: () => number;
@@ -2386,6 +2388,7 @@ export const physics = {
 };
 
 export interface SoundData extends Data {
+  clone: () => SoundData;
   getSampleCount: () => number;
   getSampleRate: () => number;
   getDuration: () => number;

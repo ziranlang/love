@@ -31,8 +31,9 @@ end
 ```
 
 TypeScript, JavaScript, Python, C and Java programs import `love.ts`, assign
-callbacks on `open()` and call `run()`. It declares the official 11.5 API except
-`Data:clone` and `Data:getFFIPointer`. Pass ordinary lists and records where Lua
+callbacks on `open()` and call `run()`. `Data:clone` preserves the concrete data type.
+`Data:getFFIPointer` returns no pointer on ZX because it has no LuaJIT FFI.
+Pass ordinary lists and records where Lua
 passes tables. `tests/coverage/love/languages/` holds the same game in all six
 languages.
 
