@@ -23,7 +23,7 @@
     "ziran/lua": "b0bf77de38398d1b4d2b7bdc48d3c92b356413ac",
     "ziran/math": "be04f3be38166d1eeff4e9644a6c355ab5b97ae6",
     "ziran/raster": "d4f3f5c0229bf5d9bd431c57e58d159bbfbf7416",
-    "ziran/zip": "a1bd7652884db04a33d270d37f76607775f447cb"
+    "ziran/zip": "c302a1227130c5aaf5567cc2165453b689436dcb"
   },
   "hosts": {
     "native": "native.json",
