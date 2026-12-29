@@ -2,13 +2,13 @@
 
 ## [Unreleased]
 
+- Games with a Ziran view open again on Linux with the current SDK.
 - Clone sound samples and font glyphs independently through `Data:clone`.
 - Receive dropped files on X11 and browser canvases as read-only `DroppedFile` objects.
 - `newFileData` keeps raw bytes unchanged when passed an obsolete decoder argument, matching LÖVE 11.5.
 - Preserve 16-bit RGBA channels in ImageData, PNG files and textures, including WebGL 2 uploads and clipped pastes between 8-bit and 16-bit images.
 - Mesh vertex maps accept packed indices from LÖVE Data objects.
 - LÖVE objects expose their concrete type and inherited types through `type()` and `typeOf()`. Releasing an image, image data or quad twice returns false.
-
 - Linux keeps compatible sprite batches in partial redraws. Reading a canvas preserves the current draw target.
 
 - Image pastes share whole images until edited and expand complete tile grids one band at a time.
@@ -38,14 +38,12 @@
 - `love.ts` declares the whole official 11.5 API: 139 functions and the object methods it lacked.
 - Every function takes ordinary lists and records, so games in TypeScript, JavaScript, Python, C and Java pass them as they are.
 - Optional arguments a caller leaves out no longer count, so `math.random(6)` works outside Lua.
-
 - Execute bundled Android portable images without requiring AOT native binding.
 
 - Link the portable table operations when opening LÖVE from C, TypeScript or
   JavaScript. Callback assignments update the table read by the game loop.
 
 - Use the JSON module's raw-data codec for audio service messages.
-
 - Pin `audio ff9eb366`, `crypto 116a47f5`, `files a339c98d`, `host 14319703`, `lua 26408316`, `math 4039659b`, `zip c6beebd7`.
 
 - Use `ziran/lua` module tables, result packs and exported language operations
@@ -55,5 +53,4 @@
   runtime byte-map specialization.
 
 - Pin Audio, Files, Math and Zip to the latest committed sibling revisions.
-
 - Restore linking for games using `love.ui` with Ziran’s input composition API.

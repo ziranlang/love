@@ -299,6 +299,18 @@ int platform_dropped(const char *out[], int max) {
 }
 
 #if defined(__linux__) && !defined(__ANDROID__)
+/* The game owns the window, so its views cannot place or control it. */
+int platform_window_control(const char *action) {
+  (void)action;
+  return 0;
+}
+
+int platform_window_position(int *x, int *y) {
+  (void)x;
+  (void)y;
+  return 0;
+}
+
 void platform_open_url(const char *url) {
   int error = love_posix_open_url(url);
   if (error) {
