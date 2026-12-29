@@ -8,6 +8,7 @@
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
 #include "platform/x11/icon.h"
+#include "x11_device.h"
 #include <pthread.h>
 
 #include <EGL/egl.h>
@@ -33,6 +34,7 @@ static Atom delete_atom;
 static XIM input_method;
 static XIC input_context;
 static EGLDisplay egl_display = EGL_NO_DISPLAY;
+static X11Gpu *device;
 static int supports_age, swapped;
 static EGLSurface egl_surface = EGL_NO_SURFACE;
 static EGLContext egl_context = EGL_NO_CONTEXT;
@@ -364,38 +366,52 @@ int love_window_open(const LoveSettings *s) {
   XMapWindow(display, window);
   XFlush(display);
 
-  int samples = s->msaa;
-  if (s->default_loop) {
-    pthread_t setup;
-    if (pthread_create(&setup, NULL, initialize_display, &samples)) {
-      zx_error("love: could not start EGL initialization");
+  if (x11_device_requested()) {
+    /* The provider opens another X connection and binds on the game thread. */
+    XSync(display, False);
+    char message[256];
+    device = x11_gpu_open(DisplayString(display), window, message, sizeof message);
+    if (!device) {
+      zx_error("love: %s", message);
     }
-    /* The default loop polls SDL before its first update. Discover devices
-       on the game thread, leaving event delivery to the normal frame pump. */
-    zx_controller_count();
-    FcInit();
-    if (pthread_join(setup, &egl_display)) {
-      zx_error("love: could not finish EGL initialization");
+    if (s->default_loop) {
+      zx_controller_count();
+      FcInit();
     }
   } else {
-    egl_display = initialize_display(&samples);
+    int samples = s->msaa;
+    if (s->default_loop) {
+      pthread_t setup;
+      if (pthread_create(&setup, NULL, initialize_display, &samples)) {
+        zx_error("love: could not start EGL initialization");
+      }
+      /* The default loop polls SDL before its first update. Discover devices
+         on the game thread, leaving event delivery to the normal frame pump. */
+      zx_controller_count();
+      FcInit();
+      if (pthread_join(setup, &egl_display)) {
+        zx_error("love: could not finish EGL initialization");
+      }
+    } else {
+      egl_display = initialize_display(&samples);
+    }
+    if (egl_display == EGL_NO_DISPLAY) {
+      return 0;
+    }
+    if (!eglBindAPI(EGL_OPENGL_ES_API) ||
+        !eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context)) {
+      eglDestroyContext(egl_display, egl_context);
+      eglDestroySurface(egl_display, egl_surface);
+      eglTerminate(egl_display);
+      return 0;
+    }
+    eglSwapInterval(egl_display, s->vsync);
+    const char *extensions = eglQueryString(egl_display, EGL_EXTENSIONS);
+    const char *age = extensions ? strstr(extensions, "EGL_EXT_buffer_age") : NULL;
+    supports_age = age && (age == extensions || age[-1] == ' ') &&
+                   (!age[strlen("EGL_EXT_buffer_age")] ||
+                    age[strlen("EGL_EXT_buffer_age")] == ' ');
   }
-  if (egl_display == EGL_NO_DISPLAY) {
-    return 0;
-  }
-  if (!eglBindAPI(EGL_OPENGL_ES_API) ||
-      !eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context)) {
-    eglDestroyContext(egl_display, egl_context);
-    eglDestroySurface(egl_display, egl_surface);
-    eglTerminate(egl_display);
-    return 0;
-  }
-  eglSwapInterval(egl_display, s->vsync);
-  const char *extensions = eglQueryString(egl_display, EGL_EXTENSIONS);
-  const char *age = extensions ? strstr(extensions, "EGL_EXT_buffer_age") : NULL;
-  supports_age =
-      age && (age == extensions || age[-1] == ' ') &&
-      (!age[strlen("EGL_EXT_buffer_age")] || age[strlen("EGL_EXT_buffer_age")] == ' ');
   swapped = 0;
   open = 1;
   visible = 1;
@@ -414,7 +430,10 @@ void love_window_close(void) {
   restore_exclusive();
   love_platform_set_state(WINDOW_SLEEP, 1);
   love_clipboard_close();
-  if (egl_display != EGL_NO_DISPLAY) {
+  if (device) {
+    x11_gpu_close(device);
+    device = NULL;
+  } else if (egl_display != EGL_NO_DISPLAY) {
     eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (egl_context != EGL_NO_CONTEXT) {
       eglDestroyContext(egl_display, egl_context);
@@ -450,6 +469,9 @@ int love_window_has_focus(void) {
 }
 
 int love_window_preserved(void) {
+  if (device) {
+    return swapped && x11_gpu_buffer_age(device) == 1;
+  }
   EGLint age = 0;
   return open && swapped && supports_age &&
          eglQuerySurface(egl_display, egl_surface, EGL_BUFFER_AGE_EXT, &age) &&
@@ -457,7 +479,16 @@ int love_window_preserved(void) {
 }
 
 void love_window_present(void) {
-  if (open) {
+  if (device) {
+    char message[256];
+    GLint framebuffer;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+    swapped = x11_gpu_present(device, message, sizeof message);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    if (!swapped) {
+      zx_error("love: %s", message);
+    }
+  } else if (open) {
     swapped = eglSwapBuffers(egl_display, egl_surface);
   }
 }
@@ -478,6 +509,14 @@ void love_window_set_title(const char *title) {
   XStoreName(display, window, title);
 }
 
+static void resize_graphics(int width, int height) {
+  char message[256];
+  if (device && !x11_gpu_size(device, width, height, message, sizeof message)) {
+    zx_error("love: %s", message);
+  }
+  love_graphics_resize(width, height);
+}
+
 void love_window_set_size(int width, int height, const LoveSettings *s) {
   if (!open) {
     return;
@@ -485,11 +524,13 @@ void love_window_set_size(int width, int height, const LoveSettings *s) {
   size_hints(s, width, height);
   XResizeWindow(display, window, (unsigned)width, (unsigned)height);
   love_window_set_fullscreen(s->fullscreen);
-  eglSwapInterval(egl_display, s->vsync);
+  if (!device) {
+    eglSwapInterval(egl_display, s->vsync);
+  }
   XFlush(display);
   window_width = width;
   window_height = height;
-  love_graphics_resize(width, height);
+  resize_graphics(width, height);
 }
 
 /* Keys use LÖVE's KeyConstant names; scancodes use the US layout's names. */
@@ -800,7 +841,7 @@ void love_window_pump(ZxRuntime *r) {
           event.xconfigure.height != window_height) {
         window_width = event.xconfigure.width;
         window_height = event.xconfigure.height;
-        love_graphics_resize(window_width, window_height);
+        resize_graphics(window_width, window_height);
         ZxValue args[] = {zx_number(window_width), zx_number(window_height)};
         love_event_push(r, "resize", args, 2);
       }
@@ -1137,7 +1178,7 @@ int love_platform_set_state(int action, int value) {
     return ok;
   }
   case WINDOW_VSYNC:
-    return value >= 0 && eglSwapInterval(egl_display, value);
+    return device ? value == 1 : value >= 0 && eglSwapInterval(egl_display, value);
   default:
     return 0;
   }

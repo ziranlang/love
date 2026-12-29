@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Linux games use the hardware GPU in nested X11 sessions with `ZIRAN_X11_GPU=device`.
 - Linux games open on NVIDIA's own driver again.
 - Clipped lists and views keep partial redraws on displays without a graphics card.
 - Games with a Ziran view open again on Linux with the current SDK.
