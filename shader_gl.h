@@ -152,6 +152,7 @@ static GLuint shader_stage(GLenum type, const char *source, int void_effect, cha
 #else
                          "precision highp float; precision highp int;\n"
                          "precision highp sampler2DArray; precision highp sampler3D;\n"
+                         "precision highp sampler2D; precision highp samplerCube;\n"
                          "precision highp sampler2DShadow;\n",
 #endif
                          output_define,

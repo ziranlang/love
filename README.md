@@ -87,7 +87,9 @@ Fullscreen and clipboard access are subject to browser permissions and user gest
 
 The renderer also supports shaders, multiple render targets, layered textures,
 instanced draws and screenshot callbacks. RGBA16 images preserve channel precision
-through PNG encoding and decoding. For RGBA8, `ImageData:encode` writes PNG, BMP
+through PNG encoding and decoding. WebGL 2 stores RGBA16 images in RGBA32F
+textures and requires `EXT_color_buffer_float` and `OES_texture_float_linear`
+for mipmaps and filtering. For RGBA8, `ImageData:encode` writes PNG, BMP
 and TGA images, plus JPEG on Linux and the browser. ZIP archives and directories
 can be mounted on the virtual search path.
 

@@ -119,7 +119,7 @@ static void load_gl(void) {
 #define LOVE_GLSL_PRECISION ""
 #else
 #define LOVE_GLSL_VERSION "#version 300 es\n"
-#define LOVE_GLSL_PRECISION "precision mediump float;\n"
+#define LOVE_GLSL_PRECISION "precision mediump float; precision highp sampler2D;\n"
 #endif
 
 #ifndef GL_STENCIL_INDEX
@@ -182,7 +182,7 @@ static float target_width, target_height;
 static float dpi_scale = 1;
 static int surface_width, surface_height, inset_top, inset_bottom;
 static int view_x, view_y, view_width, view_height, view_flipped;
-static int started, default_nearest, float_color, norm16_color;
+static int started, default_nearest, float_color, norm16_color, rgba16_images;
 static LoveColor background = {0, 0, 0, 1};
 static State states[64];
 static int depth;
@@ -476,23 +476,64 @@ LoveTexture love_texture_create(int width, int height, const unsigned char *rgba
   return t;
 }
 
+/* WebGL 2 stores normalized 16-bit image channels in filterable float
+   textures. All 65536 input values remain distinguishable to a shader.
+   Canvas attachments have separate format and renderability requirements. */
+static const LovePixelFormat *image_storage(int rgba16) {
+#ifdef __EMSCRIPTEN__
+  static const LovePixelFormat wide = {"rgba16", GL_RGBA32F,           GL_RGBA,
+                                       GL_FLOAT, GL_COLOR_ATTACHMENT0, 16};
+  return rgba16 ? &wide : &canvas_pixel_formats[0];
+#else
+  return &canvas_pixel_formats[rgba16 ? 7 : 0];
+#endif
+}
+
+static float *image_buffer(int width, int height) {
+  if (width <= 0 || height <= 0 ||
+      (size_t)width > SIZE_MAX / sizeof(float) / 4 / height) {
+    return NULL;
+  }
+  return malloc((size_t)width * height * 4 * sizeof(float));
+}
+
+static const void *image_channels(const unsigned char *pixels, size_t count,
+                                  float *buffer) {
+  if (!buffer) {
+    return pixels;
+  }
+  for (size_t i = 0; i < count; i++) {
+    uint16_t channel;
+    memcpy(&channel, pixels + i * 2, sizeof channel);
+    buffer[i] = channel / 65535.0f;
+  }
+  return buffer;
+}
+
 void love_texture_replace(LoveTexture *t, int slice, int level, int x, int y, int width,
                           int height, const unsigned char *pixels, int regenerate) {
   love_graphics_flush();
   t->opaque = 0;
   GLenum target = texture_targets[t->type];
-  GLenum channel =
-      t->format && !strcmp(t->format, "rgba16") ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+  const LovePixelFormat *format =
+      image_storage(t->format && !strcmp(t->format, "rgba16"));
+  size_t channels = (size_t)width * height * 4;
+  float *buffer = NULL;
+  if (format->type == GL_FLOAT && !(buffer = image_buffer(width, height))) {
+    zx_error("out of memory");
+  }
+  const void *source = image_channels(pixels, channels, buffer);
   glBindTexture(target, t->id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   if (t->type == LOVE_TEXTURE_2D || t->type == LOVE_TEXTURE_CUBE) {
     GLenum face =
         t->type == LOVE_TEXTURE_CUBE ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + slice : target;
-    glTexSubImage2D(face, level, x, y, width, height, GL_RGBA, channel, pixels);
+    glTexSubImage2D(face, level, x, y, width, height, GL_RGBA, format->type, source);
   } else {
-    glTexSubImage3D(target, level, x, y, slice, width, height, 1, GL_RGBA, channel,
-                    pixels);
+    glTexSubImage3D(target, level, x, y, slice, width, height, 1, GL_RGBA, format->type,
+                    source);
   }
+  free(buffer);
   if (regenerate && t->levels > 1) {
     glGenerateMipmap(target);
   }
@@ -513,13 +554,18 @@ LoveTexture love_texture_slices(int type, int width, int height, int count,
   } else if (type == LOVE_TEXTURE_VOLUME) {
     layers = limit;
   }
-  if ((rgba16 && !norm16_color) || width > limit || height > limit || count > layers ||
+  if ((rgba16 && !rgba16_images) || width > limit || height > limit || count > layers ||
       (type == LOVE_TEXTURE_CUBE && (count != 6 || width != height))) {
+    return (LoveTexture){0};
+  }
+  const LovePixelFormat *format = image_storage(rgba16);
+  size_t channels = (size_t)width * height * 4;
+  float *buffer = NULL;
+  if (format->type == GL_FLOAT && !(buffer = image_buffer(width, height))) {
     return (LoveTexture){0};
   }
   LoveTexture t = begin_texture(type, width, height, default_nearest);
   t.slices = count;
-  const LovePixelFormat *format = &canvas_pixel_formats[rgba16 ? 7 : 0];
   t.format = format->name;
   /* An opaque image needs no destination read under alpha blending. Only
      claim this for a complete, single-level RGBA upload. */
@@ -542,16 +588,17 @@ LoveTexture love_texture_slices(int type, int width, int height, int count,
       GLenum face =
           type == LOVE_TEXTURE_CUBE ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + i : target;
       glTexImage2D(face, 0, format->internal, width, height, 0, GL_RGBA, format->type,
-                   pixels[i]);
+                   image_channels(pixels[i], channels, buffer));
     }
   } else {
     glTexImage3D(target, 0, format->internal, width, height, count, 0, GL_RGBA,
                  format->type, NULL);
     for (int i = 0; i < count; i++) {
       glTexSubImage3D(target, 0, 0, 0, i, width, height, 1, GL_RGBA, format->type,
-                      pixels[i]);
+                      image_channels(pixels[i], channels, buffer));
     }
   }
+  free(buffer);
   if (mipmaps) {
     t.levels = mip_count(width, height, type == LOVE_TEXTURE_VOLUME ? count : 1);
     glGenerateMipmap(target);
@@ -615,7 +662,7 @@ LOVE_NATIVE(get_image_formats) {
   for (int i = 0; raw[i]; i++) {
     zlua_table_set(r, result, love_text(r, raw[i]),
                    zx_boolean(!strcmp(raw[i], "rgba8") ||
-                              (norm16_color && !strcmp(raw[i], "rgba16"))));
+                              (rgba16_images && !strcmp(raw[i], "rgba16"))));
   }
   GLint count;
   GLint *codes = compressed_formats(&count);
@@ -755,8 +802,10 @@ void love_graphics_start(int width, int height) {
   EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_get_current_context();
   float_color = emscripten_webgl_enable_extension(context, "EXT_color_buffer_float");
   norm16_color = emscripten_webgl_enable_extension(context, "EXT_texture_norm16");
+  rgba16_images = float_color && emscripten_webgl_enable_extension(
+                                     context, "OES_texture_float_linear");
 #else
-  float_color = norm16_color = 1;
+  rgba16_images = float_color = norm16_color = 1;
 #endif
   started = 1;
   const char *renderer = (const char *)glGetString(GL_RENDERER);
