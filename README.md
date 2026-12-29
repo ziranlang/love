@@ -222,7 +222,7 @@ bounded substeps. Dense stacks and high-speed impacts can differ from Box2D.
 
 ## Scope
 
-The [coverage report](https://ziran-lang.org/coverage#love) tracks the pinned
+The [coverage report](https://ziran.run/coverage#love) tracks the pinned
 11.5 API inventory. An exercised entry can have additional variants. The
 measured hosts are Linux and Chromium. Canvas targets are 2D, editable image
 pixels use RGBA8, and screenshot destinations accept callbacks or filenames.
