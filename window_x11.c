@@ -216,6 +216,31 @@ int love_window_set_fullscreen(int enable) {
   return 1;
 }
 
+/* A window accepts only configs of its own visual. NVIDIA lists 32-bit visuals
+   first when alpha is requested, while the window has the screen's default
+   visual. Prefer alpha, then accept an opaque config. */
+static int choose_config(EGLDisplay d, EGLint *attributes, size_t alpha, EGLint visual,
+                         EGLConfig *config) {
+  for (attributes[alpha] = 8;; attributes[alpha] = 0) {
+    EGLConfig configs[256];
+    EGLint count = 0;
+    if (!eglChooseConfig(d, attributes, configs, 256, &count)) {
+      return 0;
+    }
+    for (EGLint i = 0; i < count; i++) {
+      EGLint id = 0;
+      if (eglGetConfigAttrib(d, configs[i], EGL_NATIVE_VISUAL_ID, &id) &&
+          id == visual) {
+        *config = configs[i];
+        return 1;
+      }
+    }
+    if (!attributes[alpha]) {
+      return 0;
+    }
+  }
+}
+
 /* EGL creation can overlap controller discovery. This is the only thread
    using the X11 connection until the join. The context is never current on
    the setup thread, so the first binding and all drawing stay on the game
@@ -252,8 +277,9 @@ static void *initialize_display(void *argument) {
                                 samples > 0 ? samples : 0,
                                 EGL_NONE};
   EGLConfig config;
-  EGLint count = 0;
-  if (!eglChooseConfig(d, config_attributes, &config, 1, &count) || !count) {
+  EGLint visual =
+      (EGLint)XVisualIDFromVisual(DefaultVisual(display, DefaultScreen(display)));
+  if (!choose_config(d, config_attributes, 11, visual, &config)) {
     eglTerminate(d);
     return EGL_NO_DISPLAY;
   }
