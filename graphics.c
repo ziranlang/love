@@ -2137,12 +2137,20 @@ LOVE_NATIVE(get_blend_mode) {
   return zlua_pack(r, values, 2);
 }
 
+/* Recorded batches keep the clip they were drawn with. Close the current one
+   instead of drawing the whole frame when only the clip changes. */
+static void close_batch(void) {
+  if (!record_window_batch()) {
+    love_graphics_flush();
+  }
+}
+
 LOVE_NATIVE(set_scissor) {
   (void)self;
   if (!STATE.scissor && love_is_nil(love_argument(args, n, 0))) {
     return love_nothing(r);
   }
-  love_graphics_flush();
+  close_batch();
   if (love_is_nil(love_argument(args, n, 0))) {
     STATE.scissor = 0;
   } else {
@@ -2176,7 +2184,7 @@ LOVE_NATIVE(intersect_scissor) {
     w = x2 - x;
     h = y2 - y;
   }
-  love_graphics_flush();
+  close_batch();
   STATE.scissor = 1;
   STATE.scissor_rect[0] = x;
   STATE.scissor_rect[1] = y;

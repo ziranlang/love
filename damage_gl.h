@@ -8,8 +8,13 @@
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 
 typedef struct {
+  int left, top, right, bottom;
+} WindowDamage;
+
+typedef struct {
   GLuint texture;
   size_t first, count;
+  WindowDamage clip;
 } WindowBatch;
 
 typedef struct {
@@ -53,12 +58,39 @@ static int record_window_frame(void) {
   return 1;
 }
 
+static WindowDamage damage_overlap(WindowDamage a, WindowDamage b) {
+  return (WindowDamage){
+      a.left > b.left ? a.left : b.left, a.top > b.top ? a.top : b.top,
+      a.right < b.right ? a.right : b.right, a.bottom < b.bottom ? a.bottom : b.bottom};
+}
+
+static int damage_empty(WindowDamage box) {
+  return box.left >= box.right || box.top >= box.bottom;
+}
+
+static int same_clip(WindowDamage a, WindowDamage b) {
+  return a.left == b.left && a.top == b.top && a.right == b.right &&
+         a.bottom == b.bottom;
+}
+
 static int record_window_batch(void) {
   if (!recording_frame) {
     return 0;
   }
   if (!vertex_count) {
     return 1;
+  }
+  /* The scissor closes the batch before it changes, so the current one covers
+     every vertex here. The recorded pipeline is unscaled. */
+  WindowDamage clip = {0, 0, view_width, view_height};
+  if (STATE.scissor) {
+    const int *rect = STATE.scissor_rect;
+    clip = damage_overlap(
+        clip, (WindowDamage){rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]});
+    if (damage_empty(clip)) {
+      vertex_count = 0;
+      return 1;
+    }
   }
   WindowFrame *frame = &pending_frame;
   if (batch_type != LOVE_TEXTURE_2D || vertex_count % 3 ||
@@ -87,17 +119,13 @@ static int record_window_batch(void) {
     frame->vertex_capacity = cap;
   }
   frame->batches[frame->count++] =
-      (WindowBatch){batch_texture, frame->used, vertex_count};
+      (WindowBatch){batch_texture, frame->used, vertex_count, clip};
   memcpy(frame->vertices + frame->used, vertices, vertex_count * sizeof *vertices);
   frame->used += vertex_count;
   vertex_count = 0;
   draw_calls++;
   return 1;
 }
-
-typedef struct {
-  int left, top, right, bottom;
-} WindowDamage;
 
 /* Bound both the old and new triangle, including a pixel for projection
    rounding. Nonfinite or extreme coordinates require a full redraw. */
@@ -125,10 +153,16 @@ static void include_vertices(WindowDamage *box, const Vertex *v, size_t n) {
 
 /* Keep two distant changes separate. Drawing their bounding rectangle can
    otherwise redraw the entire background between two small moving sprites.
-   Every changed triangle is included, even if there are more than two groups. */
-static void include_change(WindowDamage *boxes, const Vertex *v, size_t n) {
+   Every changed triangle is included, even if there are more than two groups.
+   Nothing outside the clip was or will be visible. */
+static void include_change(WindowDamage *boxes, WindowDamage clip, const Vertex *v,
+                           size_t n) {
   WindowDamage part = {view_width, view_height, 0, 0};
   include_vertices(&part, v, n);
+  part = damage_overlap(part, clip);
+  if (damage_empty(part)) {
+    return;
+  }
   WindowDamage *box = boxes;
   if (box->right > box->left && (part.left > box->right || part.right < box->left ||
                                  part.top > box->bottom || part.bottom < box->top)) {
@@ -152,6 +186,7 @@ static int same_batch(const WindowFrame *old, size_t a, const WindowFrame *now,
                       size_t b) {
   const WindowBatch *x = old->batches + a, *y = now->batches + b;
   return x->texture == y->texture && x->count == y->count &&
+         same_clip(x->clip, y->clip) &&
          !memcmp(old->vertices + x->first, now->vertices + y->first,
                  x->count * sizeof(Vertex));
 }
@@ -180,24 +215,25 @@ static int window_damage(WindowDamage *boxes) {
     }
     while (before > after) {
       const WindowBatch *b = &old->batches[--before];
-      include_change(boxes, old->vertices + b->first, b->count);
+      include_change(boxes, b->clip, old->vertices + b->first, b->count);
     }
     while (after > before) {
       const WindowBatch *b = &now->batches[--after];
-      include_change(boxes, now->vertices + b->first, b->count);
+      include_change(boxes, b->clip, now->vertices + b->first, b->count);
     }
   }
   for (size_t i = start; i < after; ++i) {
     const WindowBatch *a = &old->batches[i], *b = &now->batches[i];
     const Vertex *p = old->vertices + a->first, *q = now->vertices + b->first;
-    if (a->texture != b->texture || a->count != b->count) {
-      include_change(boxes, p, a->count);
-      include_change(boxes, q, b->count);
+    if (a->texture != b->texture || a->count != b->count ||
+        !same_clip(a->clip, b->clip)) {
+      include_change(boxes, a->clip, p, a->count);
+      include_change(boxes, b->clip, q, b->count);
     } else if (memcmp(p, q, a->count * sizeof *p)) {
       for (size_t j = 0; j < a->count; j += 3) {
         if (memcmp(p + j, q + j, 3 * sizeof *p)) {
-          include_change(boxes, p + j, 3);
-          include_change(boxes, q + j, 3);
+          include_change(boxes, a->clip, p + j, 3);
+          include_change(boxes, b->clip, q + j, 3);
         }
       }
     }
@@ -250,11 +286,15 @@ static WindowFrame *visible_triangles(WindowDamage box) {
   if (src->used > out->vertex_capacity || src->count > out->batch_capacity) {
     return src;
   }
-  float left = box.left - 1, top = box.top - 1, right = box.right + 1,
-        bottom = box.bottom + 1;
   out->used = out->count = 0;
   for (size_t i = 0; i < src->count; ++i) {
     const WindowBatch *b = &src->batches[i];
+    WindowDamage area = damage_overlap(box, b->clip);
+    if (damage_empty(area)) {
+      continue;
+    }
+    float left = area.left - 1, top = area.top - 1, right = area.right + 1,
+          bottom = area.bottom + 1;
     size_t first = out->used;
     for (size_t j = b->first; j < b->first + b->count; j += 3) {
       const Vertex *v = src->vertices + j;
@@ -269,15 +309,26 @@ static WindowFrame *visible_triangles(WindowDamage box) {
     }
     if (out->used != first) {
       /* Culling may expose adjacent runs of the same texture. */
-      if (out->count && out->batches[out->count - 1].texture == b->texture) {
+      if (out->count && out->batches[out->count - 1].texture == b->texture &&
+          same_clip(out->batches[out->count - 1].clip, b->clip)) {
         out->batches[out->count - 1].count += out->used - first;
       } else {
         out->batches[out->count++] =
-            (WindowBatch){b->texture, first, out->used - first};
+            (WindowBatch){b->texture, first, out->used - first, b->clip};
       }
     }
   }
   return out;
+}
+
+static void draw_inside(WindowDamage area) {
+  if (same_clip(area, (WindowDamage){0, 0, view_width, view_height})) {
+    glDisable(GL_SCISSOR_TEST);
+    return;
+  }
+  glEnable(GL_SCISSOR_TEST);
+  glScissor(area.left, view_height - area.bottom, area.right - area.left,
+            area.bottom - area.top);
 }
 
 static void submit_window_frame(int complete) {
@@ -287,6 +338,7 @@ static void submit_window_frame(int complete) {
   }
   recording_frame = 0;
   WindowDamage boxes[2] = {{0, 0, view_width, view_height}};
+  draw_inside(boxes[0]);
   int count = complete ? window_damage(boxes) : 1;
   /* Recorded draws never use depth or stencil and EGL discards both on
      swap. An explicit flush or a screenshot callback can still draw before
@@ -298,12 +350,8 @@ static void submit_window_frame(int complete) {
   }
   for (int pass = 0; pass < count; ++pass) {
     WindowDamage box = boxes[pass];
-    int w = box.right - box.left, h = box.bottom - box.top;
-    int clipped = w != view_width || h != view_height;
-    if (clipped) {
-      glEnable(GL_SCISSOR_TEST);
-      glScissor(box.left, view_height - box.bottom, w, h);
-    }
+    int clipped = !same_clip(box, (WindowDamage){0, 0, view_width, view_height});
+    draw_inside(box);
     glClear(GL_COLOR_BUFFER_BIT);
     const WindowFrame *draw = clipped ? visible_triangles(box) : &pending_frame;
     if (draw->count) {
@@ -313,16 +361,24 @@ static void submit_window_frame(int complete) {
       glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer);
       glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(draw->used * sizeof(Vertex)),
                    draw->vertices, GL_STREAM_DRAW);
+      WindowDamage current = box;
       for (size_t i = 0; i < draw->count; ++i) {
         const WindowBatch *b = &draw->batches[i];
+        WindowDamage area = damage_overlap(box, b->clip);
+        if (damage_empty(area)) {
+          continue;
+        }
+        if (!same_clip(area, current)) {
+          draw_inside(area);
+          current = area;
+        }
         glBindTexture(GL_TEXTURE_2D, b->texture);
         glDrawArrays(GL_TRIANGLES, (GLint)b->first, (GLsizei)b->count);
       }
     }
-    if (clipped) {
-      glDisable(GL_SCISSOR_TEST);
-    }
   }
+  /* Later draws use the clip that is set now. */
+  apply_scissor();
   preserved_frame = complete;
   if (complete) {
     WindowFrame swap = previous_frame;
