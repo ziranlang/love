@@ -239,35 +239,6 @@ LOVE_NATIVE(image_replace_pixels) {
   return love_nothing(r);
 }
 
-LOVE_NATIVE(object_type) {
-  (void)self;
-  ZxValue value = love_argument(args, n, 0);
-  return love_text(r, value.type == ZX_USERDATA ? zx_type_name(value) : "Object");
-}
-
-LOVE_NATIVE(object_type_of) {
-  (void)self;
-  ZxValue value = love_argument(args, n, 0);
-  size_t length;
-  char *name = love_string(r, args, n, 1, &length, "typeOf");
-  const char *own = value.type == ZX_USERDATA ? zx_type_name(value) : "";
-  int match =
-      !strcmp(name, own) || !strcmp(name, "Object") ||
-      (!strcmp(name, "Data") && !strcmp(own, "ImageData")) ||
-      (!strcmp(name, "Drawable") &&
-       (!strcmp(own, "Image") || !strcmp(own, "Canvas"))) ||
-      (!strcmp(name, "Texture") && (!strcmp(own, "Image") || !strcmp(own, "Canvas")));
-  free(name);
-  return zx_boolean(match);
-}
-
-LOVE_NATIVE(object_release) {
-  (void)self;
-  (void)args;
-  (void)n;
-  return zx_boolean(1);
-}
-
 LOVE_NATIVE(image_is_compressed) {
   LoveImage *image = love_check(args, n, 0, &love_image_class, "isCompressed");
   return zx_boolean(image->texture.compressed_format != NULL);
@@ -282,9 +253,6 @@ static const LoveFunction image_methods[] = {
     {"Image", "isCompressed", image_is_compressed},
     {"Image", "isFormatLinear", image_is_linear},
     {"Image", "replacePixels", image_replace_pixels},
-    {"Image", "type", object_type},
-    {"Image", "typeOf", object_type_of},
-    {"Image", "release", object_release},
     {NULL, NULL, NULL}};
 
 LOVE_NATIVE(new_image) {
@@ -484,9 +452,6 @@ static const LoveFunction quad_methods[] = {
     {"Quad", "getViewport", quad_get_viewport},
     {"Quad", "setViewport", quad_set_viewport},
     {"Quad", "getTextureDimensions", quad_get_texture_dimensions},
-    {"Quad", "type", object_type},
-    {"Quad", "typeOf", object_type_of},
-    {"Quad", "release", object_release},
     {NULL, NULL, NULL}};
 
 LOVE_NATIVE(new_quad) {
@@ -828,9 +793,6 @@ static const LoveFunction image_data_methods[] = {
     {"ImageData", "clone", image_data_clone},
     {"ImageData", "mapPixel", image_data_map_pixel},
     {"ImageData", "paste", image_data_paste},
-    {"ImageData", "type", object_type},
-    {"ImageData", "typeOf", object_type_of},
-    {"ImageData", "release", object_release},
     {NULL, NULL, NULL}};
 
 LOVE_NATIVE(image_data_clone) {

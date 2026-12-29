@@ -141,6 +141,56 @@ LOVE_NATIVE(release_object) {
   return zx_boolean(1);
 }
 
+static const char *object_name(const ZxValue *args, size_t n) {
+  ZxValue value = love_argument(args, n, 0);
+  if (value.type != ZX_USERDATA || !value.heap->userdata_class) {
+    zx_error("Expected Object");
+  }
+  return value.heap->userdata_class == &love_random_class ? "RandomGenerator"
+                                                          : zx_type_name(value);
+}
+
+LOVE_NATIVE(object_type) {
+  return love_text(r, object_name(args, n));
+}
+
+/* The public LÖVE hierarchy is independent of the native storage classes. */
+static const char *object_parent(const char *name) {
+  if (!strcmp(name, "Object")) {
+    return NULL;
+  }
+  if (!strcmp(name, "Image") || !strcmp(name, "Canvas")) {
+    return "Texture";
+  }
+  if (!strcmp(name, "Texture") || !strcmp(name, "Mesh") ||
+      !strcmp(name, "ParticleSystem") || !strcmp(name, "SpriteBatch") ||
+      !strcmp(name, "Text") || !strcmp(name, "Video")) {
+    return "Drawable";
+  }
+  if (!strcmp(name, "ImageData") || !strcmp(name, "SoundData") ||
+      !strcmp(name, "GlyphData")) {
+    return "Data";
+  }
+  size_t length = strlen(name);
+  if (length > 5 && !strcmp(name + length - 5, "Joint")) {
+    return "Joint";
+  }
+  if (length > 5 && !strcmp(name + length - 5, "Shape")) {
+    return "Shape";
+  }
+  return "Object";
+}
+
+LOVE_NATIVE(object_type_of) {
+  const char *name = object_name(args, n);
+  char *requested = love_string(r, args, n, 1, NULL, "typeOf");
+  while (name && strcmp(name, requested)) {
+    name = object_parent(name);
+  }
+  free(requested);
+  return zx_boolean(name != NULL);
+}
+
 /* Objects keep one methods table per class in the registry. Lua reads the
    methods directly; TypeScript receives them bound to the object. */
 ZxValue love_object(ZxRuntime *r, const ZxClass *class_info, void *data,
@@ -150,6 +200,9 @@ ZxValue love_object(ZxRuntime *r, const ZxClass *class_info, void *data,
     table = zx_object(r, NULL, NULL, 0);
     zx_set(r, table, zx_utf8(r, "release"),
            zx_native_closure(r, release_object, NULL, 0));
+    zx_set(r, table, zx_utf8(r, "type"), zx_native_closure(r, object_type, NULL, 0));
+    zx_set(r, table, zx_utf8(r, "typeOf"),
+           zx_native_closure(r, object_type_of, NULL, 0));
     love_add_data_methods(r, table, class_info);
     if (class_info == &love_image_data_class) {
       zx_set(r, table, zx_utf8(r, "encode"),

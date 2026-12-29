@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- LÖVE objects expose their concrete type and inherited types through `type()` and `typeOf()`. Releasing an image, image data or quad twice returns false.
+
 - Linux keeps compatible sprite batches in partial redraws. Reading a canvas preserves the current draw target.
 
 - Image pastes share whole images until edited and expand complete tile grids one band at a time.
