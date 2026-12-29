@@ -473,10 +473,14 @@ static void full_path(char *out, size_t size, const char *root, const char *path
 }
 
 #ifdef __EMSCRIPTEN__
-/* The C library learns of a missing file from a JavaScript exception, which takes far
-   longer than this walk. Games ask for files they have not saved yet all the time. */
+/* The C library learns of a missing file from a JavaScript exception and walks the
+   whole path again for each part of it, which takes far longer than this one walk.
+   Games ask for files they have not saved yet all the time. Links and parent folders
+   are left to the C library: the answer is then neither found nor missing. */
+enum { BROWSER_PATH_UNKNOWN, BROWSER_PATH_MISSING, BROWSER_PATH_FOUND };
+
 /* clang-format off */
-EM_JS(int, browser_path_missing, (const char *path), {
+EM_JS(int, browser_path, (const char *path), {
   let node = FS.root;
   for (const name of UTF8ToString(path).split('/')) {
     if (name === '..') return 0;
@@ -485,10 +489,12 @@ EM_JS(int, browser_path_missing, (const char *path), {
     if (!FS.isDir(node.mode)) return FS.isLink(node.mode) ? 0 : 1;
     if (!Object.prototype.hasOwnProperty.call(node.contents, name)) return 1;
     node = node.contents[name];
+    if (FS.isLink(node.mode)) return 0;
   }
-  return 0;
+  return 2;
 });
 /* clang-format on */
+#define browser_path_missing(path) (browser_path(path) == BROWSER_PATH_MISSING)
 #else
 #define browser_path_missing(path) 0
 #endif
@@ -573,6 +579,11 @@ static int allow_links(const char *base, const char *path) {
     if (n < 0 || (size_t)n >= sizeof full) {
       return 0;
     }
+#ifdef __EMSCRIPTEN__
+    if (browser_path(full) != BROWSER_PATH_UNKNOWN) {
+      return 1;
+    }
+#endif
     for (char *at = full + strlen(base) + 1;; at++) {
       if (*at && *at != '/') {
         continue;
