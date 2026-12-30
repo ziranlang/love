@@ -152,7 +152,8 @@ EM_JS(int, create_canvas, (int width, int height, const char *title), {
   canvas.width = width;
   canvas.height = height;
   canvas.tabIndex = 0;
-  canvas.style.cssText = 'display:block;max-width:100%;touch-action:none;outline:none';
+  canvas.style.cssText = 'display:block;max-width:100%;touch-action:none;outline:none;' +
+    '-webkit-tap-highlight-color:transparent';
   canvas.style.width = width + 'px';
   canvas.style.height = 'auto';
   const input = document.createElement('textarea');

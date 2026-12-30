@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Tapping a web game on Android no longer tints the whole game blue.
 - Web games build without Asyncify with `ZIRAN_WEB_WAITS=0`: frames need about a third less time on a slow phone.
 - Reading a saved or missing file on the web takes far less time.
 - Drawing calls no longer make a new empty result each time, which saves about a tenth of a busy frame on a slow phone.
