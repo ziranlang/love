@@ -317,8 +317,10 @@ LOVE_NATIVE(error_frame) {
   return love_nothing(r);
 }
 
-LOVE_NATIVE(default_errorhandler) {
-  ZxValue message = zlua_tostring(r, love_argument(args, n, 0));
+/* Takes the error as it is: as a Lua table, one of another language would lose its
+ * words. */
+LOVE_NATIVE_VALUES(default_errorhandler) {
+  ZxValue message = zlua_tostring(r, zx_error_words(r, love_argument(args, n, 0)));
   char *text = zx_to_utf8(r, message);
   fprintf(stderr, "Error: %s\n", text);
   free(text);
@@ -349,7 +351,7 @@ static ZxValue dispatch_error(ZxRuntime *r, ZxValue error) {
       zx_protected_call(r, handler, &error, 1, &result)) {
     return zlua_first(result);
   }
-  char *message = zx_to_utf8(r, zlua_tostring(r, error));
+  char *message = zx_to_utf8(r, zlua_tostring(r, zx_error_words(r, error)));
   fprintf(stderr, "love: %s\n", message);
   free(message);
   return zx_void();

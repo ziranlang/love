@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The error screen shows the message of a Python or JavaScript error.
 - Windows games with interface views build again and follow the light, dark and reduced motion settings.
 - Installed games now build with the X11 file drop and Lua range headers.
 - Tapping a web game on Android no longer tints the whole game blue.
