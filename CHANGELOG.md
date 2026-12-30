@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Windows games with interface views build again and follow the light, dark and reduced motion settings.
 - Installed games now build with the X11 file drop and Lua range headers.
 - Tapping a web game on Android no longer tints the whole game blue.
 - Web games build without Asyncify with `ZIRAN_WEB_WAITS=0`: frames need about a third less time on a slow phone.

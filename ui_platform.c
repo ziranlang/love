@@ -6,6 +6,7 @@
 
 #include <math.h>
 #ifdef _WIN32
+#include "platform/windows/host.h"
 #include <io.h>
 #include <windows.h>
 #else
@@ -316,6 +317,18 @@ void platform_open_url(const char *url) {
   if (error) {
     fprintf(stderr, "love.ui: cannot open link: %s\n", strerror(error));
   }
+}
+#endif
+
+#ifdef _WIN32
+const char *platform_media(const char *feature) {
+  if (!strcmp(feature, "prefers-color-scheme")) {
+    return zx_windows_prefers_dark(NULL) ? "dark" : "light";
+  }
+  if (!strcmp(feature, "prefers-reduced-motion")) {
+    return zx_windows_prefers_reduced_motion() ? "reduce" : "no-preference";
+  }
+  return NULL;
 }
 #endif
 
