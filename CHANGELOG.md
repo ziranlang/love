@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- A web game that leaves fullscreen right after asking for it no longer stays in fullscreen.
 - The error screen shows the message of a Python or JavaScript error.
 - Windows games with interface views build again and follow the light, dark and reduced motion settings.
 - Installed games now build with the X11 file drop and Lua range headers.

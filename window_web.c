@@ -199,6 +199,12 @@ EM_JS(int, create_canvas, (int width, int height, const char *title), {
       }).catch(error => console.error('LÖVE file drop failed', error));
     }
   });
+  listen(document, 'fullscreenchange', () => {
+    if (document.fullscreenElement === canvas && state.fullscreen === false) {
+      document.exitFullscreen();
+    }
+    state.fullscreen = undefined;
+  });
   const isWindowInput = target => target === canvas || target === input;
   const touch = (event, phase) => {
     if (event.pointerType !== 'touch') return;
@@ -540,6 +546,16 @@ int love_window_set_fullscreen(int enabled) {
   if (enabled && love_window_fullscreen()) {
     return 1;
   }
+  /* A browser enters fullscreen later. A game that leaves before then leaves at once
+   * when it has entered: see the fullscreenchange listener. */
+  // clang-format off
+  EM_ASM({
+    const state = Module.zxLoveWindow;
+    if (state && ($0 || state.fullscreen)) {
+      state.fullscreen = !!$0;
+    }
+  }, enabled);
+  // clang-format on
   EMSCRIPTEN_RESULT result = enabled ? emscripten_request_fullscreen(LOVE_CANVAS, true)
                                      : emscripten_exit_fullscreen();
   return result == EMSCRIPTEN_RESULT_SUCCESS || result == EMSCRIPTEN_RESULT_DEFERRED;
