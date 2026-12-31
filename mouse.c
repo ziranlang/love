@@ -276,16 +276,16 @@ LOVE_NATIVE(get_system_cursor) {
     if (strlen(type) == length && memcmp(type, name, length) == 0) {
       free(name);
       ZxValue cache = love_registry(r, "love.mouse.systemCursors");
-      if (!zlua_is_table(cache)) {
-        cache = zlua_table(r, 0, 12);
+      if (cache.type != ZX_ARRAY) {
+        cache = zx_array(r, NULL, 0);
         love_set_registry(r, "love.mouse.systemCursors", cache);
       }
-      ZxValue key = zx_number((double)index + 1);
-      ZxValue cursor = zlua_table_get(cache, key);
+      ZxValue cursor =
+          index < cache.heap->length ? cache.heap->items[index] : zx_void();
       if (love_is_nil(cursor)) {
         cursor = love_object(r, &system_cursor, (void *)&system_names[index],
                              "love.cursor.methods", cursor_methods);
-        zlua_table_set(r, cache, key, cursor);
+        zx_set(r, cache, zx_number(index), cursor);
       }
       return cursor;
     }

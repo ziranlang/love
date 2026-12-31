@@ -80,25 +80,29 @@ static void resume_thread(ZxRuntime *r, ZxValue value, const ZxValue *args, size
  * operations and when a producer wakes a waiting consumer. */
 void love_thread_step(ZxRuntime *r) {
   ZxValue tasks = love_registry(r, "thread.tasks");
-  if (!zlua_is_table(tasks) || !love_is_nil(love_registry(r, "thread.active")) ||
+  if (tasks.type != ZX_ARRAY || !love_is_nil(love_registry(r, "thread.active")) ||
       zlua_truth(love_registry(r, "thread.atomic"))) {
     return;
   }
-  size_t count = zlua_table_length(tasks), kept = 0;
-  for (size_t i = 1; i <= count; i++) {
-    ZxValue task = zlua_table_get(tasks, zx_number(i));
+  /* Resume only the original queue. A worker may start more threads,
+   * reallocating the array and appending work for the next step. */
+  size_t count = tasks.heap->length, kept = 0;
+  for (size_t i = 0; i < count; i++) {
+    ZxValue task = tasks.heap->items[i];
     resume_thread(r, task, NULL, 0);
     Thread *t = zx_userdata_data(task, &thread_class);
     if (t && t->running) {
-      zlua_table_set(r, tasks, zx_number(++kept), task);
+      if (kept != i) {
+        zx_set(r, tasks, zx_number(kept), task);
+      }
+      kept++;
     }
   }
-  size_t end = zlua_table_length(tasks);
-  for (size_t i = count + 1; i <= end; i++) {
-    zlua_table_set(r, tasks, zx_number(++kept), zlua_table_get(tasks, zx_number(i)));
-  }
-  for (size_t i = kept + 1; i <= end; i++) {
-    zlua_table_set(r, tasks, zx_number(i), zx_void());
+  if (kept < count) {
+    for (size_t i = count; i < tasks.heap->length; i++) {
+      zx_set(r, tasks, zx_number(kept++), tasks.heap->items[i]);
+    }
+    zx_set(r, tasks, zx_utf8(r, "length"), zx_number(kept));
   }
 }
 
@@ -292,8 +296,12 @@ LOVE_NATIVE_VALUES(start) {
   t->running = 1;
   resume_thread(r, args[0], args + 1, n - 1);
   if (t->running) {
-    ZxValue tasks = table(r, "thread.tasks");
-    zlua_table_set(r, tasks, zx_number(zlua_table_length(tasks) + 1), args[0]);
+    ZxValue tasks = love_registry(r, "thread.tasks");
+    if (tasks.type != ZX_ARRAY) {
+      tasks = zx_array(r, NULL, 0);
+      love_set_registry(r, "thread.tasks", tasks);
+    }
+    zx_array_push(r, tasks, args[0]);
   }
   return zx_boolean(1);
 }
