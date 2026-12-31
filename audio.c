@@ -50,7 +50,7 @@ typedef struct {
   LovePcm pcm;
   Filter filter, wet;
   char send[32];
-  size_t capacity, count, consumed;
+  size_t capacity, count, consumed, voice_slot;
   Buffer queue[64];
 } LoveSource;
 
@@ -63,8 +63,8 @@ static double master(ZxRuntime *r) {
 
 static ZxValue voices(ZxRuntime *r) {
   ZxValue v = love_registry(r, "audio.voices");
-  if (!zlua_is_table(v)) {
-    v = zlua_table(r, 0, 8);
+  if (v.type != ZX_ARRAY) {
+    v = zx_array(r, NULL, 0);
     love_set_registry(r, "audio.voices", v);
   }
   return v;
@@ -161,7 +161,12 @@ static void move_to(ZxRuntime *r, LoveSource *s, double t) {
 static void stop(ZxRuntime *r, LoveSource *s) {
   if (s->voice) {
     control(r, s, "stop");
-    zlua_table_set(r, voices(r), zx_number(s->voice), zx_void());
+    ZxValue active = voices(r);
+    /* A completed voice may already have been removed by collect_voices. */
+    if (s->voice_slot < active.heap->length &&
+        zx_userdata_data(active.heap->items[s->voice_slot], &source_class) == s) {
+      zx_set(r, active, zx_number(s->voice_slot), zx_void());
+    }
   }
   s->voice = 0;
   s->paused = 0;
@@ -220,17 +225,23 @@ static void parts(ZxRuntime *r, ZxValue q, const Buffer *buffers, size_t count) 
   put(r, q, "parts", a);
 }
 
-/* The registry keeps playing sources alive for group controls. Periodically
-   replace its sparse ID table so completed one-shots can be collected. */
+/* Keep playing and paused sources alive independently of the mixer IDs.
+ * Compact stopped slots and completed one-shots every 32 starts. */
 static void collect_voices(ZxRuntime *r) {
-  ZxValue active = voices(r), key = zx_void(), v, live = zlua_table(r, 0, 8);
-  while (zlua_table_next(active, &key, &v)) {
+  ZxValue active = voices(r);
+  size_t kept = 0;
+  for (size_t i = 0; i < active.heap->length; i++) {
+    ZxValue v = active.heap->items[i];
     LoveSource *s = zx_userdata_data(v, &source_class);
     if (s && (s->paused || playing(r, s))) {
-      zlua_table_set(r, live, key, v);
+      s->voice_slot = kept;
+      if (kept != i) {
+        zx_set(r, active, zx_number(kept), v);
+      }
+      kept++;
     }
   }
-  love_set_registry(r, "audio.voices", live);
+  zx_set(r, active, zx_utf8(r, "length"), zx_number(kept));
 }
 
 static int play(ZxRuntime *r, ZxValue value) {
@@ -266,7 +277,9 @@ static int play(ZxRuntime *r, ZxValue value) {
   if (!((uint64_t)s->voice % 32)) {
     collect_voices(r);
   }
-  zlua_table_set(r, voices(r), zx_number(s->voice), value);
+  ZxValue active = voices(r);
+  s->voice_slot = active.heap->length;
+  zx_array_push(r, active, value);
   if (s->offset > 0) {
     move_to(r, s, s->offset);
     s->offset = 0;
@@ -996,9 +1009,10 @@ LOVE_NATIVE(audio_pause) {
   if (n) {
     return group(r, args, n, 1);
   }
-  ZxValue active = voices(r), paused = zlua_table(r, 0, 0), key = zx_void(), v;
+  ZxValue active = voices(r), paused = zlua_table(r, 0, 0);
   size_t count = 0;
-  while (zlua_table_next(active, &key, &v)) {
+  for (size_t i = 0; i < active.heap->length; i++) {
+    ZxValue v = active.heap->items[i];
     LoveSource *s = zx_userdata_data(v, &source_class);
     if (s && playing(r, s)) {
       pause_voice(r, s);
@@ -1011,27 +1025,28 @@ LOVE_NATIVE(audio_pause) {
 /* A frame may run between two waits, so later sounds join the same list. */
 void love_audio_suspend(ZxRuntime *r) {
   ZxValue list = love_registry(r, "audio.suspended");
-  if (!zlua_is_table(list)) {
-    list = zlua_table(r, 0, 0);
+  if (list.type != ZX_ARRAY) {
+    list = zx_array(r, NULL, 0);
     love_set_registry(r, "audio.suspended", list);
   }
-  ZxValue active = voices(r), key = zx_void(), v;
-  while (zlua_table_next(active, &key, &v)) {
+  ZxValue active = voices(r);
+  for (size_t i = 0; i < active.heap->length; i++) {
+    ZxValue v = active.heap->items[i];
     LoveSource *s = zx_userdata_data(v, &source_class);
     if (s && playing(r, s)) {
       pause_voice(r, s);
-      zlua_table_set(r, list, zx_number((double)zlua_table_length(list) + 1), v);
+      zx_array_push(r, list, v);
     }
   }
 }
 
 void love_audio_resume(ZxRuntime *r) {
   ZxValue list = love_registry(r, "audio.suspended");
-  if (!zlua_is_table(list)) {
+  if (list.type != ZX_ARRAY) {
     return;
   }
-  for (size_t i = 1; i <= zlua_table_length(list); i++) {
-    ZxValue v = zlua_table_get(list, zx_number((double)i));
+  for (size_t i = 0; i < list.heap->length; i++) {
+    ZxValue v = list.heap->items[i];
     LoveSource *s = zx_userdata_data(v, &source_class);
     /* The game may have stopped it meanwhile. */
     if (s && s->paused) {
@@ -1045,8 +1060,9 @@ LOVE_NATIVE(audio_stop) {
   if (n) {
     return group(r, args, n, 2);
   }
-  ZxValue active = voices(r), key = zx_void(), v;
-  while (zlua_table_next(active, &key, &v)) {
+  ZxValue active = voices(r);
+  for (size_t i = 0; i < active.heap->length; i++) {
+    ZxValue v = active.heap->items[i];
     LoveSource *s = zx_userdata_data(v, &source_class);
     if (s) {
       s->voice = 0;
@@ -1070,8 +1086,9 @@ LOVE_NATIVE(active_count) {
 LOVE_NATIVE(audio_set_volume) {
   double volume = love_number(r, args, n, 0, "setVolume");
   love_set_registry(r, "audio.volume", zx_number(volume));
-  ZxValue active = voices(r), key = zx_void(), v;
-  while (zlua_table_next(active, &key, &v)) {
+  ZxValue active = voices(r);
+  for (size_t i = 0; i < active.heap->length; i++) {
+    ZxValue v = active.heap->items[i];
     LoveSource *s = zx_userdata_data(v, &source_class);
     if (s) {
       adjust_volume(r, s);
