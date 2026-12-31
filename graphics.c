@@ -169,7 +169,6 @@ static int draw_calls, batched_draws, shader_switches, canvas_switches;
 static int software_rasterizer;
 static int canvas_count, image_count;
 static ZxRuntime *screenshot_runtime;
-static size_t screenshot_count;
 static size_t texture_memory;
 static int format_support[LOVE_PIXEL_FORMATS][2];
 static GLint tint_uniform;
@@ -1494,7 +1493,6 @@ void love_graphics_stop(void) {
   layer_depth = 0;
   memset(format_support, 0, sizeof format_support);
   screenshot_runtime = NULL;
-  screenshot_count = 0;
   active_shader = NULL;
   memset(&array_shader, 0, sizeof array_shader);
   started = 0;
@@ -1654,27 +1652,22 @@ LOVE_NATIVE(capture_screenshot) {
     zx_error("A screenshot is pending in another runtime");
   }
   ZxValue queue = love_registry(r, "graphics.screenshots");
-  if (!screenshot_count) {
-    queue = zlua_table(r, 0, 0);
+  if (!screenshot_runtime) {
+    queue = zx_array(r, NULL, 0);
     love_set_registry(r, "graphics.screenshots", queue);
   }
+  zx_array_push(r, queue, destination);
   screenshot_runtime = r;
-  zlua_table_set(r, queue, zx_number(++screenshot_count), destination);
   return love_nothing(r);
 }
 
 static void deliver_screenshots(int x, int y, int width, int height) {
-  if (!screenshot_count) {
-    return;
-  }
   ZxRuntime *r = screenshot_runtime;
-  size_t count = screenshot_count;
   ZxValue values[] = {love_registry(r, "graphics.screenshots"), zx_void(), zx_void(),
                       zx_void()};
   ZxRoots roots = {r->roots, values, sizeof values / sizeof *values};
   r->roots = &roots;
   screenshot_runtime = NULL;
-  screenshot_count = 0;
   love_set_registry(r, "graphics.screenshots", zx_void());
   if (width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4 / (size_t)height) {
     zx_error("Invalid screenshot dimensions");
@@ -1707,8 +1700,8 @@ static void deliver_screenshots(int x, int y, int width, int height) {
     }
   }
   values[1] = love_image_data(r, width, height, pixels);
-  for (size_t i = 1; i <= count; i++) {
-    ZxValue destination = zlua_table_get(values[0], zx_number(i));
+  for (size_t i = 0; i < values[0].heap->length; i++) {
+    ZxValue destination = values[0].heap->items[i];
     int ok;
     if (destination.type == ZX_FUNCTION) {
       ok = zx_protected_call(r, destination, values + 1, 1, &values[3]);
@@ -1746,7 +1739,7 @@ void love_graphics_present(void) {
     apply_scissor();
   }
 #endif
-  if (screenshot_count) {
+  if (screenshot_runtime) {
 #ifdef _WIN32
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 #endif

@@ -343,7 +343,7 @@ static void submit_window_frame(int complete) {
   /* Recorded draws never use depth or stencil and EGL discards both on
      swap. An explicit flush or a screenshot callback can still draw before
      the swap, so those paths need the full clear. */
-  if (!complete || screenshot_count) {
+  if (!complete || screenshot_runtime) {
     glDepthMask(GL_TRUE);
     glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     glDepthMask(GL_FALSE);
