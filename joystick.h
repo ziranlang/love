@@ -30,8 +30,8 @@ static const LoveFunction joystick_methods[];
 
 static ZxValue devices(ZxRuntime *r) {
   ZxValue list = love_registry(r, "pad.devices");
-  if (!zlua_is_table(list)) {
-    list = zlua_table(r, 4, 0);
+  if (list.type != ZX_ARRAY) {
+    list = zx_array(r, NULL, 0);
     love_set_registry(r, "pad.devices", list);
   }
   return list;
@@ -44,7 +44,7 @@ static ZxValue connect_pad(ZxRuntime *r, Joystick *j) {
   }
   ZxValue list = devices(r),
           value = love_object(r, &joystick_class, j, "Joystick", joystick_methods);
-  zlua_table_set(r, list, zx_number(zlua_table_length(list) + 1), value);
+  zx_array_push(r, list, value);
   love_event_push(r, "joystickadded", &value, 1);
   return value;
 }
@@ -154,12 +154,12 @@ static void expire(ZxRuntime *r, Joystick *j) {
 
 void love_gamepad_step(ZxRuntime *r) {
   ZxValue list = devices(r);
-  size_t count = zlua_table_length(list), keep = 0;
+  size_t count = list.heap->length, keep = 0;
 #ifdef LOVE_HARDWARE_PADS
   int total = zx_controller_count();
 #endif
-  for (size_t i = 1; i <= count; i++) {
-    ZxValue v = zlua_table_get(list, zx_number(i));
+  for (size_t i = 0; i < count; i++) {
+    ZxValue v = list.heap->items[i];
     Joystick *j = zx_userdata_data(v, &joystick_class);
     if (!j) {
       continue;
@@ -179,14 +179,13 @@ void love_gamepad_step(ZxRuntime *r) {
       love_event_push(r, "joystickremoved", &v, 1);
       continue;
     }
-    expire(r, j);
-    keep++;
     if (keep != i) {
-      zlua_table_set(r, list, zx_number(keep), v);
+      zx_set(r, list, zx_number(keep), v);
     }
+    keep++;
   }
-  for (size_t i = keep + 1; i <= count; i++) {
-    zlua_table_set(r, list, zx_number(i), zx_void());
+  if (keep < count) {
+    zx_set(r, list, zx_utf8(r, "length"), zx_number(keep));
   }
 #ifdef LOVE_HARDWARE_PADS
   for (int i = 0; i < total; i++) {
@@ -195,9 +194,8 @@ void love_gamepad_step(ZxRuntime *r) {
       continue;
     }
     int found = 0;
-    for (size_t k = 1; k <= keep; k++) {
-      Joystick *j =
-          zx_userdata_data(zlua_table_get(list, zx_number(k)), &joystick_class);
+    for (size_t k = 0; k < keep; k++) {
+      Joystick *j = zx_userdata_data(list.heap->items[k], &joystick_class);
       if (!j->pad.software && j->pad.instance == instance) {
         found = 1;
         break;
@@ -218,20 +216,26 @@ void love_gamepad_step(ZxRuntime *r) {
     }
   }
 #endif
+  /* A vibration callback can disconnect a pad and reenter this function.
+   * Finish compacting first and recheck the list after each callback. */
+  for (size_t i = 0; i < list.heap->length; i++) {
+    Joystick *j = zx_userdata_data(list.heap->items[i], &joystick_class);
+    expire(r, j);
+  }
 }
 
 LOVE_NATIVE(pads_count) {
   love_gamepad_step(r);
-  return zx_number(zlua_table_length(devices(r)));
+  return zx_number(devices(r).heap->length);
 }
 
 LOVE_NATIVE(pads_list) {
   love_gamepad_step(r);
   ZxValue list = devices(r);
-  size_t count = zlua_table_length(list);
+  size_t count = list.heap->length;
   ZxValue result = zlua_table(r, count, 0);
-  for (size_t i = 1; i <= count; i++) {
-    zlua_table_set(r, result, zx_number(i), zlua_table_get(list, zx_number(i)));
+  for (size_t i = 0; i < count; i++) {
+    zlua_table_set(r, result, zx_number(i + 1), list.heap->items[i]);
   }
   return result;
 }
